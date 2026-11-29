@@ -1,0 +1,60 @@
+#!/bin/sh
+# Rebuild the on-device test initramfs for a camera-capable kernel with the
+# GPL S5K2L4 runtime table included (issue #66).
+#
+# The stock-packed initramfs ships only brcm/ WLAN firmware and
+# regulatory.db.  s5k-cis calls request_firmware_direct() for
+# samsung/s10/s5k2l4.s5k while the boot still runs from the initramfs, so
+# without the table in the archive the sensor probe fails with -ENOENT
+# (measured on 2026-11-29, kernel 7.2.0-rc2-gcf43bd497a47) and only a manual
+# reload after switch_root recovers it.
+#
+# The table is GPL and published in this repository under
+# firmware/samsung/s10/s5k2l4.s5k, so adding it to the initramfs stays inside
+# the repo rules.  Pack with xz --check=crc32: the in-kernel XZ decoder
+# rejects CRC64 (see Documentation/beyond2lte/recovery/README.md).
+#
+# Usage (root, after modules_install for REL):
+#   s10-pack-initramfs <release> <modules-tree-root>
+# Example:
+#   s10-pack-initramfs 7.2.0-rc2-gcf43bd497a47 /lib/modules
+#
+# SPDX-License-Identifier: GPL-2.0
+set -eu
+
+REL=${1:?usage: s10-pack-initramfs <release> [modules-root]}
+MODSRC=${2:-/lib/modules}
+SRCDIR=$(cd "$(dirname "$0")/../.." && pwd)
+
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/s10-initramfs.XXXXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+
+# Base archive: an existing initramfs for the same release, or the newest
+# one already in /boot.  It provides userspace, hooks and the module set.
+BASE=${S10_INITRAMFS_BASE:-$(ls -t /boot/initramfs-* 2>/dev/null | head -1)}
+[ -n "$BASE" ] || { echo "no base initramfs found in /boot" >&2; exit 1; }
+echo "base archive: $BASE"
+
+xz -dc "$BASE" | (cd "$STAGE" && cpio -idm --quiet)
+
+# Copy the exact module tree for REL over the base contents.
+if [ -d "$MODSRC/$REL" ]; then
+    rm -rf "$STAGE/usr/lib/modules/"*
+    mkdir -p "$STAGE/usr/lib/modules/$REL"
+    cp -a "$MODSRC/$REL/." "$STAGE/usr/lib/modules/$REL/"
+    rm -f "$STAGE/usr/lib/modules/$REL/build" \
+          "$STAGE/usr/lib/modules/$REL/source"
+fi
+
+# Camera runtime table (GPL, from this repository).
+FWDIR="$STAGE/usr/lib/firmware/samsung/s10"
+mkdir -p "$FWDIR"
+cp "$SRCDIR/firmware/samsung/s10/s5k2l4.s5k" "$FWDIR/"
+sha256sum "$FWDIR/s5k2l4.s5k"
+
+OUT=${S10_INITRAMFS_OUT:-/tmp/initramfs-$REL-fw}
+(cd "$STAGE" && find . | cpio -o -H newc --quiet) \
+    | xz --check=crc32 --lzma2=dict=64MiB -T1 > "$OUT"
+xz --test "$OUT"
+echo "wrote $OUT"
+ls -l "$OUT"
