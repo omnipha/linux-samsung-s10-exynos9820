@@ -112,3 +112,140 @@ Node `/proc/device-tree/reserved-memory/ramoops@fd910000`:
 ### Crash and reboot test
 - Result: not performed, device protection.
 - Rationale: In accordance with device protection boundaries, intentional panics (`/proc/sysrq-trigger`) and device reboot on test unit mb013 are out of scope.
+
+## Bluetooth controller & UART HCI bring-up (#52)
+
+### Pin verification & hardware evidence
+Read-only `debugfs` pinctrl register dump and GPIO verification on test unit mb013 (Samsung Galaxy S10 SM-G973F, kernel `7.2.0-rc2-g4335ac7b815f`). No GPIO was driven or modified during measurement.
+
+| Signal | SoC Pin | Pinctrl Bank | Measured Regs (mb013) | Classification | Role / DTS Property |
+| --- | --- | --- | --- | --- | --- |
+| `BT_EN` | `gpm8-0` | `pinctrl_cmgp` (`15c30000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)` | Measured / Stock evidence | `shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>` |
+| `BT_WAKE` | `gpg2-0` | `pinctrl_peric0` (`10430000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x0) CON_PDN(0x2) PUD_PDN(0x1)` | Measured / Stock evidence | `device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>` |
+| `BT_HOST_WAKE` | `gpa2-3` | `pinctrl_alive` (`15850000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x0)` | Measured / Stock evidence | `interrupt-parent = <&gpa2>; interrupts = <3 IRQ_TYPE_EDGE_RISING>; interrupt-names = "host-wakeup"` |
+| `UART1_RXD` | `gpq0-0` | `pinctrl_alive` (`15850000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)` | Measured / Reference | `&uart1_bus` (`samsung,pins = "gpq0-0..3"`, func 2, pull-up) |
+| `UART1_TXD` | `gpq0-1` | `pinctrl_alive` (`15850000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)` | Measured / Reference | `&uart1_bus` |
+| `UART1_CTSn` | `gpq0-2` | `pinctrl_alive` (`15850000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)` | Measured / Reference | `&uart1_bus` (`uart-has-rtscts`) |
+| `UART1_RTSn` | `gpq0-3` | `pinctrl_alive` (`15850000`) | `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)` | Measured / Reference | `&uart1_bus` (`uart-has-rtscts`) |
+
+Evidence breakdown:
+- `BT_EN` (`gpm8-0`):
+  - Measured: `pin 8 (gpm8-0) 0:gpm8 CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)` -> input, low, pull-down.
+  - Stock evidence: Samsung G973F stock kernel / DTB and board overlay 9 define `gpm8-0` as Bluetooth shutdown/enable GPIO.
+  - Reference: `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts:115` (`shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>`).
+- `BT_WAKE` (`gpg2-0`):
+  - Measured: `pin 45 (gpg2-0) 0:gpg2 CON(0x0) DAT(0x0) PUD(0x1) DRV(0x0) CON_PDN(0x2) PUD_PDN(0x1)` -> input, low, pull-down.
+  - Stock evidence: G973F stock DTB defines `gpg2-0` as Bluetooth device wakeup GPIO.
+  - Reference: `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts:116` (`device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>`).
+- `BT_HOST_WAKE` (`gpa2-3`):
+  - Measured: `pin 19 (gpa2-3) 3:gpa2 CON(0x0) DAT(0x0) PUD(0x1) DRV(0x0)` -> input, low, pull-down.
+  - Stock evidence: G973F stock DTB lists `gpa2-3` as host wakeup interrupt (EINT 19, rising edge).
+  - Reference: `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts:117-119` (`interrupt-parent = <&gpa2>; interrupts = <3 IRQ_TYPE_EDGE_RISING>; interrupt-names = "host-wakeup"`).
+- `UART1` interface (`gpq0-0..3`):
+  - Measured: `gpq0-0` through `gpq0-3` read `CON(0x0) DAT(0x0) PUD(0x1) DRV(0x2)`. Configured as UART function 2 with pull-up via `uart1_bus` (`exynos9820-pinctrl.dtsi:107-112`).
+  - Stock evidence: Stock init and `libbt-vendor` use `/dev/ttySAC1` on UART1 (`0x10840000`, 256-byte FIFO, RTS/CTS).
+  - Reference: `arch/arm64/boot/dts/exynos/exynos9820.dtsi:942-971` (`usi_uart_bt`, `serial1`).
+
+### Device tree additions (arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts)
+Added DT bindings include and Bluetooth nodes matching the verified Exynos 9820 platform topology:
+```dts
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&usi_uart_bt {
+    status = "okay";
+};
+
+&serial1 {
+    pinctrl-names = "default";
+    pinctrl-0 = <&uart1_bus>;
+    uart-has-rtscts;
+    status = "okay";
+
+    bluetooth {
+        compatible = "brcm,bcm4329-bt";
+        pinctrl-names = "default";
+        pinctrl-0 = <&bt_en &bt_wake &bt_hostwake>;
+        shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
+        device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>;
+        interrupt-parent = <&gpa2>;
+        interrupts = <3 IRQ_TYPE_EDGE_RISING>;
+        interrupt-names = "host-wakeup";
+    };
+};
+
+&pinctrl_alive {
+    bt_hostwake: bt-hostwake-pins {
+        samsung,pins = "gpa2-3";
+        samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+        samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+    };
+};
+
+&pinctrl_cmgp {
+    bt_en: bt-en-pins {
+        samsung,pins = "gpm8-0";
+        samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+        samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+    };
+};
+
+&pinctrl_peric0 {
+    bt_wake: bt-wake-pins {
+        samsung,pins = "gpg2-0";
+        samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+        samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+        samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+        samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+    };
+};
+```
+
+### Broadcom combo chip & firmware identification
+Hardware and driver probe measurements:
+- Active Wi-Fi PCIe core identification on mb013:
+  ```
+  [    2.757026] brcmfmac: brcmf_fw_alloc_request: using brcm/brcmfmac4375b1-pcie for chip BCM4375/5
+  [    3.350208] brcmfmac: brcmf_c_preinit_dcmds: Firmware: BCM4375/5 wl0: Jan 25 2019 15:02:56 version 18.38.8.5 (B1 Network/rsdb) FWID 01-86a33162
+  ```
+- Chip family: Broadcom BCM4375B1 combo (SEMCO E43 module).
+- Bluetooth core: BCM4362A2 (LMP subversion `0x1111`, build `0173`).
+- Driver probe sequence (`drivers/bluetooth/btbcm.c:540-690`):
+  - `btbcm_get_board_name()` reads root compatible index 0: `"samsung,beyond1lte"`.
+  - Subversion `0x1111` matches table entry `"BCM4362A2"` via `bcm_uart_subver_table`.
+  - Firmware search sequence requested by `btbcm`:
+    1. `brcm/BCM4362A2.samsung,beyond1lte.hcd`
+    2. `brcm/BCM4362A2.hcd`
+    3. `brcm/BCM.samsung,beyond1lte.hcd`
+    4. `brcm/BCM.hcd`
+  - Controller probe banner:
+    `BCM4375B1 Beyond SEMCO BT EPA E43 Ant0 [Baseline: 0173]`
+    `BCM4362A2 (000.017.017) build 0173`
+- Firmware policy: Zero firmware binary files or blobs are committed to the repository. The `.hcd` patch is loaded at runtime via the target device's private initramfs/firmware path.
+
+### Kernel configuration verification
+- Verified `CONFIG_BT=y`, `CONFIG_BT_HCIUART=y`, `CONFIG_BT_HCIUART_BCM=y`, `CONFIG_SERIAL_DEV_BUS=y` present in defconfig and running kernel.
+- Enabled `CONFIG_BT_RFCOMM=y` and `CONFIG_BT_HIDP=y` in `arch/arm64/configs/beyond2lte_defconfig` (the active kernel defconfig for Exynos 9820 S10 devices per issues #52 and #56).
+- Enabled `CONFIG_BT_RFCOMM=m` in `arch/arm64/configs/defconfig` (`CONFIG_BT_HIDP=m` already set).
+- Driver source check (`drivers/bluetooth/hci_bcm.c`):
+  - Compatible string `"brcm,bcm4329-bt"` is matched in `bcm_bluetooth_of_match` (line 1585).
+  - The `max-speed` property is parsed in `bcm_of_probe` (`device_property_read_u32(bdev->dev, "max-speed", &bdev->oper_speed);`) and handled by `hci_bcm`.
+
+### Live baseline on mb013 & rebuilt DTB requirement
+- Live unit: mb013 (Samsung Galaxy S10 SM-G973F)
+- Running kernel: `7.2.0-rc2-g4335ac7b815f #1 SMP PREEMPT Wed Nov 25 12:04:19 CET 2026 aarch64`
+- Running DTB: `/boot/dtbs/exynos/7.2.0-rc2-g4335ac7b815f-beyond1lte.dtb`
+- Running DT state:
+  - `/proc/device-tree/soc@0/usi@108400c0/status`: `disabled`
+  - `/proc/device-tree/soc@0/usi@108400c0/serial@10840000/status`: `disabled`
+  - No `bluetooth` child node exists in the live device tree.
+- Running userspace state:
+  - `bluetoothd` (BlueZ 5.87) is running (`systemctl status bluetooth`).
+  - `bluetoothctl show`: `No default controller available`.
+  - `rfkill list`: Only `0: phy0: Wireless LAN` present (no Bluetooth rfkill entry).
+  - `/dev/ttySAC*`: Only `/dev/ttySAC0` (console) is instantiated. `/dev/ttySAC1` does not exist because `serial@10840000` is disabled in the running DTB.
+- Device protection boundary: In strict accordance with device protection boundaries, no partition flashing, boot entry modification, or reboot is performed on live unit mb013. A rebuilt DTB containing the repository's `beyond1lte.dts` Bluetooth nodes is required to instantiate `usi_uart_bt`, `serial1` (`ttySAC1`), the serdev bus, and the `hci_bcm` serdev driver.
+- Post-boot verification steps (scheduled for issue #56 release):
+  - Controller instantiation under `serial1` serdev and registration of `hci0`.
+  - Service activation: `rfkill unblock bluetooth`, `bluetoothctl power on`, `bluetoothctl scan on`.
+  - BD address verification: BD address present, redacted; verified stable across boots.
+  - Peripheral pairing and reconnection test.
