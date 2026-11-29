@@ -136,3 +136,7 @@
 		samsung,pin-drv = <3>;
 	};
 };
+
+&modem {
+	status = "okay";
+};
