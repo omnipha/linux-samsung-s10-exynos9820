@@ -55,3 +55,60 @@ Hardware evidence and bring-up measurements for Samsung Galaxy S10 (SM-G973F, `b
   };
   ```
 - Effect: Explicitly specifies peripheral role and high-speed operation for the DWC3 core on `beyond1lte`, resolving the DWC3 driver configuration mismatch warning and matching the verified `beyond2lte` configuration.
+
+## Ramoops / pstore reserved-memory verification (#54)
+
+### Repository DTS status and inheritance
+- Defined node: `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi:141-147`:
+  ```dts
+  ramoops@fd910000 {
+      compatible = "ramoops";
+      reg = <0x0 0xfd910000 0x200000>;
+      record-size = <0x40000>;
+      console-size = <0x40000>;
+      pmsg-size = <0x40000>;
+  };
+  ```
+- Inclusion: `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts:9` includes `exynos9820-common.dtsi`.
+- Result: `beyond1lte` inherits `ramoops@fd910000` directly from the common include.
+- Issue satisfaction: The requirement to add `ramoops@fd910000` with size 0x200000 at 0xfd910000 (record/console/pmsg sizes 0x40000 each) matching the `beyond2lte` reference is already fully satisfied in the repository tree. No duplicate node is added to `exynos9820-beyond1lte.dts` to prevent redundancy.
+
+### Memory layout and overlap verification
+Reserved memory regions surrounding `ramoops@fd910000` in `exynos9820-common.dtsi`:
+- `modem_if@f0000000`: `0xf0000000`–`0xfb8fffff` (size: `0xb900000`, 185 MiB)
+- `cp_ram_logging@fb900000`: `0xfb900000`–`0xfd8fffff` (size: `0x2000000`, 32 MiB)
+- `debug_snapshot_header@fd900000`: `0xfd900000`–`0xfd90ffff` (size: `0x10000`, 64 KiB)
+- `ramoops@fd910000`: `0xfd910000`–`0xfdb0ffff` (size: `0x200000`, 2048 KiB / 2 MiB)
+- `debug_snapshot_platform@fdb10000`: `0xfdb10000`–`0xfdf0ffff` (size: `0x400000`, 4 MiB)
+
+Verification result:
+- `modem_if` (`0xf0000000` + `0xb900000` = `0xfb900000`) abuts `cp_ram_logging`.
+- `cp_ram_logging` (`0xfb900000` + `0x2000000` = `0xfd900000`) abuts `debug_snapshot_header`.
+- `debug_snapshot_header` (`0xfd900000` + `0x10000` = `0xfd910000`) abuts `ramoops`.
+- `ramoops` (`0xfd910000` + `0x200000` = `0xfdb10000`) abuts `debug_snapshot_platform`.
+- No overlap exists between `ramoops@fd910000` and `modem_if`, `cp_ram_logging`, or any other reserved memory region.
+
+### Live device tree verification (mb013)
+Node `/proc/device-tree/reserved-memory/ramoops@fd910000`:
+- `compatible`: `"ramoops"`
+- `reg`: `<0x0 0xfd910000 0x200000>`
+- `record-size`: `<0x40000>` (256 KiB)
+- `console-size`: `<0x40000>` (256 KiB)
+- `pmsg-size`: `<0x40000>` (256 KiB)
+
+### Live kernel dmesg evidence (mb013)
+```
+[    0.000000] OF: reserved mem: 0x00000000fd910000..0x00000000fdb0ffff (2048 KiB) map non-reusable ramoops@fd910000
+[    0.075141] pstore: Using crash dump compression: deflate
+[    0.075150] printk: legacy console [ramoops-1] enabled
+[    0.075704] pstore: Registered ramoops as persistent store backend
+[    0.075712] ramoops: using 0x200000@0xfd910000, ecc: 0
+```
+
+### Runtime pstore filesystem status
+- Mount: `none on /sys/fs/pstore type pstore (rw,nosuid,nodev,noexec,relatime)`
+- Status: Active and registered as persistent store backend.
+
+### Crash and reboot test
+- Result: not performed, device protection.
+- Rationale: In accordance with device protection boundaries, intentional panics (`/proc/sysrq-trigger`) and device reboot on test unit mb013 are out of scope.
