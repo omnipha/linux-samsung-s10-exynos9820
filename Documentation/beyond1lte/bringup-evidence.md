@@ -142,3 +142,78 @@ Assignments copied from `exynos9820-beyond2lte.dts` (same SoC, same combo chip f
 - `/proc/device-tree/soc@0/usi@108400c0/status` = `disabled`; no `bluetooth` child; only `/dev/ttySAC0` (console) exists.
 - `bluetoothd` (BlueZ) running; `bluetoothctl show` -> no controller.
 - A rebuilt DTB from this DTS is required before any on-device BT verification (#56). Post-boot verification steps belong to #52/#56: `hci0` appears, `bluetoothctl scan on`, stable BD address, pairing.
+
+## Audio subsystem bring-up (CS47L93, CS35L40 amps, ABOX cards) (#55)
+
+### Evidence categorization & hardware verification
+
+Evidence items are categorized as follows:
+- `measured`: Live measurements on test unit mb013 running kernel `7.2.0-rc2-g4335ac7b815f`.
+- `stock evidence`: Values verified from the device `dtbo` partition (read-only copy, BEYOND1LTE EUR OPEN rev 17, 19, 26 compared).
+- `reference`: Values ported from `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts` or shared SoC DTSI definitions.
+
+### Codec & amplifier pin assignments and properties
+
+| Signal / Device | SoC Pin / Interface | DT Property | Classification | Notes |
+| --- | --- | --- | --- | --- |
+| Codec SPI interface | SPI2 (`spi@10470000`, `usi2`) | `status = "okay"`, `samsung,mode = <USI_MODE_SPI>` | Reference (beyond2lte) | Common Exynos 9820 USI2 controller |
+| Codec CS | gpp0-7 | `cs-gpios = <&gpp0 7 GPIO_ACTIVE_LOW>` | Reference (pinctrl dtsi) | `spi2_cs` pin group |
+| Codec Reset | gpg1-0 | `reset-gpios = <&gpg1 0 GPIO_ACTIVE_LOW>` | Stock evidence | Verified on BEYOND1LTE stock DTBO (`gpg1-0`, `codec-reset`) |
+| Codec IRQ | gpa2-2 | `interrupts-extended = <&gpa2 2 IRQ_TYPE_LEVEL_LOW>` | Stock evidence | Verified on BEYOND1LTE stock DTBO (`gpa2-2`, `codec-irq`) |
+| Codec SPI max clock | 25 MHz | `spi-max-frequency = <25000000>` | Stock evidence | 25 MHz (`0x17d7840`) in stock DTBO |
+| Codec supplies | LDO17M / LDO18M | `AVDD`, `DBVDD1`, `CPVDD1`, `CPVDD2`, `DCVDD` supplies | Reference (beyond2lte) | S2MPS19 PMIC regulators from `exynos9820-common.dtsi` |
+| Codec DMIC & mode config | Internal routing | `cirrus,dmic-ref`, `cirrus,inmode`, `cirrus,out-mono` | Stock evidence | Stock DTBO properties match reference: dmic-ref `<0 0 1 1 0 0>`, inmode `<0 0 0 0 0 0 1 1 ...>`, out-mono `<0 0 0 1 0 0>` |
+| Amplifier I2C bus | HSI2C38 (`i2c@109a0000`, `usi17`) | `clock-frequency = <400000>` | Stock evidence | Stock DTBO fragment attaches to `hsi2c_38` at 400 kHz |
+| Amplifier interrupt | gpm24-0 | `interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>` | Stock evidence | Stock DTBO `amp-int` pin on `gpm24-0` |
+| Speaker amp (Bottom) | I2C `0x40` | `compatible = "cirrus,cs35l40"`, `reg = <0x40>` | Stock evidence | Stock DTBO specifies `cirrus,cs35l40` at `0x40` (DSP part `cs35l40-bot`, right-channel amp) |
+| Speaker amp reset | gph1-1 | `reset-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>` | Stock evidence | Stock DTBO `spk-amp-rst-n` on `gph1-1` |
+| Receiver amp | I2C `0x41` | `compatible = "cirrus,cs35l40"`, `reg = <0x41>` | Stock evidence | Stock DTBO specifies `cirrus,cs35l40` at `0x41` (DSP part `cs35l40-rcv`) |
+| Receiver amp reset | gph1-2 | `reset-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>` | Stock evidence | Stock DTBO `rcv-amp-rst-n` on `gph1-2` |
+| Boost peak current | 4100 mA | `cirrus,boost-peak-milliamp = <4100>` | Stock evidence | Stock DTBO value `0x1004` (4100 mA) on both amplifiers |
+| Boost inductor / cap | 1000 nH / 10 uF | `cirrus,boost-ind-nanohenry = <1000>`, `cirrus,boost-cap-microfarad = <10>` | Reference (beyond2lte) | Standard internal boost circuitry values |
+| Amplifier ASP / GPIO2 | Hi-Z / open-drain INTB | `cirrus,asp-sdout-hiz = <3>`, `cirrus,gpio2-src-select = <2>`, `cirrus,gpio2-output-enable` | Reference (beyond2lte) | Mainline driver binding configuration |
+| Audio CMU & ABOX | 0x18c00000 / 0x18c50000 | `audio-probe@18c00000`, `abox-speaker-card`, `abox-mic-card` | Reference (beyond2lte) | S10 ABOX test card drivers (`snd-soc-s10-abox`, `snd-soc-s10-mic`) |
+| I2C Aliases | `i2c0`, `i2c1`, `i2c2` | `i2c0 = &hsi2c10`, `i2c1 = &hsi2c45`, `i2c2 = &hsi2c38` | Reference (beyond2lte) | Enforces deterministic numbering: `hsi2c10` -> i2c-0, `hsi2c45` -> i2c-1, `hsi2c38` -> i2c-2 |
+
+### Device tree additions (`exynos9820-beyond1lte.dts`)
+
+- Added `#include <dt-bindings/clock/exynos9820.h>` to provide `CLK_DOUT_CMU_AUD_CPU` for `audio_probe`.
+- Added `aliases` node mapping `i2c0 = &hsi2c10`, `i2c1 = &hsi2c45`, and `i2c2 = &hsi2c38`.
+- Added `amp_int: amp-int-pins` under `&pinctrl_cmgp` (`gpm24-0`, function EINT, pull none).
+- Enabled `&usi2` (`USI_MODE_SPI`) and `&spi2` with child `cs47l93: codec@0` (`cirrus,cs47l93`).
+- Enabled `&usi17` (`USI_MODE_I2C`) and `&hsi2c38` (400 kHz) with child nodes `speaker_amp: amplifier@40` and `receiver_amp: amplifier@41`, using stock compatible `"cirrus,cs35l40"` supported by mainline `cs35l41-i2c.c` (`of_device_id` line 65).
+- Enabled `&pinctrl_aud` with `power-domains = <&pd_aud>`.
+- Added `&soc` with `audio_probe: audio-probe@18c00000`, `abox_speaker_card: abox-speaker-card`, and `abox_mic_card: abox-mic-card`.
+
+### Kernel configuration baseline
+
+- Measured (`/proc/config.gz` on mb013):
+  - `CONFIG_PINCTRL_MADERA=y`
+  - `CONFIG_PINCTRL_CS47L92=y`
+  - `CONFIG_GPIO_MADERA=y`
+  - `CONFIG_MFD_MADERA=y`
+  - `CONFIG_MFD_MADERA_SPI=y`
+  - `CONFIG_MFD_CS47L92=y`
+  - `CONFIG_SND_SOC_S10_ABOX_SESSION=y`
+  - `CONFIG_SND_SOC_S10_ABOX=y`
+  - `CONFIG_SND_SOC_S10_MIC=y`
+  - `CONFIG_SND_SOC_CS35L41_LIB=y`
+  - `CONFIG_SND_SOC_CS35L41=y`
+  - `CONFIG_SND_SOC_CS35L41_I2C=y`
+  - `CONFIG_SND_SOC_CS47L92=y`
+  - `CONFIG_SND_SOC_MADERA=y`
+  - `CONFIG_MADERA_IRQ=y`
+- Reference (`arch/arm64/configs/beyond2lte_defconfig`):
+  - All requisite ABOX, Madera, CS47L92, and CS35L41 options are active.
+
+### Live baseline on mb013 (kernel 7.2.0-rc2-g4335ac7b815f)
+
+- Measured:
+  - `/proc/asound/cards` = `--- no soundcards ---`.
+  - `/proc/device-tree/soc@0/usi@104700c0/status` = `disabled`; no `cs47l93` node present.
+  - `/proc/device-tree/soc@0/usi@109a00c0/status` = `disabled`; no `amplifier@40` or `amplifier@41` nodes present.
+  - `/proc/device-tree/aliases/` contains no `i2c0`, `i2c1`, or `i2c2` aliases.
+  - `/sys/class/i2c-adapter/` does not exist (no I2C adapters currently instantiated).
+- Evaluation:
+  - No sound card exists until a DTB built from these DTS changes is booted. Issue #56 covers build and release.
+  - In accordance with device protection boundaries, test unit mb013 was not flashed, rebooted, or modified.
