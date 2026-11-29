@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Samsung Galaxy S10 NFC Trigger & Polling Service (mb007 test)
+After=network.target syslog.target
+ConditionPathExists=/sys/class/nfc/nfc0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/user/github_repos/linux-samsung-s10-exynos9820/tools/s10-nfc/s10-nfc-trigger.py
+Restart=no
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+# Kept out of default boot path; enabled manually by coordinator when testing:
+#   systemctl start mb007-nfc.service
+# WantedBy=multi-user.target
