@@ -236,3 +236,27 @@ Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branc
 ## Licensing and private data
 
 The GPL-licensed S5K2L4 register tables are included under `firmware/samsung/s10/`. Do not commit other device-specific or proprietary firmware, extracted stock images, personal identifiers, network addresses or credentials. Public issue evidence must distinguish live measurements, stock descriptions and results from other devices. Individual source files retain their original license and authorship.
+
+## New main-based kernel one-shot — [#63](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/63)
+
+Measured on this SM-G975F on 2026-11-29, 15:50-16:07 UTC, one-shot boot of the kernel built from `origin/main` `cf43bd497` (PR #62 beyond1lte audio baseline; beyond2lte DTS/config untouched by that merge, audio not enabled on beyond2lte).
+
+### Build and boot path
+- Kernel release `7.2.0-rc2-gcf43bd497a47`; Image sha256 `ff11d8dbb3dfeab2f5985e5d32341b3687b18cfdea1d51988f50813ebc28b7ba`; DTB built from the same commit; initramfs packed `xz -9 --check=crc32` and verified with `xz --test`.
+- Installed as one-shot boot only: `LoaderEntryOneShot` injected into `/boot/ubootefi.var` (backup kept, restored byte-identical after the run). Default loader entry stayed `pmos-s10-prod-4335ac7b.conf` (stable `7.2.0-rc2-g4335ac7b815f`); exactly three entries; safe-mode kernel, initramfs and DTB untouched.
+- Boot journal confirms the intended kernel: kernel command line names `initramfs-7.2.0-rc2-gcf43bd497a47` and the reserved-memory log prints `modem_spare@d0000000` (22528 KiB), `modem_if@f0000000` (189440 KiB) and `cp_ram_logging@fb900000` (32768 KiB).
+
+### Camera on the main-based kernel
+- `/dev/video0` present. The on-boot auto-capture exited `rc=2` because the sensor needs the `s10-isppre-hold` domain re-held by module reload on a warm boot; a manual capture on the same boot succeeded.
+- Manual capture (16:06 UTC): `s5k-cis` probe `model 0x20c4 revision 0xa102`, exposure/gain set and read back as 25232/512, 2016×1512 raw frame 6096384 bytes: min 41, max 189, mean 72.472 (10-bit LSB), 56.845 % of samples above 70 LSB, sha256 `046850249a6888896de5c770d26659d13caa3f127a6aa84b42fe03c849f1f433`, capture `rc=0`. Clearly above the ~64 LSB black pedestal: camera works on the main-based kernel.
+
+### USB host role on the main-based kernel
+- Role switch to host (16:03 UTC): xHCI came up (`xhci-hcd.2.auto`, bus 1 high-speed + bus 2 SuperSpeed). The attached Genesys Logic card reader (05e3:0756, "USB Storage") enumerated at high speed (`usb 1-1`), bound `usb-storage` (`scsi host1`) and a removable disk attached (`sd 1:0:0:0: [sdf]`); the reader then reported media removed (no card inserted). Gadget mode was restored automatically afterwards.
+
+### Modem DT and CP boot without SIM
+- The built DTB contains `modem@15020000` (`samsung,s5000ap`, regs `ap2cp-cfg` + `mailbox`, memory regions `modem_if`/`cp_ram_logging`/`modem_spare`); verified by decompiling the installed DTB, and the reserved-memory lines above appear in the boot log.
+- CP boot attempt on the fresh one-shot boot (16:07 UTC, `s10-cp-boot.ko` rebuilt for `7.2.0-rc2-gcf43bd497a47`): radio TOC entries BOOT `0x1ff0` @ `0x40000000`, MAIN `0x263f030` @ `0x40010000`, VSS @ `0x47800000` copied into shared memory; mailbox clear ok (`ap_status=00000022`), IPC zero, pktproc descriptor, `AP2CP_CFG=1` and CP power sequence ok (`CP_STATUS=00000001`, `CP_IN=00000010`, CP block up). Stopped at the EL3 auth SMC: result `0x51002` after 77 continues → `-EIO`; the following mailbox handshake steps were not reached because the device was rebooted back to the stable kernel.
+- Root cause identified after the run: `boot2.sh` overwrote the correct TOC MAIN size `0x263f030` with a hard-coded `0x262d250` (an earlier image size) before the auth SMC; fixed by removing the override (`load-radio.py` already passes the TOC sizes). Re-running auth and the rest of the SIM-free handshake needs the next one-shot boot of this kernel. Steps that require a SIM (SIM read, PS attach, bearer) remain blocked until the SIM arrives.
+
+### Post-run state
+- Device back on the stable default kernel `7.2.0-rc2-g4335ac7b815f`; `ubootefi.var` byte-identical to the backup (`cmp` equal); three loader entries (`pmos-mb007.conf` test slot, `pmos-s10-prod-4335ac7b.conf` default, `safemode.conf`); safe-mode payload untouched.
