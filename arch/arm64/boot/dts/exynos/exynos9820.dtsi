@@ -970,6 +970,37 @@
 			};
 		};
 
+		usi_nfc: usi@108e00c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x108e00c0 0x20>;
+			ranges;
+			clock-names = "pclk",
+				      "ipclk";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI08_USI_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_USI08_USI_IPCLK>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			samsung,sysreg = <&sysreg_peric1 0x1028>;
+			samsung,mode = <USI_MODE_I2C>;
+			samsung,clkreq-on;
+			status = "disabled";
+
+			hsi2c20: i2c@108e0000 {
+				compatible = "samsung,exynos9820-hsi2c";
+				reg = <0x108e0000 0xc0>;
+				clock-names = "hsi2c",
+					      "hsi2c_pclk";
+				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI08_USI_IPCLK>,
+					 <&cmu_peric1 CLK_GOUT_PERIC1_USI08_USI_PCLK>;
+				interrupts = <GIC_SPI 418 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&hsi2c20_bus>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
 		cmu_fsys0a: clock-controller@10a00000 {
 			compatible = "samsung,exynos9820-cmu-fsys0a";
 			reg = <0x10a00000 0x10000>;

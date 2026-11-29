@@ -134,6 +134,18 @@
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
 	};
+
+	nfc_irq: nfc-irq-pins {
+		samsung,pins = "gpa1-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	nfc_clkreq: nfc-clkreq-pins {
+		samsung,pins = "gpa2-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+	};
 };
 
 &pinctrl_cmgp {
@@ -202,6 +214,18 @@
 		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
+	nfc_en: nfc-en-pins {
+		samsung,pins = "gpp6-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	nfc_firm: nfc-firm-pins {
+		samsung,pins = "gpp6-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 	};
 };
 
@@ -565,4 +589,26 @@
 
 &modem {
 	status = "okay";
+};
+
+&usi_nfc {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+
+	hsi2c20: i2c@108e0000 {
+		clock-frequency = <400000>;
+		status = "okay";
+
+		sec_nfc: nfc@27 {
+			compatible = "sec-nfc", "samsung,s3fwrn5-i2c";
+			reg = <0x27>;
+			interrupt-parent = <&gpa1>;
+			interrupts = <2 IRQ_TYPE_EDGE_RISING>;
+			en-gpios = <&gpp6 2 GPIO_ACTIVE_HIGH>;
+			wake-gpios = <&gpp6 3 GPIO_ACTIVE_HIGH>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&nfc_en &nfc_firm &nfc_irq &nfc_clkreq>;
+			vdd-supply = <&ldo22m>;
+		};
+	};
 };
