@@ -395,6 +395,8 @@ void nci_rsp_packet(struct nci_dev *ndev, struct sk_buff *skb)
 	skb_pull(skb, NCI_CTRL_HDR_SIZE);
 
 	if (nci_opcode_gid(rsp_opcode) == NCI_GID_PROPRIETARY) {
+		if (nci_opcode_oid(rsp_opcode) != 0x22)
+			pr_info("prop rsp oid 0x%x len %u data %*ph\n", nci_opcode_oid(rsp_opcode), skb->len, min_t(int, skb->len, 16), skb->data);
 		if (nci_prop_rsp_packet(ndev, rsp_opcode, skb) == -ENOTSUPP) {
 			pr_err("unsupported rsp opcode 0x%x\n",
 			       rsp_opcode);
