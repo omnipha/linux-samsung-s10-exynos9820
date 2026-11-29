@@ -22,6 +22,23 @@ for m in s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-s2mpb03 s10-cis-clock 
     echo "    rc=$?"
 done
 
+# s5k-cis loads its runtime table with request_firmware_direct(): early in
+# boot, before the rootfs provides /lib/firmware, that fails with -ENOENT and
+# the sensor never probes (issue #66; the ISPPRE hold was measured active at
+# 2.374 s, before the probe failure at 2.543 s, so probe order is not the
+# cause).  One reload once userspace is up makes the on-boot capture
+# deterministic.
+if ! [ -e /dev/video0 ]; then
+    sleep 2
+    if ! [ -e /dev/video0 ]; then
+        echo "--- sensor missing, reloading s5k-cis (early-boot firmware load)"
+        modprobe -r s5k-cis
+        echo "    remove rc=$?"
+        modprobe s5k-cis
+        echo "    reload rc=$?"
+    fi
+fi
+
 ls -la /dev/video* /dev/media* /dev/v4l-subdev* 2>/dev/null
 
 echo "--- dmesg camera lines"
