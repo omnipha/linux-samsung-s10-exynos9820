@@ -7,6 +7,7 @@
  */
 
 #include <linux/completion.h>
+#include <linux/module.h>
 #include <linux/firmware.h>
 
 #include "s3fwrn5.h"
@@ -45,6 +46,12 @@ const struct nci_driver_ops s3fwrn5_nci_prop_ops[4] = {
 
 #define S3FWRN5_RFREG_SECTION_SIZE 252
 
+static unsigned int fwcfg_len = 1;
+module_param(fwcfg_len, uint, 0644);
+static unsigned int fwcfg[3] = { 0x01, 0x12, 0x01 };
+module_param_array_named(fwcfg, fwcfg, uint, NULL, 0644);
+MODULE_PARM_DESC(fwcfg, "FW_CFG clk type, speed, req");
+
 int s3fwrn5_nci_rf_configure(struct s3fwrn5_info *info, const char *fw_name)
 {
 	struct device *dev = &info->ndev->nfc_dev->dev;
@@ -56,7 +63,7 @@ int s3fwrn5_nci_rf_configure(struct s3fwrn5_info *info, const char *fw_name)
 	int i, len;
 	int ret;
 
-	ret = request_firmware(&fw, fw_name, dev);
+	ret = request_firmware_direct(&fw, fw_name, dev);
 	if (ret < 0)
 		return ret;
 
@@ -68,13 +75,13 @@ int s3fwrn5_nci_rf_configure(struct s3fwrn5_info *info, const char *fw_name)
 
 	/* Set default clock configuration for external crystal */
 
-	fw_cfg.clk_type = 0x01;
-	fw_cfg.clk_speed = 0xff;
-	fw_cfg.clk_req = 0xff;
+	fw_cfg.clk_type = fwcfg[0];
+	fw_cfg.clk_speed = fwcfg[1];
+	fw_cfg.clk_req = fwcfg[2];
 	ret = nci_prop_cmd(info->ndev, NCI_PROP_FW_CFG,
-		sizeof(fw_cfg), (__u8 *)&fw_cfg);
+		fwcfg_len, (fwcfg_len == 1) ? (__u8 *)&fw_cfg.clk_speed : (__u8 *)&fw_cfg);
 	if (ret < 0)
-		goto out;
+		dev_warn(dev, "clock configuration rejected (%d)\n", ret);
 
 	/* Start rfreg configuration */
 

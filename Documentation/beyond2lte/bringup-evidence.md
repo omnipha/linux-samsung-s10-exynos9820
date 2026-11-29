@@ -133,7 +133,41 @@ The reference [sensor service](https://github.com/butztill/s10-linux/tree/d8135b
 
 ## NFC — [#6](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/6)
 
-Stock DT calls the device `sec-nfc@27` on I2C20 (`0x108e0000`). Stock Android reports board revision 26 for this unit (read from a read-only ADB backup); stock overlay 09 covers revisions 26-255, so it is the matching overlay. There, enable is `gpp6-2` and firmware-mode is `gpp6-3`. Overlays 00-08 use other pins (PCAL6524 expander indices `0x0b`/`0x09` in 00-03). Stock Android reported `ro.boot.dtbo_idx` = 9 (read-only ADB backup), so overlay 09 was the one selected on this unit. The S10 reference instead uses `samsung,s3fwrn5-i2c`; compatibility must be validated.
+### 1. Evidence classes
+- **Stock (this unit SM-G975F beyond2lte)**:
+  - Board revision 26 (`ro.boot.revision = 26`), matching stock DTBO overlay 09 (`ro.boot.dtbo_idx = 9`). Overlays 00-08 use other pins (PCAL6524 expander indices `0x0b`/`0x09` in 00-03).
+  - Stock DTBO describes `sec-nfc@27` on `hsi2c20` (`hsi2c@108e0000`) at 400 kHz.
+  - Pin routing: enable GPIO `gpp6-2`, firmware-mode GPIO `gpp6-3`, clock request `gpa2-6` (`oscclk_nfc`), IRQ `gpa1-2` (parent `gpa1` cell index 2).
+  - Supply: `VDD_NFC_1P8` (S2MPS19 PMIC LDO22, `ldo22m`).
+  - Stock recovery `last_kmsg` logs confirm `sec_nfc` probe success with IRQ GPIO 10, enable 188, firmware 189, clock-request 22 (stock numbering).
+  - Live boot debugfs pinctrl read: `gpp6-2`, `gpp6-3`, `gpa2-6`, and `gpa1-2` read as function 0, data 0, PUD 1.
+- **Reference (other model SM-G973F beyond1lte, butztill/s10-linux d8135b24)**:
+  - Driver adaptation in `drivers/nfc/s3fwrn5/` and `net/nfc/nci/` for Samsung S3FWRN5 NCI operation.
+  - PMU CLKOUT1 clock enable helper (`s10-nfc-clkout.c`).
+  - Basic NCI operation and physical tag detection verified on `beyond1lte`.
+- **Not measured (open on beyond2lte)**:
+  - Live kernel boot on `beyond2lte` with NCI device creation and physical tag detection.
+
+### 2. Implementation details (Phase 1: Code and local build)
+- **Clock subsystem**: Added CMU PERIC1 SFRs and clock bindings for USI08/HSI2C20 (`CLK_MOUT_PERIC1_USI08_USI_USER`, `CLK_DOUT_PERIC1_USI08_USI`, `CLK_GOUT_PERIC1_USI08_USI_IPCLK`, `CLK_GOUT_PERIC1_USI08_USI_PCLK`, `CLK_NR_PERIC1` bumped to 22) in `include/dt-bindings/clock/exynos9820.h` and `drivers/clk/samsung/clk-exynos9820.c`.
+- **Device tree**:
+  - `arch/arm64/boot/dts/exynos/exynos9820-pinctrl.dtsi`: Added `hsi2c20_bus` (`gpp5-0`, `gpp5-1`).
+  - `arch/arm64/boot/dts/exynos/exynos9820.dtsi`: Added `usi_nfc: usi@108e00c0` and child `hsi2c20: i2c@108e0000` (sysreg `0x1028`, `USI_MODE_I2C`, GIC SPI 418).
+  - `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi`: Added `ldo22m` (`VDD_NFC_1P8`, 1.8 V) under `s2mps19-pmic`.
+  - `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`: Enabled `usi_nfc` and `hsi2c20` at 400 kHz; added node `sec_nfc: nfc@27` matching both `"sec-nfc"` and `"samsung,s3fwrn5-i2c"`, interrupts `<2 IRQ_TYPE_EDGE_RISING>`, `en-gpios = <&gpp6 2 GPIO_ACTIVE_HIGH>`, `wake-gpios = <&gpp6 3 GPIO_ACTIVE_HIGH>`, `vdd-supply = <&ldo22m>`, with pinctrl groups for enable, firmware, IRQ, and clkreq.
+- **Kernel drivers**:
+  - `drivers/nfc/s3fwrn5/i2c.c`: Added compatible `"sec-nfc"`.
+  - `drivers/nfc/s3fwrn5/core.c`: Fallback to `sec_s3fwrn5_rfreg.bin` loading if firmware image is absent.
+  - `drivers/nfc/s3fwrn5/firmware.c` & `nci.c`: Use `request_firmware_direct` to avoid early initramfs timeouts, and added module parameters for clock configuration.
+  - `net/nfc/nci/ntf.c` & `rsp.c`: Diagnostic logging for proprietary NCI packets.
+- **Clock-out helper & service**:
+  - `tools/s10-nfc/s10-nfc-clkout.c`: PMU offset `0xa0c` CLKOUT1 enable helper module for NFC chip XI clock.
+  - `tools/s10-nfc/s10-nfc-power.service`: Polling and power management service.
+- **Defconfig**:
+  - Enabled `CONFIG_NFC=y`, `CONFIG_NFC_NCI=y`, `CONFIG_NFC_S3FWRN5=y`, `CONFIG_NFC_S3FWRN5_I2C=y` in `arch/arm64/configs/beyond2lte_defconfig`. Touch, display, WLAN, and USB symbols preserved unchanged.
+- **Build verification**:
+  - Kernel `Image`, DTBs (`exynos9820-beyond2lte.dtb`, `exynos9820-beyond1lte.dtb`), and `s10-nfc-clkout.ko` compiled cleanly with LLVM 21 in `out/`.
+
 
 ## Brightness — [#7](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/7)
 

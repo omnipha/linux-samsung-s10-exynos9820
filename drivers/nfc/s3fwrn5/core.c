@@ -128,7 +128,16 @@ static int s3fwrn5_nci_post_setup(struct nci_dev *ndev)
 	int ret;
 
 	if (s3fwrn5_firmware_init(info)) {
-		//skip bootloader mode
+		/*
+		 * No firmware image available: keep the chip's own firmware,
+		 * but still load the RF register table when one is provided
+		 * (S3NRN82 on Galaxy S10 needs it for a working RF field).
+		 */
+		s3fwrn5_set_wake(info, true);
+		ret = s3fwrn5_nci_rf_configure(info, "sec_s3fwrn5_rfreg.bin");
+		if (ret < 0)
+			dev_info(&info->ndev->nfc_dev->dev,
+				 "RF configuration not applied (%d)\n", ret);
 		return 0;
 	}
 

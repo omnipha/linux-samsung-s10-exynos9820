@@ -671,6 +671,13 @@
 		#interrupt-cells = <2>;
 	};
 
+	hsi2c20_bus: hsi2c20-bus-pins {
+		samsung,pins = "gpp5-0", "gpp5-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
 	hsi2c38_bus: hsi2c38-bus-pins {
 		samsung,pins = "gph0-6", "gph0-7";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
