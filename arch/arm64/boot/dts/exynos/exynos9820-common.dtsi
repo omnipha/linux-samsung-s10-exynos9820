@@ -103,7 +103,7 @@
 			no-map;
 		};
 
-		modem_spare@d0000000 {
+		modem_spare: modem_spare@d0000000 {
 			reg = <0x0 0xd0000000 0x1600000>;
 			no-map;
 		};
@@ -123,12 +123,12 @@
 			no-map;
 		};
 
-		modem_if@f0000000 {
+		modem_if: modem_if@f0000000 {
 			reg = <0x0 0xf0000000 0xb900000>;
 			no-map;
 		};
 
-		cp_ram_logging@fb900000 {
+		cp_ram_logging: cp_ram_logging@fb900000 {
 			reg = <0x0 0xfb900000 0x2000000>;
 			no-map;
 		};

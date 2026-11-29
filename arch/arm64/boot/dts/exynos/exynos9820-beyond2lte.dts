@@ -562,3 +562,7 @@
 		compatible = "samsung,exynos9820-abox-mic-s10-test";
 	};
 };
+
+&modem {
+	status = "okay";
+};

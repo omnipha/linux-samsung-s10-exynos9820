@@ -1365,6 +1365,37 @@
 			#mbox-cells = <0>;
 		};
 
+		ap2cp_mailbox: mailbox@15920000 {
+			compatible = "samsung,exynos9820-mcu-ipc";
+			reg = <0x15920000 0x180>;
+			clocks = <&cmu_apm CLK_GOUT_APM_MAILBOX_AP_CP_PCLK>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+			#mbox-cells = <0>;
+		};
+
+		modem: modem@15020000 {
+			compatible = "samsung,s5000ap", "samsung,exynos9820-cp";
+			reg = <0x15020000 0x100>, <0x15920000 0x180>;
+			reg-names = "ap2cp-cfg", "mailbox";
+			samsung,pmu-syscon = <&pmu_system_controller>;
+			mboxes = <&ap2cp_mailbox>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "mcu-ipc";
+			memory-region = <&modem_if>, <&cp_ram_logging>, <&modem_spare>;
+			memory-region-names = "modem_if", "cp_ram_logging", "modem_spare";
+			clocks = <&cmu_apm CLK_GOUT_APM_LHM_AXI_C_MODEM_I_CLK>,
+				 <&cmu_apm CLK_GOUT_APM_MAILBOX_AP_CP_PCLK>,
+				 <&cmu_top CLK_GOUT_CMU_MODEM_SHARED0>,
+				 <&cmu_top CLK_GOUT_CMU_MODEM_SHARED1>;
+			clock-names = "bus", "pclk", "shared0", "shared1";
+			samsung,mif-name = "s5000ap";
+			samsung,mif-link-name = "shmem";
+			samsung,mif-ipc-version = <0x32>;
+			status = "disabled";
+		};
+
 		cmu_cmgp: clock-controller@15c00000 {
 			compatible = "samsung,exynos9820-cmu-cmgp";
 			reg = <0x15c00000 0x10000>;
