@@ -112,3 +112,33 @@ Node `/proc/device-tree/reserved-memory/ramoops@fd910000`:
 ### Crash and reboot test
 - Result: not performed, device protection.
 - Rationale: In accordance with device protection boundaries, intentional panics (`/proc/sysrq-trigger`) and device reboot on test unit mb013 are out of scope.
+
+## Bluetooth controller & UART HCI bring-up (#52)
+
+### Pin assignments
+Assignments copied from `exynos9820-beyond2lte.dts` (same SoC, same combo chip family) and the upstream `brcm,bcm4329-bt` binding. They are NOT verified on beyond1lte hardware: debugfs pinctrl registers were not readable on the test unit (permission denied), and no stock G973F DTB was compared.
+
+| Signal | SoC pin | DT property | Classification |
+| --- | --- | --- | --- |
+| BT_EN | gpm8-0 | `shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>` | Reference (beyond2lte) |
+| BT_WAKE | gpg2-0 | `device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>` | Reference (beyond2lte) |
+| BT_HOST_WAKE | gpa2-3 | `interrupts = <3 IRQ_TYPE_EDGE_RISING>` | Reference (beyond2lte) |
+| UART1 RXD/TXD/CTS/RTS | gpq0-0..3 | `uart1_bus`, `uart-has-rtscts` | Reference (pinctrl dtsi) |
+
+### Chip and firmware
+- Measured (dmesg, mb013): Wi-Fi is `BCM4375/5` on PCIe (`brcmfmac4375b1-pcie`), firmware `18.38.8.5 (B1 Network/rsdb)`.
+- The Bluetooth part of the combo is expected to be `BCM4362A2` (LMP subversion 0x1111); firmware file name from the driver's search path: `brcm/BCM4362A2.samsung,beyond1lte.hcd`. Not measured: no controller is up yet, so no `.hcd` is loaded.
+- Firmware policy: no firmware blobs in the repo; the `.hcd` is loaded at runtime from the device's private firmware path.
+
+### Device tree additions (`exynos9820-beyond1lte.dts`)
+`&usi_uart_bt` and `&serial1` (`uart1_bus`, `uart-has-rtscts`) enabled; child `bluetooth` with `brcm,bcm4329-bt`, `shutdown-gpios`, `device-wakeup-gpios`, host-wakeup interrupt; pin groups `bt_en` (cmgp), `bt_wake` (peric0), `bt_hostwake` (alive).
+
+### Kernel configuration
+- `beyond2lte_defconfig`: `BT_RFCOMM=y`, `BT_HIDP=y` added.
+- `defconfig`: `BT_RFCOMM` enabled as module.
+- Verified present: `BT`, `BT_HCIUART`, `BT_HCIUART_BCM`, `SERIAL_DEV_BUS`.
+
+### Live baseline on mb013 (kernel 7.2.0-rc2-g4335ac7b815f)
+- `/proc/device-tree/soc@0/usi@108400c0/status` = `disabled`; no `bluetooth` child; only `/dev/ttySAC0` (console) exists.
+- `bluetoothd` (BlueZ) running; `bluetoothctl show` -> no controller.
+- A rebuilt DTB from this DTS is required before any on-device BT verification (#56). Post-boot verification steps belong to #52/#56: `hci0` appears, `bluetoothctl scan on`, stable BD address, pairing.
