@@ -300,9 +300,33 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
-	/* Query current sensor controls */
+	fprintf(stderr, "programming pad formats:\n");
+	if (set_pad_format(s5k_fd, 0, want_w, want_h,
+			   MEDIA_BUS_FMT_SGRBG10_1X10) < 0) {
+		fprintf(stderr, "sensor S_FMT: %s\n", strerror(errno));
+		ret = 3;
+		goto out;
+	}
+	if (set_pad_format(csis_fd, 0, want_w, want_h,
+			   MEDIA_BUS_FMT_SGRBG10_1X10) < 0)
+		fprintf(stderr, "csis S_FMT: %s (continuing)\n", strerror(errno));
+
+	/* Query and set sensor controls after format selection */
 	{
+		struct v4l2_queryctrl qctrl;
 		struct v4l2_control ctrl;
+
+		memset(&qctrl, 0, sizeof(qctrl));
+		qctrl.id = V4L2_CID_EXPOSURE;
+		if (ioctl(s5k_fd, VIDIOC_QUERYCTRL, &qctrl) == 0)
+			fprintf(stderr, "sensor exposure range: [%d, %d] step %d default %d\n",
+				qctrl.minimum, qctrl.maximum, qctrl.step, qctrl.default_value);
+
+		memset(&qctrl, 0, sizeof(qctrl));
+		qctrl.id = V4L2_CID_ANALOGUE_GAIN;
+		if (ioctl(s5k_fd, VIDIOC_QUERYCTRL, &qctrl) == 0)
+			fprintf(stderr, "sensor gain range: [%d, %d] step %d default %d\n",
+				qctrl.minimum, qctrl.maximum, qctrl.step, qctrl.default_value);
 
 		ctrl.id = V4L2_CID_EXPOSURE;
 		if (ioctl(s5k_fd, VIDIOC_G_CTRL, &ctrl) == 0)
@@ -329,18 +353,15 @@ int main(int argc, char **argv)
 			else
 				fprintf(stderr, "sensor gain set to: %d\n", want_gain);
 		}
-	}
 
-	fprintf(stderr, "programming pad formats:\n");
-	if (set_pad_format(s5k_fd, 0, want_w, want_h,
-			   MEDIA_BUS_FMT_SGRBG10_1X10) < 0) {
-		fprintf(stderr, "sensor S_FMT: %s\n", strerror(errno));
-		ret = 3;
-		goto out;
+		/* Read back verified controls */
+		ctrl.id = V4L2_CID_EXPOSURE;
+		if (ioctl(s5k_fd, VIDIOC_G_CTRL, &ctrl) == 0)
+			fprintf(stderr, "sensor verified exposure: %d\n", ctrl.value);
+		ctrl.id = V4L2_CID_ANALOGUE_GAIN;
+		if (ioctl(s5k_fd, VIDIOC_G_CTRL, &ctrl) == 0)
+			fprintf(stderr, "sensor verified gain: %d\n", ctrl.value);
 	}
-	if (set_pad_format(csis_fd, 0, want_w, want_h,
-			   MEDIA_BUS_FMT_SGRBG10_1X10) < 0)
-		fprintf(stderr, "csis S_FMT: %s (continuing)\n", strerror(errno));
 
 	vid_fd = open(vid_path, O_RDWR | O_NONBLOCK);
 	if (vid_fd < 0) {
@@ -497,10 +518,19 @@ int main(int argc, char **argv)
 	{
 		unsigned int nsamples = size / 2;
 		double total = 0.0;
+		unsigned int min_val = 1023, max_val = 0, count_gt70 = 0;
 		unsigned int k;
 
-		for (k = 0; k < nsamples; k++)
-			total += (data[k * 2] | (data[k * 2 + 1] << 8)) & 0x3ff;
+		for (k = 0; k < nsamples; k++) {
+			unsigned int v = (data[k * 2] | (data[k * 2 + 1] << 8)) & 0x3ff;
+			total += v;
+			if (v < min_val)
+				min_val = v;
+			if (v > max_val)
+				max_val = v;
+			if (v > 70)
+				count_gt70++;
+		}
 		sum = total / nsamples;
 		for (k = 0; k < nsamples; k++) {
 			double d = ((data[k * 2] | (data[k * 2 + 1] << 8)) & 0x3ff) - sum;
@@ -508,8 +538,15 @@ int main(int argc, char **argv)
 			var += d * d;
 		}
 		var /= nsamples;
-		fprintf(stderr, "samples %u mean %.3f std %.3f\n", nsamples, sum,
-			sqrt(var));
+		fprintf(stderr, "samples %u min %u max %u mean %.3f std %.3f (>70: %.3f%%)\n",
+			nsamples, min_val, max_val, sum, sqrt(var),
+			(double)count_gt70 * 100.0 / nsamples);
+		printf("frame_bytes=%zu\n", size);
+		printf("frame_min_10bit=%u\n", min_val);
+		printf("frame_max_10bit=%u\n", max_val);
+		printf("frame_mean_10bit=%.3f\n", sum);
+		printf("frame_std_10bit=%.3f\n", sqrt(var));
+		printf("frame_gt70_pct=%.3f\n", (double)count_gt70 * 100.0 / nsamples);
 	}
 
 	sha256_init(&sha);
@@ -531,9 +568,6 @@ int main(int argc, char **argv)
 		goto streamoff;
 	}
 
-	printf("frame_bytes=%zu\n", size);
-	printf("frame_mean_10bit=%.3f\n", sum);
-	printf("frame_std_10bit=%.3f\n", sqrt(var));
 	printf("sha256=");
 	for (i = 0; i < 32; i++)
 		printf("%02x", digest[i]);
