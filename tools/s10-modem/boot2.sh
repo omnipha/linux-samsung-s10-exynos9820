@@ -5,7 +5,6 @@ cd /home/user/s10-modem
 R=./run.sh
 insmod boot/s10-cp-boot.ko $(cat /home/user/s10-modem/boot.params 2>/dev/null)
 python3 -I load-radio.py >/dev/null 2>&1
-$R "sizes 0x1ff0 0x262d250" 2 >/dev/null 2>&1
 $R mbox 3 >/dev/null 2>&1
 $R zero 3 >/dev/null 2>&1
 $R pktproc 3 >/dev/null 2>&1
