@@ -6,7 +6,9 @@
 #include <linux/i2c.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
 #define MAX77705_HW_REV			0x00
@@ -37,6 +39,8 @@ struct max77705_muic {
 	struct device *dev;
 	struct regmap *regmap;
 	struct extcon_dev *edev;
+	struct usb_role_switch *role_sw;
+	enum usb_role current_role;
 	struct delayed_work work;
 	bool routed;
 	bool mailbox_failed;
@@ -44,6 +48,7 @@ struct max77705_muic {
 
 static const unsigned int max77705_muic_cables[] = {
 	EXTCON_USB,
+	EXTCON_USB_HOST,
 	EXTCON_NONE,
 };
 
@@ -139,7 +144,8 @@ static void max77705_muic_work(struct work_struct *work)
 	struct max77705_muic *muic = container_of(to_delayed_work(work),
 						  struct max77705_muic, work);
 	unsigned int uic, cc_int, cc, pd;
-	bool reset = false, sink_device;
+	bool reset = false, attached, sink_device, host_device;
+	enum usb_role target_role;
 	int ret;
 
 	ret = max77705_muic_read_uic(muic, &uic, &reset);
@@ -155,12 +161,14 @@ static void max77705_muic_work(struct work_struct *work)
 	if (ret)
 		goto error;
 
-	sink_device = FIELD_GET(MAX77705_CCSTAT, cc) == MAX77705_CCSTAT_SINK &&
-		      !(pd & MAX77705_PD_DATAROLE_DFP);
-	if (!sink_device || reset || (cc_int & MAX77705_CC_STAT_INT))
+	attached = FIELD_GET(MAX77705_CCSTAT, cc) == MAX77705_CCSTAT_SINK;
+	host_device = attached && (pd & MAX77705_PD_DATAROLE_DFP);
+	sink_device = attached && !host_device;
+
+	if (!attached || reset || (cc_int & MAX77705_CC_STAT_INT))
 		muic->routed = false;
 
-	if (sink_device && !muic->routed && !muic->mailbox_failed) {
+	if (attached && !muic->routed && !muic->mailbox_failed) {
 		ret = max77705_muic_route_usb(muic);
 		if (ret) {
 			dev_warn(muic->dev, "USB routing failed: %d%s\n", ret,
@@ -173,7 +181,41 @@ static void max77705_muic_work(struct work_struct *work)
 
 	ret = extcon_set_state_sync(muic->edev, EXTCON_USB, sink_device && muic->routed);
 	if (ret)
-		dev_warn_ratelimited(muic->dev, "cannot update extcon state: %d\n", ret);
+		dev_warn_ratelimited(muic->dev, "cannot update extcon EXTCON_USB state: %d\n", ret);
+
+	ret = extcon_set_state_sync(muic->edev, EXTCON_USB_HOST, host_device && muic->routed);
+	if (ret)
+		dev_warn_ratelimited(muic->dev, "cannot update extcon EXTCON_USB_HOST state: %d\n", ret);
+
+	if (!muic->role_sw && muic->dev->of_node) {
+		struct device_node *target;
+
+		target = of_parse_phandle(muic->dev->of_node, "usb-role-switch", 0);
+		if (!target)
+			target = of_find_node_opts_by_path("/soc@0/usb@10c00000/usb@0", NULL);
+		if (target) {
+			muic->role_sw = usb_role_switch_find_by_fwnode(of_fwnode_handle(target));
+			of_node_put(target);
+		}
+		if (!muic->role_sw)
+			muic->role_sw = usb_role_switch_get(muic->dev);
+	}
+
+	if (muic->role_sw) {
+		if (host_device && muic->routed)
+			target_role = USB_ROLE_HOST;
+		else if (sink_device && muic->routed)
+			target_role = USB_ROLE_DEVICE;
+		else
+			target_role = USB_ROLE_NONE;
+
+		if (muic->current_role != target_role) {
+			ret = usb_role_switch_set_role(muic->role_sw, target_role);
+			if (!ret)
+				muic->current_role = target_role;
+		}
+	}
+
 	goto out;
 
 error:
@@ -181,6 +223,14 @@ error:
 out:
 	queue_delayed_work(system_freezable_wq, &muic->work,
 			   msecs_to_jiffies(MAX77705_POLL_INTERVAL_MS));
+}
+
+static void max77705_muic_put_role_sw(void *data)
+{
+	struct max77705_muic *muic = data;
+
+	if (muic->role_sw)
+		usb_role_switch_put(muic->role_sw);
 }
 
 static int max77705_muic_probe(struct i2c_client *client)
@@ -210,6 +260,25 @@ static int max77705_muic_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret, "cannot read firmware revision\n");
 	if ((hw == 0 && fw == 0) || (hw == 0xff && fw == 0xff))
 		return dev_err_probe(dev, -ENODEV, "invalid CCIC identity\n");
+
+	muic->current_role = USB_ROLE_NONE;
+	if (dev->of_node) {
+		struct device_node *target;
+
+		target = of_parse_phandle(dev->of_node, "usb-role-switch", 0);
+		if (!target)
+			target = of_find_node_opts_by_path("/soc@0/usb@10c00000/usb@0", NULL);
+		if (target) {
+			muic->role_sw = usb_role_switch_find_by_fwnode(of_fwnode_handle(target));
+			of_node_put(target);
+		}
+	}
+	if (!muic->role_sw)
+		muic->role_sw = usb_role_switch_get(dev);
+
+	ret = devm_add_action_or_reset(dev, max77705_muic_put_role_sw, muic);
+	if (ret)
+		return ret;
 
 	muic->edev = devm_extcon_dev_allocate(dev, max77705_muic_cables);
 	if (IS_ERR(muic->edev))

@@ -71,8 +71,15 @@
 };
 
 &usbdrd_dwc3 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
+	extcon = <&max77705_muic>;
+};
+
+&max77705_muic {
+	usb-role-switch = <&usbdrd_dwc3>;
 };
 
 &pcie_wifi {

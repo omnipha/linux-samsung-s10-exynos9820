@@ -139,6 +139,55 @@ Stock DT calls the device `sec-nfc@27` on I2C20 (`0x108e0000`). Stock Android re
 
 The stock display description names panel `s6e3ha9_beyond2_a3_s0_default`. The S10 reference DECON driver uses `Beyond1 A3 S0` brightness/AOR points, not a validated S10+ curve. S10+ panel and dimming sources are available in the [pinned LineageOS Exynos 9820 kernel](https://github.com/LineageOS/android_kernel_samsung_exynos9820/tree/4bcfb0263b21b553760a3bdce542452db3184820/drivers/video/fbdev/exynos/panel/s6e3ha9). The applicable panel table and visible brightness changes remain to be verified on this device.
 
+## USB host/OTG and Type-C power role — [#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-16-usb-otg`.
+
+### 1. DWC3 controller roles and dynamic switching
+- Baseline peripheral mode:
+  - Controller `/soc@0/usb@10c00000` (`samsung,exynos850-dwusb3` glue, IRQ 241) and core `/soc@0/usb@10c00000/usb@0` (`snps,dwc3`).
+  - UDC registered: `10c00000.usb` under `/sys/class/udc/`.
+  - Configfs gadget: `g1` active with `functions/ncm.usb0`, bound to `10c00000.usb`.
+  - Network interface: `usb0` initialized and UP (`<NO-CARRIER,BROADCAST,MULTICAST,UP>`).
+- Dual-role configuration and role-switch registration:
+  - Enabled dual-role mode in device tree: `dr_mode = "otg"`, `usb-role-switch`, `role-switch-default-mode = "peripheral"`, `maximum-speed = "high-speed"`, and `extcon = <&max77705_muic>`.
+  - Role switch created at `/sys/class/usb_role/10c00000.usb-role-switch/role`.
+- Host-mode measurement:
+  - Transitioning role switch to `host` unbinds gadget UDC and probes xHCI host controller (`xhci-hcd.2.auto`, IRQ 96).
+  - Registered root hubs:
+    - Bus 1: USB 2.0 root hub (`1d6b:0002 Linux 7.2.0-rc2... xHCI Host Controller`, 480M).
+    - Bus 2: USB 3.1 Enhanced SuperSpeed root hub (`1d6b:0003 Linux 7.2.0-rc2... xHCI Host Controller`, 10000M).
+  - Verified via `lsusb` and dmesg on hardware.
+- Peripheral mode restoration and replug survival:
+  - Transitioning role switch back to `device` cleanly tears down xHCI host controller, restores UDC `10c00000.usb`, and re-attaches gadget `g1`.
+  - Network interface `usb0` is re-initialized UP without kernel oops or leaking resources, preserving USB-SSH rescue access.
+
+### 2. Physical layer (PHY) speed ceiling
+- DWC3 core registers both USB 2.0 (Bus 1) and USB 3.1 SuperSpeed (Bus 2) root hubs.
+- Mainline PHY driver (`drivers/phy/samsung/phy-exynos5-usbdrd.c` matching `samsung,exynos990-usbdrd-phy`) uses `phy_cfg_exynos850`.
+- The driver configures the UTMI USB 2.0 PHY (`EXYNOS5_DRDPHY_UTMI` at index 0) and does not provide an Exynos 9820/990 PIPE USB 3.x PHY implementation.
+- In `arch/arm64/boot/dts/exynos/exynos9820.dtsi`, the DWC3 core references only `phys = <&usbdrd_phy 0>` with `phy-names = "usb2-phy"`.
+- Conclusion: High-Speed (480 Mbps) is the verified hardware ceiling in current mainline. `maximum-speed = "high-speed"` explicitly specifies this ceiling.
+
+### 3. MAX77705 CCIC / MUIC data routing
+- Device identity: MAX77705 CCIC / MUIC on `15d60000.i2c` (`i2c-1`) address `0x25`. Read-only registers verify silicon identity: HW REV `0x1a`, FW REV `0x1a`.
+- Measured live register state:
+  - `CC_STATUS0 = 0xb1` (`CCSTAT = 1` / `MAX77705_CCSTAT_SINK`).
+  - `PD_STATUS1 = 0xd7` (bit 7 `MAX77705_PD_DATAROLE_DFP` set).
+  - When connected to a host (phone is UFP), bit 7 is 0; when connected to an OTG accessory (phone is DFP), bit 7 is 1.
+- Mailbox routing command:
+  - MUIC DP/DM lines are routed through an internal analog switch. Writing opcode `OP_CTRL1_W` (`0x06`) with parameter `MUIC_COM_USB` (`0x09`) to mailbox registers `0x21-0x22` and triggering execution via `0x41=0` succeeds. Polling `UIC_INT` (`0x02`) for `UIC_APCMDRES` (`0x80`) yields reply `0x06` at register `0x51` within 5 ms, connecting DP/DM lines to the SoC.
+- Extcon driver enhancement:
+  - In `drivers/extcon/extcon-max77705.c`, routing previously executed only for sink device without DFP (`!(pd & MAX77705_PD_DATAROLE_DFP)`). When an OTG accessory was connected, the driver set `routed = false` and did not configure the switch.
+  - Driver updated to route DP/DM lines for both `sink_device` and `host_device` (`pd & MAX77705_PD_DATAROLE_DFP`), export both `EXTCON_USB` and `EXTCON_USB_HOST` cable states, and synchronize role switches via `usb_role_switch_set_role()`.
+
+### 4. Type-C power role and VBUS boost
+- Measured power role: `PD_STATUS1` (`0x0d`) bit 6 is `MAX77705_PD_POWERROLE_SOURCE` (set in `0xd7`).
+- Power delivery to OTG peripherals:
+  - VBUS 5 V power to unpowered OTG peripherals is provided by the MAX77705 PMIC/charger OTG boost converter (`MAX77705_CHG_REG_CNFG_00` on I2C address `0x69`, controlled via `MAX77705_OTG_CTRL = BIT(1) | BIT(3) = 0x0a`).
+  - Mainline `drivers/power/supply/max77705_charger.c` statically initializes the charger in buck/charging mode (`MAX77705_CHG_MASK | MAX77705_BUCK_MASK` = `0x05`) to charge the battery.
+  - Mainline currently lacks dynamic regulator or extcon switching to enable the OTG boost converter when operating in host role. Consequently, self-powered OTG devices and powered hubs enumerate, while bus-powered OTG peripherals requiring VBUS from the phone require future MAX77705 OTG boost regulator integration.
+
 ## Licensing and private data
 
 The GPL-licensed S5K2L4 register tables are included under `firmware/samsung/s10/`. Do not commit other device-specific or proprietary firmware, extracted stock images, personal identifiers, network addresses or credentials. Public issue evidence must distinguish live measurements, stock descriptions and results from other devices. Individual source files retain their original license and authorship.
