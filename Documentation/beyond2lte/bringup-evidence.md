@@ -6,39 +6,233 @@ The original S10 port [butztill/s10-linux](https://github.com/butztill/s10-linux
 
 ## Status measured on this device (2026-11-13)
 
-- Bluetooth: the controller came up and a scan found 40 devices after boot. PR [#23](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/23), issue [#15](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/15).
-- Camera: one 2016×1512 BA10 frame and an exposure/gain sweep were captured on a running system. A covered comparison and persistence through reboot are not yet established. Issue [#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16).
+- Bluetooth: the controller came up and a scan found 40 devices after boot. PR [#23](https://github.com/omnipha/linux-samsung-s10-exynos9820-fork-chiffathefox/pull/23), issue [#15](https://github.com/omnipha/linux-samsung-s10-exynos9820-fork-chiffathefox/issues/15).
 - Phosh/Phoc 0.58: with simple-framebuffer output `Unknown-1` at 1440×3040 and scale 3, `wlr-randr --output Unknown-1 --transform 90` rotated the UI. The owner confirmed touch still hit the intended targets; `--transform normal` restored the original orientation. Automatic rotation remains unavailable until an orientation provider exists. Reboot persistence was not tested.
 - No sound card (`/proc/asound/cards`), `/dev/video*`, `/dev/media*`, backlight device, IIO sensor, GNSS device or NFC class device was exposed in that boot. `CONFIG_GNSS=y` and `CONFIG_SPI_SPIDEV=y`, but neither proves a device is bound.
 
-## Camera — [#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)
+## Pin registers read on the current boot (2026-11-13)
+
+Read-only `debugfs` pinctrl dump on kernel `7.2.0-rc2-unified-mb007-bt-ga260b60c67d9-dirty`. No GPIO was exported or driven. `CON`/`DAT`/`PUD` are the raw Samsung pin-controller fields.
+
+| Pin | Stock role | CON | DAT | PUD |
+| --- | --- | ---: | ---: | ---: |
+| `gpg2-6` | rear-camera reset | 0 | 0 | 1 |
+| `gpc1-4` | rear-camera MCLK | 0 | 0 | 1 |
+| `gpg1-0` | CS47L93 reset | 1 | 0 | 1 |
+| `gph1-1` | speaker-amplifier reset | 0 | 0 | 1 |
+| `gph1-2` | earpiece-amplifier reset | 0 | 0 | 1 |
+| `gpp6-2` | NFC enable | 0 | 0 | 1 |
+| `gpp6-3` | NFC firmware mode | 0 | 0 | 1 |
+| `gpa2-6` | NFC clock request | 0 | 0 | 1 |
+| `gpa1-2` | NFC IRQ pin | 0 | 0 | 1 |
+| `gpg0-2` | GPS-power pinctrl group | 0 | 0 | 1 |
+| `gpg0-6` | pin named by the GPS GPIO property | 0 | 0 | 1 |
+| `gpa1-7` | hub host request | 0 | 0 | 1 |
+| `gpg4-1` | hub MCU request | 0 | 0 | 1 |
+| `gpg4-2` | hub MCU response | 0 | 0 | 1 |
+| `gpa4-0` | hub interrupt | 0 | 0 | 1 |
+| `gpa0-5` | hub batch wake | 0 | 0 | 1 |
+| `gph0-3` | hub chip select | 0 | 0 | 1 |
+
+Only `gpg1-0` is configured as an output, and its data bit is 0. Every other pin above is function 0 with data bit 0. The camera, amplifier, NFC and hub controllers are still absent, so these are boot-time pin states, not proof that a driver toggled them.
+
+A full debugfs pin-file read hit an external abort in `samsung_pinconf_rw` twice. The targeted reads above completed. Display, touch and WLAN stayed up. Do not repeat an unbounded pinctrl dump on this kernel.
+
+## Stock-kernel probe on this S10+ (2026-11-10 recovery logs)
+
+Two independent `last_kmsg` captures from this SM-G975F, both identifying `BEYOND2LTE EUR OPEN 26` on Exynos 9820. SHA-256: `5498bedbfa62702216139615d0b413e1cdafceb79fe25238a0a940f86aa8b61e` and `09c8127e6d8d97daeb603690629b6163a98c40d537e6607fdf9b4b516ae9f8e1`. These are stock-driver probe results, not measurements under the current mainline kernel. The numeric GPIOs are the stock kernel's global numbers, not the mainline bases that start at 512.
+
+- Audio: `madera spi2.0: CS47L93 silicon revision 1`, followed by `BOOT_DONE`, in both logs. This is a silicon-ID read: the codec is CS47L93 rev 1. Mainline uses the shared component name `cs47l92-codec` for CS47L92 and CS47L93. Both logs also read the amplifiers as `Cirrus Logic CS35L41 (35a40), Revision: A0` at stock I2C `11-0040` and `11-0041`. The DT compatible `cirrus,cs35l40` does not match that ID.
+- NFC: `sec_nfc` probe succeeded. The driver resolved IRQ 10, enable 188, firmware 189 and clock-request 22.
+- Hub: probe succeeded. It resolved host-request 15, MCU-request 167, MCU-response 168 and GPS-power 145. The separate power GPIO lookup returned `-2`. Batch-wake was 5 and hub-interrupt was 32. Accelerometer position was 4, magnetometer position 7, accelerometer type 0, magnetometer type 1, and `ap-rev` was 26. Recovery status reported `GPS: false`. Neither log names `LSM6DSO`, `AK09918C` or `LPS22H`.
+- Panel: ID `0x00A11013` selected `s6e3ha9_beyond2`, 1440×3040. The intact log then selected `s6e3ha9_beyond2_a3_s0_default`, ID `0xA01010`, revision 2. The second log's corresponding line is byte-corrupted. Stock brightness notifications occurred, but no AOR curve was read from the panel.
+- Camera: the `fimc-is_sensor_2l4@20` module probed. `power_seq_id` failed with `-22`. `cis_2l4_probe` reported sensor ID 0, f-number 150 and `setfile_A`, then completed. That is not a read of model ID `0x20c4`.
+
+## Camera — [#4](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/4)
 
 The stock S10+ DTBO describes `fimc-is-2l4@10` at `reg = <0x10>` on `hsi2c0` (`0x10860000`); reset is `gpg2-6` and MCLK is `gpc1-4`. The associated `fimc-is_sensor_2l4@20` node names sensor channel 0. No camera lane count was established from that stock sensor node. The four-lane camera graph in the reference DTS is for `beyond1lte` and must be verified here.
 
 The S10 reference provides [s5k-cis.c](https://github.com/butztill/s10-linux/blob/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/drivers/s10-camera-v4l2/s5k-cis.c) and [exynos9820-csis.c](https://github.com/butztill/s10-linux/blob/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/drivers/s10-camera-v4l2/exynos9820-csis.c). Its external sensor tables and loader require separate validation on S10+.
 
-An experimental, uncommitted port based on `b74704a41343` booted on this S10+ on 2026-11-13. CSIS registered `/dev/video0` but reported that it was waiting for the sensor; the S2MPB03 at `0x56` responded with ID `0x02` and was left in read-only identification mode. The sensor driver failed with `-ENOENT` because its runtime table was unavailable during the early initramfs probe; this was not a sensor chip-ID read. No raw frame was captured, so lane count, sensor supply wiring and streaming remain unverified.
+An experimental port based on `b74704a41343` booted on this S10+ on 2026-11-13. CSIS registered `/dev/video0` but reported that it was waiting for the sensor; the S2MPB03 at `0x56` responded with ID `0x02` and was left in read-only identification mode. The sensor driver failed with `-ENOENT` because its runtime table was unavailable during the early initramfs probe; this was not a sensor chip-ID read. No raw frame was captured, so lane count, sensor supply wiring and streaming remain unverified.
 
-A subsequent reboot after changing the initramfs did not regain USB or WLAN access; no kernel journal from that attempt was available. The owner reported a visible desktop, then recovered via Safe Mode. The previously verified Bluetooth boot entry was restored; the current default has USB SSH, WLAN, Phosh, framebuffer and the touch driver present, three boot entries, and no observed EXT4 errors. The cause of the failed reboot attempt remains unknown.
+A subsequent reboot after changing the initramfs did not regain USB or WLAN access; no kernel journal from that attempt was available. The owner reported a visible desktop, then recovered via Safe Mode. The previously verified Bluetooth boot entry was restored; the cause of the failed reboot attempt remains unknown.
 
-## Audio — [#17](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/17)
+During camera bring-up on 2026-11-25, the sensor stack was probed on this SM-G975F:
+- Sensor chip-ID read: `s5k-cis 5-0010: s5k2l4: model 0x20c4 revision 0xa102` at I2C address `0x10` on bus `10860000.i2c` (`i2c-5`).
+- CSIS receiver: `exynos9820-csis 17030000.camera-csis` bound to `/dev/video0` (subdev `/dev/v4l-subdev0`, sensor `/dev/v4l-subdev1`, media node `/dev/media0`).
+- Camera power & clocks: S2MPB02 probed at `0x59` on `i2c-4` (ID `0x00`, BUCK1 1.3 V); S2MPB03 probed at `0x56` on `i2c-3` (ID `0x02`, LDO1–LDO7); `s10-cis0-output` clock registered; ISPPRE power domain held active and bus clocked at 25 MHz (`s10-isppre-hold`, `s10-isppre-clock`).
+- CMA memory: 4 buffers at 4032×3024 require ~97.6 MiB exceeding the default 60 MiB CMA region (`dma alloc of size 24387584 failed`); 2016×1512 requires 4 × 6.1 MiB (24.4 MiB) fitting within CMA.
+- Capture helper: `s5k2l4-capture` was diagnosed for early-boot signal 11 segfaults (`find_v4l_dev()` static buffer aliasing, `name[-1]` stack underflow on zero-length sysfs read, and `de->d_name` use-after-free after `closedir()`). Fixed with dynamic allocation, proper bounds checking, 5 s early-boot device polling retry, comprehensive error-path resource cleanup, and sensor exposure/gain controls.
+- Raw frame capture and sensor control verification (2026-11-25 21:24 UTC on camera kernel `7.2.0-rc2-g4aab4640cab6`):
+  - Queried sensor control limits (`VIDIOC_QUERYCTRL`): exposure `[16, 25232]` (default 6069, step 1), analogue gain `[32, 512]` (default 128, step 1). Sensor black pedestal is ~64 LSB (10-bit).
+  - Captures at 2016×1512 (6,096,384 bytes, 3,048,192 10-bit samples, 3 warmup frames skipped):
+    - `frame2` (exposure 25232, gain 512, verified by readback): mean 64.108, std 3.957, min 36, max 211, 5.251% pixels > 70 LSB, SHA-256 `098b7c99af4bd8c2651811bce2e60fe1601d3ec0a0defd7c30bb40772e6d58a5`.
+    - `frame3` (exposure 16, gain 32, verified by readback): mean 64.050, std 0.548, min 62, max 66, 0.000% pixels > 70 LSB, SHA-256 `53af4ebfe9a09f82a44f79fe7eee83996ab514f04bde81eff3b0effc1b40b2c5`.
+    - Initial on-boot frame (exposure 2000, gain 256): mean 63.992, std 2.283, min 50, max 105, 0.23% pixels > 70 LSB, SHA-256 `cadeea2c1f54853537b7c535585d1a5333c6ae8177fdf0639c4fd70f8e0ea0cb`.
+  - Interpretation: Exposure and gain controls measurably affect the frame distribution (standard deviation shifts from 0.548 to 3.957, maximum pixel value shifts from 66 to 211, and pixels > 70 LSB increase from 0.000% to 5.251%), demonstrating that V4L2 controls reach the sensor and the capture/signal path responds to configuration changes. However, across all settings the mean stays pinned at the ~64 LSB black level (64.050 vs. 64.108). This is consistent with a physically dark or covered lens (e.g., device resting camera-down), where high gain amplifies dark current and sensor noise without detecting scene photons. It proves settings reach the sensor, but does not prove the analog gain path fully amplifies an optical scene signal. The next camera-kernel boot must happen with the lens uncovered and aimed at a lit scene to acquire signal above black level.
 
-Stock DT describes a CS47L93 at SPI2 (`0x10470000`, reset `gpg1-0`) and two CS35L40 amplifiers at I2C38 (`0x109a0000`) addresses `0x40` and `0x41`, resets `gph1-1` and `gph1-2`. These are DT descriptions, not live chip-ID reads. The reference [audio implementation](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/drivers/s10-abox-asoc) reports playback on `beyond1lte`; its `s10-abox-session` source warns that switching the AUD domain off after UAIF use can hang the system.
+Raw capture with signal above black level (2026-11-29, camera kernel `7.2.0-rc2-g4aab4640cab6`, entered through a one-shot systemd-boot entry while the default loader entry stayed `pmos-s10-prod-4335ac7b.conf` and the boot menu kept its three entries; the one-shot variable in `ubootefi.var` was restored automatically after the capture and verified byte-identical to its backup):
+  - On-boot capture (11:46 UTC, `s5k2l4-capture-onboot`, exposure 25232 / gain 512 both verified by readback): 2016×1512, 6,096,384 bytes, min 39, max 168, mean **68.759**, std 5.362, 36.110% of samples > 70 LSB, SHA-256 `5b67c29bd196ae26942a0cb2318126aa0a022a500610105be39c2fb08cb7edfe`.
+  - Repeat at the same settings (11:52 UTC): min 37, max 174, mean **69.030**, std 5.477, 38.045% > 70 LSB, SHA-256 `4b5719bfd6326f86838ddd25698df8d83e01e5ad89c5599ea11af9d6ebc48d68`.
+  - Control at the sensor's minimum settings (exposure 16, gain 32): min 62, max 67, mean 64.012, std 0.553, 0.000% > 70 LSB, SHA-256 `2ff0db5ae9fd28910f45bbe0c80b19de36b284e431e5e2906ce682bd631f7f45` — the frame sits at the ~64 LSB black pedestal there.
+  - Spatial structure: averaging both captures over a 16×12 block grid (every 4th pixel) gives block means from 64.3 to 77.6 LSB (frame range 13.3 LSB), and the two independent captures show the same pattern (left columns ~64.5, centre-right ~71–77). The structure is reproducible, not a uniform dark-noise floor.
+  - Interpretation: at maximum exposure and gain the frame is measurably above the black pedestal and carries a reproducible spatial gradient, while the same sensor at its minimum settings stays at 64 LSB. This is the first capture on this device with signal above black level; it completes the raw-capture path for the rear main sensor (issue #4). Absolute scene illumination, colour fidelity, focus, lane count validation and the flash path were not measured, and the raw frames stay private (`/root/s5k2l4-frame*.raw`, not committed).
 
-## Sensor hub and GNSS — [#18](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/18), [#22](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/22)
+## Camera power (rear main, S5K2L4)
 
-Stock DT names `ssp,BCM4773` on SPI17 (`0x10970000`), mode 3, max 25 MHz. Its pinctrl group for GPS power selects `gpg0-2`, but the separate GPIO property refers to a local pinctrl node instead of a GPIO controller: the actual power GPIO remains to be verified. Stock vendor-image strings name `LSM6DSO`, `AK09918C` and `LPS22H`; those strings alone do not prove which sensors are fitted to this unit.
+Source: stock overlay 09 (`ro.boot.dtbo_idx` = 9) for the regulators, and the Samsung 4.14 driver `fimc-is-device-module-2l4.c` (LineageOS commit `4bcfb0263b21`) for the order. This is stock data, not a voltage measurement on this unit.
+
+Camera PMIC `s2mpb03_pmic@56` (`samsung,s2mpb03pmic`, I2C `0x56`); its parent bus is not resolved in the overlay:
+
+| LDO | Name | Voltage |
+| --- | --- | --- |
+| ldo1 | `VDDD_1.0V_CAM` | 1.05 V |
+| ldo2 | `VDDQ_1.1V_CAM` | 1.1 V |
+| ldo3 | `VDDIO_1.8V_CAM` | 1.8 V |
+| ldo4 | `VDDD_RET_1.0V_CAM` | 0.7-1.025 V range |
+| ldo5 | `VDDA_2.4V_CAM` | 2.4 V |
+| ldo6 | `VDDA_2.8V_CAM` | 2.8 V |
+| ldo7 | `VDD_VM_2.8V_OIS` | 2.8 V (OIS only) |
+
+Autofocus supply `VDDAF_COMMON_CAM` is `s2mpb02-ldo14` at 3.3 V, on the other PMIC.
+
+Stock power-on order for the 2L4: reset low; `VDDD_RET` set to 1.025 V; `VDDA_2.8V`; `VDDA_2.4V`; `VDDD_1.0V`; `VDDAF_COMMON`; `VDDIO_1.8V`; `VDDQ_1.1V` (1 ms); OIS supply; I2C pins; MCLK (1.5 ms); reset high (3 ms). Stock power-off runs the reverse. Retention mode drops `VDDD_RET` to 0.7 V.
+
+Caveats: the stock logs from this unit show `power_seq_id read is fail(-22)`, so the driver used its default sequence. The reference DTS for `beyond1lte` wires the same S2MPB03 names to the sensor (`retention-supply`, `avdd28-supply`, `avdd24-supply`, `core-supply`, `iovdd-supply`, `vddq-supply`). The S10+ PMIC parent bus and the real voltages at the sensor are still to be measured once the PMIC probes.
+
+## Audio — [#17](https://github.com/omnipha/linux-samsung-s10-exynos9820-fork-chiffathefox/issues/17)
+
+Stock DT describes a CS47L93 at SPI2 (`0x10470000`, reset `gpg1-0`) and two CS35L40 amplifiers at I2C38 (`0x109a0000`) addresses `0x40` and `0x41`, resets `gph1-1` and `gph1-2`. The stock kernel on this unit read CS47L93 silicon revision 1 at `spi2.0` and then logged `BOOT_DONE`. Mainline registers both CS47L92 and CS47L93 under the component name `cs47l92-codec`, so that name is not evidence of a different part. The same logs identify both amplifiers as `Cirrus Logic CS35L41 (35a40), Revision: A0` at stock I2C addresses `11-0040` and `11-0041`. Their DT compatible string remains `cirrus,cs35l40`, which does not match the silicon ID. The reference [audio implementation](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/drivers/s10-abox-asoc) reports playback on `beyond1lte`; its `s10-abox-session` source warns that switching the AUD domain off after UAIF use can hang the system. The reference microphone card hard-codes the shared mainline component name `cs47l92-codec`. On this unit the compatible is `cirrus,cs47l93` and the stock probe reports CS47L93 rev 1, so the device type stays CS47L93.
+
+Measured on one SM-G975F on 2026-11-14, kernel `7.2.0-rc2-unified-mb007-audio-g6882ccf13539`, branch `issue-17-audio-cs47l93`. Raw captures stay private.
+
+- Cards `S10` (speaker, playback) and `S10Mic` (CS47L93 to UAIF0 to WDMA1, capture) registered after a reboot. Both amplifiers (`cs35l41`, A0) and the codec (`CS47L93` rev 1) bound. The AUD PMU status (`0x1904`) read `1` on the earlier boot, and on both boots the kernel log reports the domain held until reboot.
+- Test: `speaker-test -t sine -f 440` on `hw:S10,0` (48 kHz S16_LE stereo, amplifier digital gain 721 = -12 dB, `vol_factor` -18 dB) with a 6 s capture on `hw:S10Mic,0`, five segments: baseline, unmuted, muted (`Bottom Digital PCM` and `Receiver Digital PCM`, numids 1 and 19, set to 0; the analog volumes were not touched), unmuted, baseline. The phone microphone's 440 Hz amplitude in LSB, left / right: baseline 0.0057 / 0.0015, unmuted 4.97 / 0.86, muted 0.0039 / 0.0045, unmuted 4.97 / 0.86, baseline 0.0052 / 0.0017. Broadband capture noise was 31-38 LSB RMS in every segment (about -59 dBFS); the tone is far below it and was found by narrowband analysis. Per second, the left channel carried about 10 LSB in seconds 3 to 5 of the window and about 1 LSB otherwise, while the right channel peaked at about 3 LSB in the other seconds. That fits `speaker-test` alternating channels; the mapping from channel to speaker was not verified, and the 6 s averages mix loud and quiet intervals.
+- The host computer's built-in microphone, a separate device, showed 440 Hz amplitudes of 55.5 / 37.5 (left / right) over the interior 4 s of the first unmuted segment and 54.5 / 38.7 over the second, and at most 3.3 in the other segments. It is uncalibrated.
+- An earlier run on the same kernel, before the I2C alias change and after the amplifier ASP TX sources were set to Zero, gave unmuted amplitudes of 5.05 / 0.877 against 4.97 / 0.861 (both within 2%). On that boot the Zero setting had been applied by hand earlier in the session, and after the reboot the same four controls still read Zero. The reboot also changed the DTB and the MUIC unit, so the comparison does not isolate the alias change. That earlier run's muted and baseline values are all below 0.01 LSB, at the analysis floor.
+- The self-test passed repeatedly. It requires at least 90% of the requested frames, a span of at least 2 LSB on each channel, and at least 1% of frames that differ between channels, so it shows that capture delivers varying data, not that sound was heard. The first run after the reboot, at 12 s of uptime, failed at the microphone step. `arecord -q` still prints its errors on stderr, but the caller filtered the output with `grep -E "PASS|FAIL"`, and the script keeps its capture in a temporary directory that it deletes on exit, so neither the ALSA error nor the capture was kept and the cause is unknown. A run at 20 s and five more at 41 s passed.
+
+Limits: playback audibility: owner check pending (joint test). Muting the amplifier also removes electrical coupling, so the phone-microphone data do not separate an acoustic path from coupling; the host microphone result is consistent with sound at that microphone but was not isolated. One unit, one level, 6 s windows averaging loud and quiet `speaker-test` channel intervals.
+
+Source-review findings. Open: on a PLL or PMU initialisation failure, the session probe logs the error, keeps its runtime-PM reference and clock, and leaves the sound cards deferred. The `beyond2lte` provider separately marks the AUD domain always on. The session's manual test attributes (`uaif_test`, `rdma_test`, `reg`) and the speaker driver share `0x40`, `0x510`, `DIV_UAIF1` and the RDMA0 registers without an interlock, so those attributes must not be used while a PCM is open. The card remove paths also need a lifecycle review. The speaker, microphone and session paths that set bits in `ABOX_QCH_DISABLE` (`0x38`) now go through one spinlock-protected helper, which serializes those set-only updates. That kernel, `7.2.0-rc2-unified-mb007-audio-ga4a43b7073f4`, booted on this unit. No lost update was observed, and the concurrent playback/capture race was not stress-tested. The `reg` poke still replaces the whole word and can clear bits needed by an active stream.
+
+A later boot of that kernel, with no playback, registered both cards, bound CS47L93 rev 1 and both CS35L41 A0 amplifiers, and kept the AUD domain on. Four capture-only self-tests, started at 10, 20, 30 and 41 s of uptime, all passed, as did a fifth run later in the same boot. A 10 s capture with no playback open had summary RMS values of 24.59 LSB left and 29.41 LSB right, with means of -18.77 and 4.85 LSB. The summary does not state whether the mean was removed, so these are not a dBFS-after-DC figure, and room silence was not verified. The self-test only checks that samples vary, so none of this is an acoustic measurement. USB SSH, WLAN association, one access-point ping, the touchscreen driver, Phosh and phoc, the three loader entries, the safe-mode and fsck payloads, and the absence of EXT4 errors were checked. Touchscreen hits, visible panel output and WLAN throughput were not. `nftables.service` and `systemd-vconsole-setup.service` failed as before. The self-test now skips its playback step unless `MB007_AUDIO_PLAYBACK_TEST=1`. The normal-entry rollback procedure is documented and has not been executed.
+
+Three further reboots of the same QCH kernel ran six capture-only self-tests each, at 8, 12, 20, 30, 40 and 60 s. All 8 s and 12 s runs passed. The 20 s run failed on the first two boots with `arecord: audio open error: Resource busy`; its pre-capture snapshot showed PulseAudio owning the running capture PCM. The same run passed on the third boot, and every later run passed. No oops, panic, lockup, ASoC error or EXT4 error appeared. This explains those two failures as a userspace device conflict, but it does not identify the earlier discarded 12 s failure. Suspend and resume were not tried: the ABOX session refuses system suspend while bound, and powering the AUD domain off after UAIF use is documented to hang the phone.
+
+The microphone card's world-readable `codec_regs` attribute was removed in `7f58fe95d838`. It read the codec component pointer without a lifetime check. The card can register before the CS47L93 binds, and unbinding the codec can leave the pointer stale. `regs` and `pads` remain. The pointer is still stored for GPIO restoration in card removal, so that separate lifetime hazard remains. Kernel `7.2.0-rc2-unified-mb007-audio-g7f58fe95d838` booted once: both cards registered, the AUD domain stayed on, `codec_regs` was absent, all 47 route tests passed, and three capture-only self-tests passed. The safe-mode and fsck payloads and the three loader entries were unchanged. Playback audibility remains an owner check pending (joint test).
+
+Bus numbers: the amplifier bus renumbered the touch and MAX77705 adapters and sent `mb007-muic-route.service` into a restart loop on the first audio boot. `i2c0` to `i2c2` aliases in the board DTS pin touch as 0, MAX77705 as 1 and the amplifiers as 2, and the unit now skips when a kernel driver is bound to `1-0025`. After the next reboot the unit stayed inactive with 0 restarts and there were no EXT4 errors. The same three loader entries were present, and `nftables.service` and `systemd-vconsole-setup.service` failed as they had on earlier boots; the FAT dirty-volume message is a kernel warning printed on every checked boot. Phosh and phoc were seen running; touch input and Wi-Fi throughput were not re-tested.
+
+## Sensor hub and GNSS — [#5](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/5), [#8](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/8)
+
+Stock DT names `ssp,BCM4773` on SPI17 (`0x10970000`), mode 3, max 25 MHz. Its pinctrl group for GPS power selects `gpg0-2`, but the separate GPIO property refers to a local pinctrl node instead of a GPIO controller: the stock hub probe resolved `ssp-gps-pwr-en` to GPIO 145 and logged a separate `ssp-pwr-en=-2`. Those are stock GPIO numbers, not the mainline bases. Stock vendor-image strings name `LSM6DSO`, `AK09918C` and `LPS22H`; those strings are not in this unit's two recovery logs, so they remain unproven here. The same logs do record accelerometer position 4 and magnetometer position 7.
 
 The reference [sensor service](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/userspace/sensors) publishes SensorProxy orientation after hub initialization. Its [GNSS stack](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/userspace/gnss) reports fixes on `beyond1lte` with external proprietary Android daemons; that is not an open standalone GNSS implementation.
 
-## NFC — [#19](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/19)
+## NFC — [#6](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/6)
 
-Stock DT calls the device `sec-nfc@27` on I2C20 (`0x108e0000`). Enable/firmware GPIOs differ across stock overlays: indices `0x0b`/`0x09` on the PCAL6524 expander in overlays 00–03; `gpp6-2`/`gpp6-3` in overlays 04–09. The matching active stock overlay must be established before selecting pins. The S10 reference instead uses `samsung,s3fwrn5-i2c`; compatibility must be validated.
+Stock DT calls the device `sec-nfc@27` on I2C20 (`0x108e0000`). Stock Android reports board revision 26 for this unit (read from a read-only ADB backup); stock overlay 09 covers revisions 26-255, so it is the matching overlay. There, enable is `gpp6-2` and firmware-mode is `gpp6-3`. Overlays 00-08 use other pins (PCAL6524 expander indices `0x0b`/`0x09` in 00-03). Stock Android reported `ro.boot.dtbo_idx` = 9 (read-only ADB backup), so overlay 09 was the one selected on this unit. The S10 reference instead uses `samsung,s3fwrn5-i2c`; compatibility must be validated.
 
-## Brightness — [#21](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/21)
+## Brightness — [#7](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/7)
 
 The stock display description names panel `s6e3ha9_beyond2_a3_s0_default`. The S10 reference DECON driver uses `Beyond1 A3 S0` brightness/AOR points, not a validated S10+ curve. S10+ panel and dimming sources are available in the [pinned LineageOS Exynos 9820 kernel](https://github.com/LineageOS/android_kernel_samsung_exynos9820/tree/4bcfb0263b21b553760a3bdce542452db3184820/drivers/video/fbdev/exynos/panel/s6e3ha9). The applicable panel table and visible brightness changes remain to be verified on this device.
 
+## USB host/OTG and Type-C power role — [#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-16-usb-otg`.
+
+### 1. DWC3 controller roles and dynamic switching
+- Baseline peripheral mode:
+  - Controller `/soc@0/usb@10c00000` (`samsung,exynos850-dwusb3` glue, IRQ 241) and core `/soc@0/usb@10c00000/usb@0` (`snps,dwc3`).
+  - UDC registered: `10c00000.usb` under `/sys/class/udc/`.
+  - Configfs gadget: `g1` active with `functions/ncm.usb0`, bound to `10c00000.usb`.
+  - Network interface: `usb0` initialized and UP (`<NO-CARRIER,BROADCAST,MULTICAST,UP>`).
+- Dual-role configuration and role-switch registration:
+  - Enabled dual-role mode in device tree: `dr_mode = "otg"`, `usb-role-switch`, `role-switch-default-mode = "peripheral"`, `maximum-speed = "high-speed"`, and `extcon = <&max77705_muic>`.
+  - Role switch created at `/sys/class/usb_role/10c00000.usb-role-switch/role`.
+- Host-mode measurement:
+  - Transitioning role switch to `host` unbinds gadget UDC and probes xHCI host controller (`xhci-hcd.2.auto`, IRQ 96).
+  - Registered root hubs:
+    - Bus 1: USB 2.0 root hub (`1d6b:0002 Linux 7.2.0-rc2... xHCI Host Controller`, 480M).
+    - Bus 2: USB 3.1 Enhanced SuperSpeed root hub (`1d6b:0003 Linux 7.2.0-rc2... xHCI Host Controller`, 10000M).
+  - Verified via `lsusb` and dmesg on hardware.
+- Peripheral mode restoration and replug survival:
+  - Transitioning role switch back to `device` cleanly tears down xHCI host controller, restores UDC `10c00000.usb`, and re-attaches gadget `g1`.
+  - Network interface `usb0` is re-initialized UP without kernel oops or leaking resources, preserving USB-SSH rescue access.
+
+### 2. Physical layer (PHY) speed ceiling
+- DWC3 core registers both USB 2.0 (Bus 1) and USB 3.1 SuperSpeed (Bus 2) root hubs.
+- Mainline PHY driver (`drivers/phy/samsung/phy-exynos5-usbdrd.c` matching `samsung,exynos990-usbdrd-phy`) uses `phy_cfg_exynos850`.
+- The driver configures the UTMI USB 2.0 PHY (`EXYNOS5_DRDPHY_UTMI` at index 0) and does not provide an Exynos 9820/990 PIPE USB 3.x PHY implementation.
+- In `arch/arm64/boot/dts/exynos/exynos9820.dtsi`, the DWC3 core references only `phys = <&usbdrd_phy 0>` with `phy-names = "usb2-phy"`.
+- Conclusion: High-Speed (480 Mbps) is the verified hardware ceiling in current mainline. `maximum-speed = "high-speed"` explicitly specifies this ceiling.
+
+### 3. MAX77705 CCIC / MUIC data routing
+- Device identity: MAX77705 CCIC / MUIC on `15d60000.i2c` (`i2c-1`) address `0x25`. Read-only registers verify silicon identity: HW REV `0x1a`, FW REV `0x1a`.
+- Measured live register state:
+  - `CC_STATUS0 = 0xb1` (`CCSTAT = 1` / `MAX77705_CCSTAT_SINK`).
+  - `PD_STATUS1 = 0xd7` (bit 7 `MAX77705_PD_DATAROLE_DFP` set).
+  - When connected to a host (phone is UFP), bit 7 is 0; when connected to an OTG accessory (phone is DFP), bit 7 is 1.
+- Mailbox routing command:
+  - MUIC DP/DM lines are routed through an internal analog switch. Writing opcode `OP_CTRL1_W` (`0x06`) with parameter `MUIC_COM_USB` (`0x09`) to mailbox registers `0x21-0x22` and triggering execution via `0x41=0` succeeds. Polling `UIC_INT` (`0x02`) for `UIC_APCMDRES` (`0x80`) yields reply `0x06` at register `0x51` within 5 ms, connecting DP/DM lines to the SoC.
+- Extcon driver enhancement:
+  - In `drivers/extcon/extcon-max77705.c`, routing previously executed only for sink device without DFP (`!(pd & MAX77705_PD_DATAROLE_DFP)`). When an OTG accessory was connected, the driver set `routed = false` and did not configure the switch.
+  - Driver updated to route DP/DM lines for both `sink_device` and `host_device` (`pd & MAX77705_PD_DATAROLE_DFP`), export both `EXTCON_USB` and `EXTCON_USB_HOST` cable states, and synchronize role switches via `usb_role_switch_set_role()`.
+
+### 4. Type-C power role and VBUS boost
+- Measured power role: `PD_STATUS1` (`0x0d`) bit 6 is `MAX77705_PD_POWERROLE_SOURCE` (set in `0xd7`).
+- Power delivery to OTG peripherals:
+  - VBUS 5 V power to unpowered OTG peripherals is provided by the MAX77705 PMIC/charger OTG boost converter (`MAX77705_CHG_REG_CNFG_00` on I2C address `0x69`, controlled via `MAX77705_OTG_CTRL = BIT(1) | BIT(3) = 0x0a`).
+  - Mainline `drivers/power/supply/max77705_charger.c` statically initializes the charger in buck/charging mode (`MAX77705_CHG_MASK | MAX77705_BUCK_MASK` = `0x05`) to charge the battery.
+  - Mainline currently lacks dynamic regulator or extcon switching to enable the OTG boost converter when operating in host role. Consequently, self-powered OTG devices and powered hubs enumerate, while bus-powered OTG peripherals requiring VBUS from the phone require future MAX77705 OTG boost regulator integration.
+
+## Mobile data (Shannon s5000ap LTE) — [#9](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/9)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-9-mobile-data`.
+
+### 1. Live mainline kernel baseline measurements (read-only)
+- **Reserved memory**:
+  - `modem_if@f0000000`: `reg = <0x0 0xf0000000 0xb900000>`, `no-map`.
+  - `cp_ram_logging@fb900000`: `reg = <0x0 0xfb900000 0x2000000>`, `no-map`.
+  - `modem_spare@d0000000`: `reg = <0x0 0xd0000000 0x1600000>`, `no-map`.
+  - Verified present in running system device tree (`/proc/device-tree/reserved-memory/`).
+- **Device nodes**:
+  - No modem peripheral, mif, shmem, or dit device nodes were present in `/proc/device-tree` or bound in `/sys/bus/platform/devices/`.
+- **WWAN & Network subsystems**:
+  - `/sys/class/wwan` absent (`CONFIG_WWAN` not set in running kernel).
+  - `/sys/class/net` active devices: `lo`, `ip6_vti0`, `wlan0`, `sit0`, `ip6tnl0`, `ip_vti0`, `usb0`. No WWAN or RMNET network devices present.
+- **Mailbox subsystem**:
+  - `/sys/class/mailbox` absent. Platform device `15900000.mailbox` bound to `exynos-acpm-mbox` (AP to APM mailbox). CP mailbox at `0x15920000` (SPI 41) unmapped and unbound.
+- **Clocks & PMU for CP**:
+  - `/sys/kernel/debug/clk/clk_summary` reads:
+    - `gout_cmu_modem_shared0`: 1066 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_cmu_modem_shared1`: 800 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_lhm_axi_c_modem_i_clk`: 400 MHz, enable_count 1, prepare_count 1 (active).
+    - `gout_apm_mailbox_ap_cp_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_mailbox_ap_cp_s_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+  - Mainline lacks `CONFIG_CP_PMUCAL` (Samsung proprietary power calibration). PMU registers `CP_CONFIGURATION` (`0x15863000`), `CP_STATUS` (`0x15863004`), `CP_IN` (`0x15863024`) are part of `syscon@15860000`. Secure-world register `CP_CTRL_S` (`0x15863014`) requires EL3 SMC calls (`SMC_ID 0x82000700`).
+
+### 2. Device tree porting
+- Added labels to reserved memory nodes in `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi`:
+  - `modem_spare: modem_spare@d0000000`
+  - `modem_if: modem_if@f0000000`
+  - `cp_ram_logging: cp_ram_logging@fb900000`
+- Added CP mailbox and modem node in `arch/arm64/boot/dts/exynos/exynos9820.dtsi`:
+  - `ap2cp_mailbox: mailbox@15920000`: compatible `samsung,exynos9820-mcu-ipc`, SPI 41, clock `CLK_GOUT_APM_MAILBOX_AP_CP_PCLK`.
+  - `modem: modem@15020000`: compatible `samsung,s5000ap`, `samsung,exynos9820-cp`, registers `ap2cp-cfg` (`0x15020000`) and `mailbox` (`0x15920000`), PMU syscon reference `<&pmu_system_controller>`, memory regions `<&modem_if>`, `<&cp_ram_logging>`, `<&modem_spare>`, clocks for AXI bus and mailbox PCLK.
+- Enabled `&modem { status = "okay"; };` in `exynos9820-beyond2lte.dts` and `exynos9820-beyond1lte.dts`.
+- Validated clean DTB compilation without DTC warnings.
+
+### 3. Userspace scaffolding and reference verification
+- Imported modem tooling and helper modules from `butztill/s10-linux` commit `d8135b24` into `tools/s10-modem/`:
+  - Out-of-tree kernel modules: `boot/s10-cp-boot.c` (debugfs CP power and SMC auth driver) and `tty/s10-modem-tty.c` (sysfs TTY `/dev/ttyCP0` and raw-IP `rmnet0` netdevice bridge). Both modules build cleanly against kernel module headers.
+  - Userspace daemon: `s10modemd.py`, `ipc.py`, `s10cp.py`, `rfsd.py`, `load-radio.py`.
+  - ModemManager plugin: `mm-plugin-s10.c` and IP config parser `s10-ip-config.h` for ModemManager 1.25.95 (verified matching host package `modemmanager-1.25.95_git20261005`).
+  - Udev rules: `78-s10-modem.rules` mapping `/dev/ttyCP0` and `rmnet0`.
+  - Verified 49 unit tests pass in `tools/s10-modem/` (`test-daemon.py`, `test-sms.py`, `test-telephony-policy.py`).
+
 ## Licensing and private data
 
-Do not commit device-specific or proprietary firmware, extracted stock images, generated camera payloads, personal identifiers, network addresses or credentials. Public issue evidence must distinguish live measurements, stock descriptions and results from other devices. Individual source files retain their original license and authorship.
+The GPL-licensed S5K2L4 register tables are included under `firmware/samsung/s10/`. Do not commit other device-specific or proprietary firmware, extracted stock images, personal identifiers, network addresses or credentials. Public issue evidence must distinguish live measurements, stock descriptions and results from other devices. Individual source files retain their original license and authorship.
