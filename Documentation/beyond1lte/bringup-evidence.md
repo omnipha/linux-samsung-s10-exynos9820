@@ -158,11 +158,11 @@ Evidence items are categorized as follows:
 | --- | --- | --- | --- | --- |
 | Codec SPI interface | SPI2 (`spi@10470000`, `usi2`) | `status = "okay"`, `samsung,mode = <USI_MODE_SPI>` | Reference (beyond2lte) | Common Exynos 9820 USI2 controller |
 | Codec CS | gpp0-7 | `cs-gpios = <&gpp0 7 GPIO_ACTIVE_LOW>` | Reference (pinctrl dtsi) | `spi2_cs` pin group |
-| Codec Reset | gpg1-0 | `reset-gpios = <&gpg1 0 GPIO_ACTIVE_LOW>` | Stock evidence | Verified on BEYOND1LTE stock DTBO (`gpg1-0`, `codec-reset`) |
+| Codec Reset | gpg1-0 | `reset-gpios = <&gpg1 0 GPIO_ACTIVE_LOW>` | Stock evidence (pin) + reference (flag) | Pin `gpg1-0` verified on BEYOND1LTE stock DTBO (`codec-reset`). Stock flag is ACTIVE_HIGH; the DTS uses ACTIVE_LOW as on beyond2lte. `madera-core.c` drives reset with raw values (`gpiod_set_raw_value_cansleep`), so the DT flag only affects the probe-time initial level, not the reset sequence |
 | Codec IRQ | gpa2-2 | `interrupts-extended = <&gpa2 2 IRQ_TYPE_LEVEL_LOW>` | Stock evidence | Verified on BEYOND1LTE stock DTBO (`gpa2-2`, `codec-irq`) |
 | Codec SPI max clock | 25 MHz | `spi-max-frequency = <25000000>` | Stock evidence | 25 MHz (`0x17d7840`) in stock DTBO |
 | Codec supplies | LDO17M / LDO18M | `AVDD`, `DBVDD1`, `CPVDD1`, `CPVDD2`, `DCVDD` supplies | Reference (beyond2lte) | S2MPS19 PMIC regulators from `exynos9820-common.dtsi` |
-| Codec DMIC & mode config | Internal routing | `cirrus,dmic-ref`, `cirrus,inmode`, `cirrus,out-mono` | Stock evidence | Stock DTBO properties match reference: dmic-ref `<0 0 1 1 0 0>`, inmode `<0 0 0 0 0 0 1 1 ...>`, out-mono `<0 0 0 1 0 0>` |
+| Codec DMIC & mode config | Internal routing | `cirrus,dmic-ref`, `cirrus,inmode`, `cirrus,out-mono` | Stock evidence + reference | Stock DTBO uses 4-cell dmic-ref `<0 0 1 1>`, 8-cell inmode `<0 0 0 0 0 0 1 1>`, 6-cell out-mono `<0 0 0 1 0 0>`. The DTS zero-pads inmode to 24 cells and dmic-ref to 6 cells (binding `cirrus,madera.yaml`: unspecified entries default to 0, functionally identical; same form as the tested beyond2lte DTS) |
 | Amplifier I2C bus | HSI2C38 (`i2c@109a0000`, `usi17`) | `clock-frequency = <400000>` | Stock evidence | Stock DTBO fragment attaches to `hsi2c_38` at 400 kHz |
 | Amplifier interrupt | gpm24-0 | `interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>` | Stock evidence | Stock DTBO `amp-int` pin on `gpm24-0` |
 | Speaker amp (Bottom) | I2C `0x40` | `compatible = "cirrus,cs35l40"`, `reg = <0x40>` | Stock evidence | Stock DTBO specifies `cirrus,cs35l40` at `0x40` (DSP part `cs35l40-bot`, right-channel amp) |
@@ -171,7 +171,7 @@ Evidence items are categorized as follows:
 | Receiver amp reset | gph1-2 | `reset-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>` | Stock evidence | Stock DTBO `rcv-amp-rst-n` on `gph1-2` |
 | Boost peak current | 4100 mA | `cirrus,boost-peak-milliamp = <4100>` | Stock evidence | Stock DTBO value `0x1004` (4100 mA) on both amplifiers |
 | Boost inductor / cap | 1000 nH / 10 uF | `cirrus,boost-ind-nanohenry = <1000>`, `cirrus,boost-cap-microfarad = <10>` | Reference (beyond2lte) | Standard internal boost circuitry values |
-| Amplifier ASP / GPIO2 | Hi-Z / open-drain INTB | `cirrus,asp-sdout-hiz = <3>`, `cirrus,gpio2-src-select = <2>`, `cirrus,gpio2-output-enable` | Reference (beyond2lte) | Mainline driver binding configuration |
+| Amplifier ASP / GPIO2 | Hi-Z / open-drain INTB | `cirrus,asp-sdout-hiz = <3>`, `cirrus,gpio2-src-select = <2>`, `cirrus,gpio2-output-enable` | Reference (beyond2lte) | Deviation from stock: the vendor DTBO uses a `cirrus,gpio-config2` child (src-select 4, push-pull); mainline uses the flat open-drain form. Both amps share one level-low IRQ on `gpm24-0`, which suits open-drain + shared handling. Stock `cirrus,right-channel-amp` on the 0x40 amp is not expressible in the mainline binding; channel order relies on ABOX `samsung,amplifiers` + `set_channel_map`, untested until boot |
 | Audio CMU & ABOX | 0x18c00000 / 0x18c50000 | `audio-probe@18c00000`, `abox-speaker-card`, `abox-mic-card` | Reference (beyond2lte) | S10 ABOX test card drivers (`snd-soc-s10-abox`, `snd-soc-s10-mic`) |
 | I2C Aliases | `i2c0`, `i2c1`, `i2c2` | `i2c0 = &hsi2c10`, `i2c1 = &hsi2c45`, `i2c2 = &hsi2c38` | Reference (beyond2lte) | Enforces deterministic numbering: `hsi2c10` -> i2c-0, `hsi2c45` -> i2c-1, `hsi2c38` -> i2c-2 |
 
