@@ -188,6 +188,51 @@ Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branc
   - Mainline `drivers/power/supply/max77705_charger.c` statically initializes the charger in buck/charging mode (`MAX77705_CHG_MASK | MAX77705_BUCK_MASK` = `0x05`) to charge the battery.
   - Mainline currently lacks dynamic regulator or extcon switching to enable the OTG boost converter when operating in host role. Consequently, self-powered OTG devices and powered hubs enumerate, while bus-powered OTG peripherals requiring VBUS from the phone require future MAX77705 OTG boost regulator integration.
 
+## Mobile data (Shannon s5000ap LTE) — [#9](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/9)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-9-mobile-data`.
+
+### 1. Live mainline kernel baseline measurements (read-only)
+- **Reserved memory**:
+  - `modem_if@f0000000`: `reg = <0x0 0xf0000000 0xb900000>`, `no-map`.
+  - `cp_ram_logging@fb900000`: `reg = <0x0 0xfb900000 0x2000000>`, `no-map`.
+  - `modem_spare@d0000000`: `reg = <0x0 0xd0000000 0x1600000>`, `no-map`.
+  - Verified present in running system device tree (`/proc/device-tree/reserved-memory/`).
+- **Device nodes**:
+  - No modem peripheral, mif, shmem, or dit device nodes were present in `/proc/device-tree` or bound in `/sys/bus/platform/devices/`.
+- **WWAN & Network subsystems**:
+  - `/sys/class/wwan` absent (`CONFIG_WWAN` not set in running kernel).
+  - `/sys/class/net` active devices: `lo`, `ip6_vti0`, `wlan0`, `sit0`, `ip6tnl0`, `ip_vti0`, `usb0`. No WWAN or RMNET network devices present.
+- **Mailbox subsystem**:
+  - `/sys/class/mailbox` absent. Platform device `15900000.mailbox` bound to `exynos-acpm-mbox` (AP to APM mailbox). CP mailbox at `0x15920000` (SPI 41) unmapped and unbound.
+- **Clocks & PMU for CP**:
+  - `/sys/kernel/debug/clk/clk_summary` reads:
+    - `gout_cmu_modem_shared0`: 1066 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_cmu_modem_shared1`: 800 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_lhm_axi_c_modem_i_clk`: 400 MHz, enable_count 1, prepare_count 1 (active).
+    - `gout_apm_mailbox_ap_cp_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_mailbox_ap_cp_s_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+  - Mainline lacks `CONFIG_CP_PMUCAL` (Samsung proprietary power calibration). PMU registers `CP_CONFIGURATION` (`0x15863000`), `CP_STATUS` (`0x15863004`), `CP_IN` (`0x15863024`) are part of `syscon@15860000`. Secure-world register `CP_CTRL_S` (`0x15863014`) requires EL3 SMC calls (`SMC_ID 0x82000700`).
+
+### 2. Device tree porting
+- Added labels to reserved memory nodes in `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi`:
+  - `modem_spare: modem_spare@d0000000`
+  - `modem_if: modem_if@f0000000`
+  - `cp_ram_logging: cp_ram_logging@fb900000`
+- Added CP mailbox and modem node in `arch/arm64/boot/dts/exynos/exynos9820.dtsi`:
+  - `ap2cp_mailbox: mailbox@15920000`: compatible `samsung,exynos9820-mcu-ipc`, SPI 41, clock `CLK_GOUT_APM_MAILBOX_AP_CP_PCLK`.
+  - `modem: modem@15020000`: compatible `samsung,s5000ap`, `samsung,exynos9820-cp`, registers `ap2cp-cfg` (`0x15020000`) and `mailbox` (`0x15920000`), PMU syscon reference `<&pmu_system_controller>`, memory regions `<&modem_if>`, `<&cp_ram_logging>`, `<&modem_spare>`, clocks for AXI bus and mailbox PCLK.
+- Enabled `&modem { status = "okay"; };` in `exynos9820-beyond2lte.dts` and `exynos9820-beyond1lte.dts`.
+- Validated clean DTB compilation without DTC warnings.
+
+### 3. Userspace scaffolding and reference verification
+- Imported modem tooling and helper modules from `butztill/s10-linux` commit `d8135b24` into `tools/s10-modem/`:
+  - Out-of-tree kernel modules: `boot/s10-cp-boot.c` (debugfs CP power and SMC auth driver) and `tty/s10-modem-tty.c` (sysfs TTY `/dev/ttyCP0` and raw-IP `rmnet0` netdevice bridge). Both modules build cleanly against kernel module headers.
+  - Userspace daemon: `s10modemd.py`, `ipc.py`, `s10cp.py`, `rfsd.py`, `load-radio.py`.
+  - ModemManager plugin: `mm-plugin-s10.c` and IP config parser `s10-ip-config.h` for ModemManager 1.25.95 (verified matching host package `modemmanager-1.25.95_git20261005`).
+  - Udev rules: `78-s10-modem.rules` mapping `/dev/ttyCP0` and `rmnet0`.
+  - Verified 49 unit tests pass in `tools/s10-modem/` (`test-daemon.py`, `test-sms.py`, `test-telephony-policy.py`).
+
 ## Licensing and private data
 
 The GPL-licensed S5K2L4 register tables are included under `firmware/samsung/s10/`. Do not commit other device-specific or proprietary firmware, extracted stock images, personal identifiers, network addresses or credentials. Public issue evidence must distinguish live measurements, stock descriptions and results from other devices. Individual source files retain their original license and authorship.
