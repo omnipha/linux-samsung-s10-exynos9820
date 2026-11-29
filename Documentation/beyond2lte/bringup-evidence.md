@@ -54,6 +54,31 @@ The stock S10+ DTBO describes `fimc-is-2l4@10` at `reg = <0x10>` on `hsi2c0` (`0
 
 The S10 reference provides [s5k-cis.c](https://github.com/butztill/s10-linux/blob/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/drivers/s10-camera-v4l2/s5k-cis.c) and [exynos9820-csis.c](https://github.com/butztill/s10-linux/blob/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/drivers/s10-camera-v4l2/exynos9820-csis.c). Its external sensor tables and loader require separate validation on S10+.
 
+An experimental port based on `b74704a41343` booted on this S10+ on 2026-11-13. CSIS registered `/dev/video0` but reported that it was waiting for the sensor; the S2MPB03 at `0x56` responded with ID `0x02` and was left in read-only identification mode. The sensor driver failed with `-ENOENT` because its runtime table was unavailable during the early initramfs probe; this was not a sensor chip-ID read. No raw frame was captured, so lane count, sensor supply wiring and streaming remain unverified.
+
+A subsequent reboot after changing the initramfs did not regain USB or WLAN access; no kernel journal from that attempt was available. The owner reported a visible desktop, then recovered via Safe Mode. The previously verified Bluetooth boot entry was restored; the cause of the failed reboot attempt remains unknown.
+
+During camera bring-up on 2026-11-25, the sensor stack was probed on this SM-G975F:
+- Sensor chip-ID read: `s5k-cis 5-0010: s5k2l4: model 0x20c4 revision 0xa102` at I2C address `0x10` on bus `10860000.i2c` (`i2c-5`).
+- CSIS receiver: `exynos9820-csis 17030000.camera-csis` bound to `/dev/video0` (subdev `/dev/v4l-subdev0`, sensor `/dev/v4l-subdev1`, media node `/dev/media0`).
+- Camera power & clocks: S2MPB02 probed at `0x59` on `i2c-4` (ID `0x00`, BUCK1 1.3 V); S2MPB03 probed at `0x56` on `i2c-3` (ID `0x02`, LDO1–LDO7); `s10-cis0-output` clock registered; ISPPRE power domain held active and bus clocked at 25 MHz (`s10-isppre-hold`, `s10-isppre-clock`).
+- CMA memory: 4 buffers at 4032×3024 require ~97.6 MiB exceeding the default 60 MiB CMA region (`dma alloc of size 24387584 failed`); 2016×1512 requires 4 × 6.1 MiB (24.4 MiB) fitting within CMA.
+- Capture helper: `s5k2l4-capture` was diagnosed for early-boot signal 11 segfaults (`find_v4l_dev()` static buffer aliasing, `name[-1]` stack underflow on zero-length sysfs read, and `de->d_name` use-after-free after `closedir()`). Fixed with dynamic allocation, proper bounds checking, 5 s early-boot device polling retry, comprehensive error-path resource cleanup, and sensor exposure/gain controls.
+- Raw frame capture and sensor control verification (2026-11-25 21:24 UTC on camera kernel `7.2.0-rc2-g4aab4640cab6`):
+  - Queried sensor control limits (`VIDIOC_QUERYCTRL`): exposure `[16, 25232]` (default 6069, step 1), analogue gain `[32, 512]` (default 128, step 1). Sensor black pedestal is ~64 LSB (10-bit).
+  - Captures at 2016×1512 (6,096,384 bytes, 3,048,192 10-bit samples, 3 warmup frames skipped):
+    - `frame2` (exposure 25232, gain 512, verified by readback): mean 64.108, std 3.957, min 36, max 211, 5.251% pixels > 70 LSB, SHA-256 `098b7c99af4bd8c2651811bce2e60fe1601d3ec0a0defd7c30bb40772e6d58a5`.
+    - `frame3` (exposure 16, gain 32, verified by readback): mean 64.050, std 0.548, min 62, max 66, 0.000% pixels > 70 LSB, SHA-256 `53af4ebfe9a09f82a44f79fe7eee83996ab514f04bde81eff3b0effc1b40b2c5`.
+    - Initial on-boot frame (exposure 2000, gain 256): mean 63.992, std 2.283, min 50, max 105, 0.23% pixels > 70 LSB, SHA-256 `cadeea2c1f54853537b7c535585d1a5333c6ae8177fdf0639c4fd70f8e0ea0cb`.
+  - Interpretation: Exposure and gain controls measurably affect the frame distribution (standard deviation shifts from 0.548 to 3.957, maximum pixel value shifts from 66 to 211, and pixels > 70 LSB increase from 0.000% to 5.251%), demonstrating that V4L2 controls reach the sensor and the capture/signal path responds to configuration changes. However, across all settings the mean stays pinned at the ~64 LSB black level (64.050 vs. 64.108). This is consistent with a physically dark or covered lens (e.g., device resting camera-down), where high gain amplifies dark current and sensor noise without detecting scene photons. It proves settings reach the sensor, but does not prove the analog gain path fully amplifies an optical scene signal. The next camera-kernel boot must happen with the lens uncovered and aimed at a lit scene to acquire signal above black level.
+
+Raw capture with signal above black level (2026-11-29, camera kernel `7.2.0-rc2-g4aab4640cab6`, entered through a one-shot systemd-boot entry while the default loader entry stayed `pmos-s10-prod-4335ac7b.conf` and the boot menu kept its three entries; the one-shot variable in `ubootefi.var` was restored automatically after the capture and verified byte-identical to its backup):
+  - On-boot capture (11:46 UTC, `s5k2l4-capture-onboot`, exposure 25232 / gain 512 both verified by readback): 2016×1512, 6,096,384 bytes, min 39, max 168, mean **68.759**, std 5.362, 36.110% of samples > 70 LSB, SHA-256 `5b67c29bd196ae26942a0cb2318126aa0a022a500610105be39c2fb08cb7edfe`.
+  - Repeat at the same settings (11:52 UTC): min 37, max 174, mean **69.030**, std 5.477, 38.045% > 70 LSB, SHA-256 `4b5719bfd6326f86838ddd25698df8d83e01e5ad89c5599ea11af9d6ebc48d68`.
+  - Control at the sensor's minimum settings (exposure 16, gain 32): min 62, max 67, mean 64.012, std 0.553, 0.000% > 70 LSB, SHA-256 `2ff0db5ae9fd28910f45bbe0c80b19de36b284e431e5e2906ce682bd631f7f45` — the frame sits at the ~64 LSB black pedestal there.
+  - Spatial structure: averaging both captures over a 16×12 block grid (every 4th pixel) gives block means from 64.3 to 77.6 LSB (frame range 13.3 LSB), and the two independent captures show the same pattern (left columns ~64.5, centre-right ~71–77). The structure is reproducible, not a uniform dark-noise floor.
+  - Interpretation: at maximum exposure and gain the frame is measurably above the black pedestal and carries a reproducible spatial gradient, while the same sensor at its minimum settings stays at 64 LSB. This is the first capture on this device with signal above black level; it completes the raw-capture path for the rear main sensor (issue #4). Absolute scene illumination, colour fidelity, focus, lane count validation and the flash path were not measured, and the raw frames stay private (`/root/s5k2l4-frame*.raw`, not committed).
+
 ## Camera power (rear main, S5K2L4)
 
 Source: stock overlay 09 (`ro.boot.dtbo_idx` = 9) for the regulators, and the Samsung 4.14 driver `fimc-is-device-module-2l4.c` (LineageOS commit `4bcfb0263b21`) for the order. This is stock data, not a voltage measurement on this unit.
@@ -115,6 +140,100 @@ Stock DT calls the device `sec-nfc@27` on I2C20 (`0x108e0000`). Stock Android re
 The stock display description names panel `s6e3ha9_beyond2_a3_s0_default`. The S10 reference DECON driver uses `Beyond1 A3 S0` brightness/AOR points, not a validated S10+ curve. S10+ panel and dimming sources are available in the [pinned LineageOS Exynos 9820 kernel](https://github.com/LineageOS/android_kernel_samsung_exynos9820/tree/4bcfb0263b21b553760a3bdce542452db3184820/drivers/video/fbdev/exynos/panel/s6e3ha9).
 
 On 2026-11-14, a one-shot read-only diagnostic on kernel `7.2.0-rc2-unified-mb007-audio-g7f58fe95d838` reported the display power domain on, DSIM version `0x02030000`, command-mode configuration, empty transmit FIFOs and the D-PHY PLL lock bit set. The separate read-only test left the framebuffer and USB SSH running and did not send panel commands. No brightness control, panel readback or visible change was measured in that test. The applicable panel table and visible brightness changes remain to be verified on this device.
+
+## USB host/OTG and Type-C power role — [#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-16-usb-otg`.
+
+### 1. DWC3 controller roles and dynamic switching
+- Baseline peripheral mode:
+  - Controller `/soc@0/usb@10c00000` (`samsung,exynos850-dwusb3` glue, IRQ 241) and core `/soc@0/usb@10c00000/usb@0` (`snps,dwc3`).
+  - UDC registered: `10c00000.usb` under `/sys/class/udc/`.
+  - Configfs gadget: `g1` active with `functions/ncm.usb0`, bound to `10c00000.usb`.
+  - Network interface: `usb0` initialized and UP (`<NO-CARRIER,BROADCAST,MULTICAST,UP>`).
+- Dual-role configuration and role-switch registration:
+  - Enabled dual-role mode in device tree: `dr_mode = "otg"`, `usb-role-switch`, `role-switch-default-mode = "peripheral"`, `maximum-speed = "high-speed"`, and `extcon = <&max77705_muic>`.
+  - Role switch created at `/sys/class/usb_role/10c00000.usb-role-switch/role`.
+- Host-mode measurement:
+  - Transitioning role switch to `host` unbinds gadget UDC and probes xHCI host controller (`xhci-hcd.2.auto`, IRQ 96).
+  - Registered root hubs:
+    - Bus 1: USB 2.0 root hub (`1d6b:0002 Linux 7.2.0-rc2... xHCI Host Controller`, 480M).
+    - Bus 2: USB 3.1 Enhanced SuperSpeed root hub (`1d6b:0003 Linux 7.2.0-rc2... xHCI Host Controller`, 10000M).
+  - Verified via `lsusb` and dmesg on hardware.
+- Peripheral mode restoration and replug survival:
+  - Transitioning role switch back to `device` cleanly tears down xHCI host controller, restores UDC `10c00000.usb`, and re-attaches gadget `g1`.
+  - Network interface `usb0` is re-initialized UP without kernel oops or leaking resources, preserving USB-SSH rescue access.
+
+### 2. Physical layer (PHY) speed ceiling
+- DWC3 core registers both USB 2.0 (Bus 1) and USB 3.1 SuperSpeed (Bus 2) root hubs.
+- Mainline PHY driver (`drivers/phy/samsung/phy-exynos5-usbdrd.c` matching `samsung,exynos990-usbdrd-phy`) uses `phy_cfg_exynos850`.
+- The driver configures the UTMI USB 2.0 PHY (`EXYNOS5_DRDPHY_UTMI` at index 0) and does not provide an Exynos 9820/990 PIPE USB 3.x PHY implementation.
+- In `arch/arm64/boot/dts/exynos/exynos9820.dtsi`, the DWC3 core references only `phys = <&usbdrd_phy 0>` with `phy-names = "usb2-phy"`.
+- Conclusion: High-Speed (480 Mbps) is the verified hardware ceiling in current mainline. `maximum-speed = "high-speed"` explicitly specifies this ceiling.
+
+### 3. MAX77705 CCIC / MUIC data routing
+- Device identity: MAX77705 CCIC / MUIC on `15d60000.i2c` (`i2c-1`) address `0x25`. Read-only registers verify silicon identity: HW REV `0x1a`, FW REV `0x1a`.
+- Measured live register state:
+  - `CC_STATUS0 = 0xb1` (`CCSTAT = 1` / `MAX77705_CCSTAT_SINK`).
+  - `PD_STATUS1 = 0xd7` (bit 7 `MAX77705_PD_DATAROLE_DFP` set).
+  - When connected to a host (phone is UFP), bit 7 is 0; when connected to an OTG accessory (phone is DFP), bit 7 is 1.
+- Mailbox routing command:
+  - MUIC DP/DM lines are routed through an internal analog switch. Writing opcode `OP_CTRL1_W` (`0x06`) with parameter `MUIC_COM_USB` (`0x09`) to mailbox registers `0x21-0x22` and triggering execution via `0x41=0` succeeds. Polling `UIC_INT` (`0x02`) for `UIC_APCMDRES` (`0x80`) yields reply `0x06` at register `0x51` within 5 ms, connecting DP/DM lines to the SoC.
+- Extcon driver enhancement:
+  - In `drivers/extcon/extcon-max77705.c`, routing previously executed only for sink device without DFP (`!(pd & MAX77705_PD_DATAROLE_DFP)`). When an OTG accessory was connected, the driver set `routed = false` and did not configure the switch.
+  - Driver updated to route DP/DM lines for both `sink_device` and `host_device` (`pd & MAX77705_PD_DATAROLE_DFP`), export both `EXTCON_USB` and `EXTCON_USB_HOST` cable states, and synchronize role switches via `usb_role_switch_set_role()`.
+
+### 4. Type-C power role and VBUS boost
+- Measured power role: `PD_STATUS1` (`0x0d`) bit 6 is `MAX77705_PD_POWERROLE_SOURCE` (set in `0xd7`).
+- Power delivery to OTG peripherals:
+  - VBUS 5 V power to unpowered OTG peripherals is provided by the MAX77705 PMIC/charger OTG boost converter (`MAX77705_CHG_REG_CNFG_00` on I2C address `0x69`, controlled via `MAX77705_OTG_CTRL = BIT(1) | BIT(3) = 0x0a`).
+  - Mainline `drivers/power/supply/max77705_charger.c` statically initializes the charger in buck/charging mode (`MAX77705_CHG_MASK | MAX77705_BUCK_MASK` = `0x05`) to charge the battery.
+  - Mainline currently lacks dynamic regulator or extcon switching to enable the OTG boost converter when operating in host role. Consequently, self-powered OTG devices and powered hubs enumerate, while bus-powered OTG peripherals requiring VBUS from the phone require future MAX77705 OTG boost regulator integration.
+
+## Mobile data (Shannon s5000ap LTE) — [#9](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/9)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-9-mobile-data`.
+
+### 1. Live mainline kernel baseline measurements (read-only)
+- **Reserved memory**:
+  - `modem_if@f0000000`: `reg = <0x0 0xf0000000 0xb900000>`, `no-map`.
+  - `cp_ram_logging@fb900000`: `reg = <0x0 0xfb900000 0x2000000>`, `no-map`.
+  - `modem_spare@d0000000`: `reg = <0x0 0xd0000000 0x1600000>`, `no-map`.
+  - Verified present in running system device tree (`/proc/device-tree/reserved-memory/`).
+- **Device nodes**:
+  - No modem peripheral, mif, shmem, or dit device nodes were present in `/proc/device-tree` or bound in `/sys/bus/platform/devices/`.
+- **WWAN & Network subsystems**:
+  - `/sys/class/wwan` absent (`CONFIG_WWAN` not set in running kernel).
+  - `/sys/class/net` active devices: `lo`, `ip6_vti0`, `wlan0`, `sit0`, `ip6tnl0`, `ip_vti0`, `usb0`. No WWAN or RMNET network devices present.
+- **Mailbox subsystem**:
+  - `/sys/class/mailbox` absent. Platform device `15900000.mailbox` bound to `exynos-acpm-mbox` (AP to APM mailbox). CP mailbox at `0x15920000` (SPI 41) unmapped and unbound.
+- **Clocks & PMU for CP**:
+  - `/sys/kernel/debug/clk/clk_summary` reads:
+    - `gout_cmu_modem_shared0`: 1066 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_cmu_modem_shared1`: 800 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_lhm_axi_c_modem_i_clk`: 400 MHz, enable_count 1, prepare_count 1 (active).
+    - `gout_apm_mailbox_ap_cp_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_mailbox_ap_cp_s_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+  - Mainline lacks `CONFIG_CP_PMUCAL` (Samsung proprietary power calibration). PMU registers `CP_CONFIGURATION` (`0x15863000`), `CP_STATUS` (`0x15863004`), `CP_IN` (`0x15863024`) are part of `syscon@15860000`. Secure-world register `CP_CTRL_S` (`0x15863014`) requires EL3 SMC calls (`SMC_ID 0x82000700`).
+
+### 2. Device tree porting
+- Added labels to reserved memory nodes in `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi`:
+  - `modem_spare: modem_spare@d0000000`
+  - `modem_if: modem_if@f0000000`
+  - `cp_ram_logging: cp_ram_logging@fb900000`
+- Added CP mailbox and modem node in `arch/arm64/boot/dts/exynos/exynos9820.dtsi`:
+  - `ap2cp_mailbox: mailbox@15920000`: compatible `samsung,exynos9820-mcu-ipc`, SPI 41, clock `CLK_GOUT_APM_MAILBOX_AP_CP_PCLK`.
+  - `modem: modem@15020000`: compatible `samsung,s5000ap`, `samsung,exynos9820-cp`, registers `ap2cp-cfg` (`0x15020000`) and `mailbox` (`0x15920000`), PMU syscon reference `<&pmu_system_controller>`, memory regions `<&modem_if>`, `<&cp_ram_logging>`, `<&modem_spare>`, clocks for AXI bus and mailbox PCLK.
+- Enabled `&modem { status = "okay"; };` in `exynos9820-beyond2lte.dts` and `exynos9820-beyond1lte.dts`.
+- Validated clean DTB compilation without DTC warnings.
+
+### 3. Userspace scaffolding and reference verification
+- Imported modem tooling and helper modules from `butztill/s10-linux` commit `d8135b24` into `tools/s10-modem/`:
+  - Out-of-tree kernel modules: `boot/s10-cp-boot.c` (debugfs CP power and SMC auth driver) and `tty/s10-modem-tty.c` (sysfs TTY `/dev/ttyCP0` and raw-IP `rmnet0` netdevice bridge). Both modules build cleanly against kernel module headers.
+  - Userspace daemon: `s10modemd.py`, `ipc.py`, `s10cp.py`, `rfsd.py`, `load-radio.py`.
+  - ModemManager plugin: `mm-plugin-s10.c` and IP config parser `s10-ip-config.h` for ModemManager 1.25.95 (verified matching host package `modemmanager-1.25.95_git20261005`).
+  - Udev rules: `78-s10-modem.rules` mapping `/dev/ttyCP0` and `rmnet0`.
+  - Verified 49 unit tests pass in `tools/s10-modem/` (`test-daemon.py`, `test-sms.py`, `test-telephony-policy.py`).
 
 ## Licensing and private data
 
