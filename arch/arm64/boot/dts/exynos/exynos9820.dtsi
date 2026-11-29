@@ -9,6 +9,7 @@
 #include <dt-bindings/clock/samsung,exynos9820-acpm.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/exynos9820.h>
+#include <dt-bindings/soc/samsung,exynos-usi.h>
 
 / {
 	compatible = "samsung,exynos9820";
@@ -18,6 +19,9 @@
 	interrupt-parent = <&gic>;
 
 	aliases {
+		serial0 = &serial0;
+		serial1 = &serial1;
+		spi2 = &spi2;
 		pinctrl0 = &pinctrl_alive;
 		pinctrl1 = &pinctrl_aud;
 		pinctrl2 = &pinctrl_cmgp;
@@ -74,7 +78,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -87,7 +90,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -100,7 +102,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -113,7 +114,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -126,7 +126,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&prometheus_cpu_sleep>;
 			capacity-dmips-mhz = <531>;
 			dynamic-power-coefficient = <320>;
 			operating-points-v2 = <&cpucl1_opp_table>;
@@ -139,7 +138,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&prometheus_cpu_sleep>;
 			capacity-dmips-mhz = <531>;
 			dynamic-power-coefficient = <320>;
 			operating-points-v2 = <&cpucl1_opp_table>;
@@ -152,7 +150,6 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&cheetah_cpu_sleep>;
 			capacity-dmips-mhz = <785>;
 			dynamic-power-coefficient = <760>;
 			operating-points-v2 = <&cpucl2_opp_table>;
@@ -165,13 +162,13 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
-			cpu-idle-states = <&cheetah_cpu_sleep>;
 			capacity-dmips-mhz = <785>;
 			dynamic-power-coefficient = <760>;
 			operating-points-v2 = <&cpucl2_opp_table>;
 		};
 
 		idle-states {
+			status = "disabled";
 			entry-method = "psci";
 
 			ananke_cpu_sleep: cpu-ananke-sleep {
@@ -354,48 +351,56 @@
 			opp-hz = /bits/ 64 <1586000000>;
 			opp-microvolt = <793750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-1690000000 {
 			opp-hz = /bits/ 64 <1690000000>;
 			opp-microvolt = <818750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-1794000000 {
 			opp-hz = /bits/ 64 <1794000000>;
 			opp-microvolt = <850000>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-1898000000 {
 			opp-hz = /bits/ 64 <1898000000>;
 			opp-microvolt = <893750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2002000000 {
 			opp-hz = /bits/ 64 <2002000000>;
 			opp-microvolt = <918750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2106000000 {
 			opp-hz = /bits/ 64 <2106000000>;
 			opp-microvolt = <956250>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2210000000 {
 			opp-hz = /bits/ 64 <2210000000>;
 			opp-microvolt = <1006250>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2314000000 {
 			opp-hz = /bits/ 64 <2314000000>;
 			opp-microvolt = <1056250>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 	};
 
@@ -479,42 +484,49 @@
 			opp-hz = /bits/ 64 <1820000000>;
 			opp-microvolt = <793750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-1976000000 {
 			opp-hz = /bits/ 64 <1976000000>;
 			opp-microvolt = <837500>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2080000000 {
 			opp-hz = /bits/ 64 <2080000000>;
 			opp-microvolt = <868750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2236000000 {
 			opp-hz = /bits/ 64 <2236000000>;
 			opp-microvolt = <906250>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2340000000 {
 			opp-hz = /bits/ 64 <2340000000>;
 			opp-microvolt = <931250>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2470000000 {
 			opp-hz = /bits/ 64 <2470000000>;
 			opp-microvolt = <987500>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		opp-2530000000 {
 			opp-hz = /bits/ 64 <2530000000>;
 			opp-microvolt = <1018750>;
 			clock-latency-ns = <500000>;
+			status = "disabled";
 		};
 
 		/*
@@ -522,6 +534,39 @@
 		 * but trying to run all 8 cores at max frequency trips hw
 		 * thermal/overcurrent protection faster than the TMU can react
 		 */
+	};
+
+	gpu_opp_table: opp-table {
+		compatible = "operating-points-v2";
+
+		/*
+		 * Rates from the vendor G3D DVFS table. ACPM programs the
+		 * rail, so these entries have no opp-microvolt. The upper
+		 * vendor rates stay out until a measured G3D cooling model exists.
+		 */
+		opp-156000000 {
+			opp-hz = /bits/ 64 <156000000>;
+		};
+
+		opp-200000000 {
+			opp-hz = /bits/ 64 <200000000>;
+		};
+
+		opp-260000000 {
+			opp-hz = /bits/ 64 <260000000>;
+		};
+
+		opp-325000000 {
+			opp-hz = /bits/ 64 <325000000>;
+		};
+
+		opp-377000000 {
+			opp-hz = /bits/ 64 <377000000>;
+		};
+
+		opp-433000000 {
+			opp-hz = /bits/ 64 <433000000>;
+		};
 	};
 
 	firmware {
@@ -749,6 +794,43 @@
 			status = "disabled";
 		};
 
+		usi2: usi@104700c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x104700c0 0x20>;
+			ranges;
+
+			clock-names = "pclk",
+				      "ipclk";
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI02_USI_PCLK>,
+				 <&cmu_peric0 CLK_GOUT_PERIC0_USI02_USI_IPCLK>;
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			samsung,sysreg = <&sysreg_peric0 0x100c>;
+			status = "disabled";
+
+			spi2: spi@10470000 {
+				compatible = "samsung,exynos850-spi";
+				reg = <0x10470000 0x30>;
+				interrupts = <GIC_SPI 384 IRQ_TYPE_LEVEL_HIGH>;
+
+				clock-names = "spi",
+					      "spi_busclk0";
+				clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI02_USI_PCLK>,
+					 <&cmu_peric0 CLK_GOUT_PERIC0_USI02_USI_IPCLK>;
+
+				num-cs = <1>;
+				pinctrl-0 = <&spi2_bus>;
+				pinctrl-names = "default";
+
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				status = "disabled";
+			};
+		};
+
 		usi3: usi@104b00c0 {
 			compatible = "samsung,exynos850-usi";
 			reg = <0x104b00c0 0x20>;
@@ -801,9 +883,11 @@
 			#clock-cells = <1>;
 
 			clock-names = "oscclk",
-				      "bus";
+				      "bus",
+				      "ip";
 			clocks = <&oscclk>,
-				 <&cmu_top CLK_DOUT_CMU_PERIC1_BUS>;
+				 <&cmu_top CLK_DOUT_CMU_PERIC1_BUS>,
+				 <&cmu_top CLK_DOUT_CMU_PERIC1_IP>;
 			samsung,sysreg = <&sysreg_peric1>;
 		};
 
@@ -817,6 +901,73 @@
 			compatible = "samsung,exynos9820-pinctrl";
 			reg = <0x10830000 0x1000>;
 			interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		usi17: usi@109a00c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x109a00c0 0x20>;
+			ranges;
+
+			clock-names = "pclk",
+				      "ipclk";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI17_I2C_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_USI17_I2C_IPCLK>;
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			samsung,sysreg = <&sysreg_peric1 0x1050>;
+			status = "disabled";
+
+			hsi2c38: i2c@109a0000 {
+				compatible = "samsung,exynosautov9-hsi2c";
+				reg = <0x109a0000 0xc0>;
+
+				clock-names = "hsi2c",
+					      "hsi2c_pclk";
+				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI17_I2C_IPCLK>,
+					 <&cmu_peric1 CLK_GOUT_PERIC1_USI17_I2C_PCLK>;
+
+				interrupts = <GIC_SPI 428 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-0 = <&hsi2c38_bus>;
+				pinctrl-names = "default";
+
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				status = "disabled";
+			};
+		};
+
+		usi_uart_bt: usi@108400c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x108400c0 0x20>;
+			ranges;
+			clock-names = "pclk",
+				      "ipclk";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_IPCLK>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			samsung,sysreg = <&sysreg_peric1 0x1000>;
+			samsung,mode = <USI_MODE_UART>;
+			samsung,clkreq-on;
+			status = "disabled";
+
+			serial1: serial@10840000 {
+				compatible = "samsung,exynos7870-uart",
+					     "samsung,exynos8895-uart";
+				reg = <0x10840000 0xc0>;
+				interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&uart1_bus>;
+				clock-names = "uart",
+					      "clk_uart_baud0";
+				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_PCLK>,
+					 <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_IPCLK>;
+				samsung,uart-fifosize = <256>;
+				status = "disabled";
+			};
 		};
 
 		cmu_fsys0a: clock-controller@10a00000 {
@@ -1124,6 +1275,14 @@
 			reg = <0x15862100 0x20>;
 			#power-domain-cells = <0>;
 			label = "G3D";
+			/*
+			 * The bootloader leaves this domain on. The generic
+			 * Exynos power-domain driver only toggles the PMU bit
+			 * and does not run Samsung's G3D sequence or the EL3
+			 * TZPC call, so letting genpd switch it off makes a
+			 * later GPU access fault. Keep the bootloader state.
+			 */
+			status = "disabled";
 		};
 
 		pd_fsys0a: power-domain@15862200 {
@@ -1206,6 +1365,37 @@
 			#mbox-cells = <0>;
 		};
 
+		ap2cp_mailbox: mailbox@15920000 {
+			compatible = "samsung,exynos9820-mcu-ipc";
+			reg = <0x15920000 0x180>;
+			clocks = <&cmu_apm CLK_GOUT_APM_MAILBOX_AP_CP_PCLK>;
+			clock-names = "pclk";
+			interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+			#mbox-cells = <0>;
+		};
+
+		modem: modem@15020000 {
+			compatible = "samsung,s5000ap", "samsung,exynos9820-cp";
+			reg = <0x15020000 0x100>, <0x15920000 0x180>;
+			reg-names = "ap2cp-cfg", "mailbox";
+			samsung,pmu-syscon = <&pmu_system_controller>;
+			mboxes = <&ap2cp_mailbox>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "mcu-ipc";
+			memory-region = <&modem_if>, <&cp_ram_logging>, <&modem_spare>;
+			memory-region-names = "modem_if", "cp_ram_logging", "modem_spare";
+			clocks = <&cmu_apm CLK_GOUT_APM_LHM_AXI_C_MODEM_I_CLK>,
+				 <&cmu_apm CLK_GOUT_APM_MAILBOX_AP_CP_PCLK>,
+				 <&cmu_top CLK_GOUT_CMU_MODEM_SHARED0>,
+				 <&cmu_top CLK_GOUT_CMU_MODEM_SHARED1>;
+			clock-names = "bus", "pclk", "shared0", "shared1";
+			samsung,mif-name = "s5000ap";
+			samsung,mif-link-name = "shmem";
+			samsung,mif-ipc-version = <0x32>;
+			status = "disabled";
+		};
+
 		cmu_cmgp: clock-controller@15c00000 {
 			compatible = "samsung,exynos9820-cmu-cmgp";
 			reg = <0x15c00000 0x10000>;
@@ -1285,6 +1475,20 @@
 			compatible = "samsung,exynos9820-g3d-sysreg", "syscon";
 			reg = <0x18420000 0x10000>;
 			/* Clock omitted to keep the clock driver simple */
+		};
+
+		gpu: gpu@18500000 {
+			compatible = "samsung,exynos9820-mali", "arm,mali-bifrost";
+			reg = <0x18500000 0x5000>;
+			interrupts = <GIC_SPI 288 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 287 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 289 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_G3D>;
+			samsung,pmu-syscon = <&pmu_system_controller 0x2104>;
+			operating-points-v2 = <&gpu_opp_table>;
+			#cooling-cells = <2>;
+			status = "disabled";
 		};
 
 		pinctrl_aud: pinctrl@18c60000 {

@@ -1,57 +1,63 @@
 # Linux for Samsung Exynos 9820
 
-A community kernel tree for bringing Linux to Samsung Exynos 9820 devices, including the Galaxy S10 series. Our aim is to share tested code, report device support honestly, and work toward upstream Linux support.
+An experimental Linux kernel tree for the Exynos Galaxy S10 family, based on **Linux 7.2-rc2**. This is kernel source, not a complete operating system or an installation image. The Exynos 9820 changes are not yet upstream Linux support.
 
-**Status: experimental, not a finished phone OS or an installation image.** The WLAN changes are in this repository's `main` branch; they have not been submitted to or accepted by the upstream Linux kernel.
+Hardware results below come from **one Galaxy S10+ SM-G975F (`beyond2lte`)**, using a postmarketOS-based system and a custom boot setup. They were measured on development kernels; they do not prove that the current `main` commit or another phone has been boot-tested.
 
-## Hardware status
+## Devices
 
-The results below were measured on a **Galaxy S10+ SM-G975F (`beyond2lte`)**, using a postmarketOS-based system, kernel `7.2.0-rc2-g160cc32e597f` ([tested commit](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/160cc32e597f)) and a custom U-Boot/initramfs setup. They do not establish support for other models or all hardware revisions.
+| Device | Exynos model | Codename | Status |
+|---|---|---|---|
+| Galaxy S10e | SM-G970F | `beyond0lte` | Not supported by this tree yet |
+| Galaxy S10 | SM-G973F | `beyond1lte` | Device tree present; not tested on hardware |
+| Galaxy S10+ | SM-G975F | `beyond2lte` | Boots with a custom setup; partial support |
+| Galaxy S10 5G | SM-G977B | `beyondx` | Not supported by this tree yet |
 
-| Component | Observed status |
-| --- | --- |
-| Boot and storage | Kernel boots and mounts the root filesystem with the custom boot setup. The test system experienced ext4 corruption; long-term storage reliability is not established. |
-| USB networking | USB gadget networking and SSH worked with the test initramfs and device-specific setup. |
-| Display and touch | Simple framebuffer console worked; touch was demonstrated in the initramfs. A desktop and accelerated graphics have not been verified. |
-| BCM4375 Wi-Fi | PCIe Gen1 x1 link, firmware 18.41.117, scan, WPA2 association, DHCP and SSH over Wi-Fi were verified after manual setup. |
-| GPU, mobile network, audio, Bluetooth, sensors, cameras | Not verified by this project. |
+Snapdragon models and the Galaxy S10 Lite use different hardware and are not supported by this tree.
 
-The tree also contains a device tree for `beyond1lte` (Galaxy S10); we have not verified it on hardware. Other S10-series models need their own verification.
+## S10+ hardware status
 
-### Known Wi-Fi limitations
+| Component | Observed on the test device |
+|---|---|
+| Boot and storage | Linux boots and mounts the root filesystem. Earlier ext4 corruption occurred; long-term storage reliability is not established. |
+| Display and touch | Framebuffer console and Phosh display work; touch input was confirmed. Native display control, brightness and suspend remain unverified. |
+| Wi-Fi | BCM4375 over PCIe: scan, WPA2, DHCP and SSH worked with device-specific firmware and calibration data. |
+| Bluetooth | The controller powered on and discovered nearby devices. Pairing, audio and suspend remain unverified. |
+| GPU | Mali-G76 with Panfrost rendered `kmscube`; thermal throttling and suspend remain unverified. |
+| USB | Gadget networking and SSH worked; automatic data routing was verified on warm boots. Dual-role switching and host mode root hubs verified at high speed ([#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)); unpowered OTG requires MAX77705 VBUS boost. |
+| Battery and vibration | Battery and charger drivers bound, and a vibration test worked. Charging and haptic behavior are not fully characterized. |
+| Audio | Speaker and microphone cards registered; capture tests passed. Audible playback and call audio remain unverified. |
+| Rear main camera (S5K2L4) | A 2016×1512 raw frame was captured on 2026-11-29 on kernel `7.2.0-rc2-g4aab4640cab6`: mean 69.03 LSB with reproducible spatial structure at maximum exposure/gain, versus mean 64.01 (black pedestal) at minimum settings ([#4](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/4)). Colour, focus and the other cameras are not verified. |
+| Mobile network, sensors, GPS and NFC | Shannon s5000ap DT nodes and userspace scaffolding ported ([#9](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/9)); live CP boot, mobile data, sensors, GPS and NFC remain unverified on this device. |
 
-- The test used Broadcom firmware and a board-specific Semco CS01 NVRAM candidate installed under `brcmfmac4375b1-pcie.txt`. Other hardware variants may require different calibration data; firmware and NVRAM are not provided here. Correct regulatory configuration still needs verification.
-- Network setup was manual/transient. Automatic connection across reboot has not been verified: [issue #3](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/3).
-- Creating the P2P device timed out (`err=-5`): [issue #4](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/4). Suspend/resume is unverified.
-- The PCIe binding treats `reset-gpios` as optional while the driver requires it: [issue #5](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/5).
+The Wi-Fi and Bluetooth tests required device-specific firmware or calibration files not supplied by this repository. Results can differ across hardware revisions. See [hardware status](Documentation/beyond2lte/STATUS.md) and [bring-up evidence](Documentation/beyond2lte/bringup-evidence.md) for exact configurations, measurements and limitations.
 
-The detailed Wi-Fi bring-up evidence is in [issue #1](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/1#issuecomment-6782996563) and [PR #2](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/2). PCIe and WLAN changes from that PR were merged into `main`.
+## Build
 
-## Building
-
-The source is based on Linux 7.2-rc2, via the [`exynos9820-7.2-rc2` branch](https://github.com/chiffathefox/exynos-9820-mainline-linux/tree/exynos9820-7.2-rc2). An ARM64 image, modules and device tree were previously built with Clang 17 for the tested commit. This is a kernel source tree, not a complete bootable image.
-
-Example cross-build with Clang/LLVM 17 and the usual kernel build dependencies:
+The documented cross-build uses Clang/LLVM 17, LLD, flex, bison, bc, pahole, development headers for OpenSSL and libelf, and kmod/depmod.
 
 ```sh
 git clone https://github.com/omnipha/linux-samsung-s10-exynos9820.git
 cd linux-samsung-s10-exynos9820
-make O=out ARCH=arm64 LLVM=-17 defconfig
+make O=out ARCH=arm64 LLVM=-17 beyond2lte_defconfig
 make -j"$(nproc)" O=out ARCH=arm64 LLVM=-17 Image modules dtbs
 ```
 
-The S10+ device tree is `out/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dtb`. On the merged tree we rechecked `defconfig`, that device-tree target, and compilation of the Exynos PCIe and brcmfmac PCIe objects. This example has not been validated as a complete, reproducible phone installation; it does not by itself reproduce the custom boot environment used for the hardware test.
+The outputs include `out/arch/arm64/boot/Image` and `out/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dtb`. The `beyond1lte` device tree is also built but has not been tested on that device. Building is not a boot or hardware test.
 
-## Getting involved
+Build on a computer or on the phone itself. [Build, download and deployment instructions](Documentation/beyond2lte/build-and-release.md) cover both paths and publishing manually; [downloadable kernel builds](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases) are under Releases. Check each release's device-test status: an Image, device tree and modules are not a complete installer.
 
-- Browse the [open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues) for known problems and ongoing work.
-- Report hardware results with the exact model and variant, kernel commit, configuration, logs and what you tested. Please remove serial numbers, credentials, MAC/IP addresses and other personal data from public logs.
-- Contributions and corrections are welcome through GitHub issues and pull requests. For eventual Linux mainline submission, follow the [kernel contribution process](Documentation/process/submitting-patches.rst); merging here does not merge anything upstream.
+There is no general-purpose installer or verified recovery procedure. Bootloader or storage changes can make the phone unbootable or erase data. Verify the exact model, backups and recovery path before changing a device.
 
-There is no tested general-purpose installer or recovery guide yet. Bootloader and storage changes can make a device unbootable or erase data; do not flash images based only on this README. Confirm your exact device, backups and recovery path first.
+## Documentation
+
+- [Measured S10+ hardware status and build details](Documentation/beyond2lte/STATUS.md)
+- [S10+ bring-up evidence](Documentation/beyond2lte/bringup-evidence.md)
+- [Device-specific recovery material](Documentation/beyond2lte/recovery/)
+- [General Linux kernel README](README)
 
 ## Credits and license
 
-This tree builds on [chiffathefox/exynos-9820-mainline-linux](https://github.com/chiffathefox/exynos-9820-mainline-linux). The PCIe/Wi-Fi work used Samsung vendor sources from [LineageOS/android_kernel_samsung_exynos9820](https://github.com/LineageOS/android_kernel_samsung_exynos9820/tree/a412cfaf86b980ce35cae96a35f678c8ea551575) and [pulpoff/linux-beyond0lte](https://github.com/pulpoff/linux-beyond0lte/tree/3c142b4624f3caf9cb0ee90324ef7d62616d2a64) as references; see [PR #2](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/2) for details.
+The Exynos 9820 foundation builds on [chiffathefox/exynos-9820-mainline-linux](https://github.com/chiffathefox/exynos-9820-mainline-linux). Wi-Fi work used [LineageOS/android_kernel_samsung_exynos9820](https://github.com/LineageOS/android_kernel_samsung_exynos9820/tree/a412cfaf86b980ce35cae96a35f678c8ea551575) and [pulpoff/linux-beyond0lte](https://github.com/pulpoff/linux-beyond0lte/tree/3c142b4624f3caf9cb0ee90324ef7d62616d2a64) as references. Thanks to [butztill/s10-linux](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303) for S10 bring-up work. Results from other devices do not establish S10+ support. Retain authorship, SPDX identifiers and applicable license terms when adapting code.
 
-Kernel licensing information is in [COPYING](COPYING) and [license-rules.rst](Documentation/process/license-rules.rst). The original general kernel introduction is preserved in [README](README).
+Kernel licensing information: [COPYING](COPYING).
