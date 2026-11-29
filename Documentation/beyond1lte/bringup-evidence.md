@@ -55,3 +55,165 @@ Hardware evidence and bring-up measurements for Samsung Galaxy S10 (SM-G973F, `b
   };
   ```
 - Effect: Explicitly specifies peripheral role and high-speed operation for the DWC3 core on `beyond1lte`, resolving the DWC3 driver configuration mismatch warning and matching the verified `beyond2lte` configuration.
+
+## Ramoops / pstore reserved-memory verification (#54)
+
+### Repository DTS status and inheritance
+- Defined node: `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi:141-147`:
+  ```dts
+  ramoops@fd910000 {
+      compatible = "ramoops";
+      reg = <0x0 0xfd910000 0x200000>;
+      record-size = <0x40000>;
+      console-size = <0x40000>;
+      pmsg-size = <0x40000>;
+  };
+  ```
+- Inclusion: `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts:9` includes `exynos9820-common.dtsi`.
+- Result: `beyond1lte` inherits `ramoops@fd910000` directly from the common include.
+- Issue satisfaction: The requirement to add `ramoops@fd910000` with size 0x200000 at 0xfd910000 (record/console/pmsg sizes 0x40000 each) matching the `beyond2lte` reference is already fully satisfied in the repository tree. No duplicate node is added to `exynos9820-beyond1lte.dts` to prevent redundancy.
+
+### Memory layout and overlap verification
+Reserved memory regions surrounding `ramoops@fd910000` in `exynos9820-common.dtsi`:
+- `modem_if@f0000000`: `0xf0000000`–`0xfb8fffff` (size: `0xb900000`, 185 MiB)
+- `cp_ram_logging@fb900000`: `0xfb900000`–`0xfd8fffff` (size: `0x2000000`, 32 MiB)
+- `debug_snapshot_header@fd900000`: `0xfd900000`–`0xfd90ffff` (size: `0x10000`, 64 KiB)
+- `ramoops@fd910000`: `0xfd910000`–`0xfdb0ffff` (size: `0x200000`, 2048 KiB / 2 MiB)
+- `debug_snapshot_platform@fdb10000`: `0xfdb10000`–`0xfdf0ffff` (size: `0x400000`, 4 MiB)
+
+Verification result:
+- `modem_if` (`0xf0000000` + `0xb900000` = `0xfb900000`) abuts `cp_ram_logging`.
+- `cp_ram_logging` (`0xfb900000` + `0x2000000` = `0xfd900000`) abuts `debug_snapshot_header`.
+- `debug_snapshot_header` (`0xfd900000` + `0x10000` = `0xfd910000`) abuts `ramoops`.
+- `ramoops` (`0xfd910000` + `0x200000` = `0xfdb10000`) abuts `debug_snapshot_platform`.
+- No overlap exists between `ramoops@fd910000` and `modem_if`, `cp_ram_logging`, or any other reserved memory region.
+
+### Live device tree verification (mb013)
+Node `/proc/device-tree/reserved-memory/ramoops@fd910000`:
+- `compatible`: `"ramoops"`
+- `reg`: `<0x0 0xfd910000 0x200000>`
+- `record-size`: `<0x40000>` (256 KiB)
+- `console-size`: `<0x40000>` (256 KiB)
+- `pmsg-size`: `<0x40000>` (256 KiB)
+
+### Live kernel dmesg evidence (mb013)
+```
+[    0.000000] OF: reserved mem: 0x00000000fd910000..0x00000000fdb0ffff (2048 KiB) map non-reusable ramoops@fd910000
+[    0.075141] pstore: Using crash dump compression: deflate
+[    0.075150] printk: legacy console [ramoops-1] enabled
+[    0.075704] pstore: Registered ramoops as persistent store backend
+[    0.075712] ramoops: using 0x200000@0xfd910000, ecc: 0
+```
+
+### Runtime pstore filesystem status
+- Mount: `none on /sys/fs/pstore type pstore (rw,nosuid,nodev,noexec,relatime)`
+- Status: Active and registered as persistent store backend.
+
+### Crash and reboot test
+- Result: not performed, device protection.
+- Rationale: In accordance with device protection boundaries, intentional panics (`/proc/sysrq-trigger`) and device reboot on test unit mb013 are out of scope.
+
+## Bluetooth controller & UART HCI bring-up (#52)
+
+### Pin assignments
+Assignments copied from `exynos9820-beyond2lte.dts` (same SoC, same combo chip family) and the upstream `brcm,bcm4329-bt` binding. They are NOT verified on beyond1lte hardware: debugfs pinctrl registers were not readable on the test unit (permission denied), and no stock G973F DTB was compared.
+
+| Signal | SoC pin | DT property | Classification |
+| --- | --- | --- | --- |
+| BT_EN | gpm8-0 | `shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>` | Reference (beyond2lte) |
+| BT_WAKE | gpg2-0 | `device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>` | Reference (beyond2lte) |
+| BT_HOST_WAKE | gpa2-3 | `interrupts = <3 IRQ_TYPE_EDGE_RISING>` | Reference (beyond2lte) |
+| UART1 RXD/TXD/CTS/RTS | gpq0-0..3 | `uart1_bus`, `uart-has-rtscts` | Reference (pinctrl dtsi) |
+
+### Chip and firmware
+- Measured (dmesg, mb013): Wi-Fi is `BCM4375/5` on PCIe (`brcmfmac4375b1-pcie`), firmware `18.38.8.5 (B1 Network/rsdb)`.
+- The Bluetooth part of the combo is expected to be `BCM4362A2` (LMP subversion 0x1111); firmware file name from the driver's search path: `brcm/BCM4362A2.samsung,beyond1lte.hcd`. Not measured: no controller is up yet, so no `.hcd` is loaded.
+- Firmware policy: no firmware blobs in the repo; the `.hcd` is loaded at runtime from the device's private firmware path.
+
+### Device tree additions (`exynos9820-beyond1lte.dts`)
+`&usi_uart_bt` and `&serial1` (`uart1_bus`, `uart-has-rtscts`) enabled; child `bluetooth` with `brcm,bcm4329-bt`, `shutdown-gpios`, `device-wakeup-gpios`, host-wakeup interrupt; pin groups `bt_en` (cmgp), `bt_wake` (peric0), `bt_hostwake` (alive).
+
+### Kernel configuration
+- `beyond2lte_defconfig`: `BT_RFCOMM=y`, `BT_HIDP=y` added.
+- `defconfig`: `BT_RFCOMM` enabled as module.
+- Verified present: `BT`, `BT_HCIUART`, `BT_HCIUART_BCM`, `SERIAL_DEV_BUS`.
+
+### Live baseline on mb013 (kernel 7.2.0-rc2-g4335ac7b815f)
+- `/proc/device-tree/soc@0/usi@108400c0/status` = `disabled`; no `bluetooth` child; only `/dev/ttySAC0` (console) exists.
+- `bluetoothd` (BlueZ) running; `bluetoothctl show` -> no controller.
+- A rebuilt DTB from this DTS is required before any on-device BT verification (#56). Post-boot verification steps belong to #52/#56: `hci0` appears, `bluetoothctl scan on`, stable BD address, pairing.
+
+## Audio subsystem bring-up (CS47L93, CS35L40 amps, ABOX cards) (#55)
+
+### Evidence categorization & hardware verification
+
+Evidence items are categorized as follows:
+- `measured`: Live measurements on test unit mb013 running kernel `7.2.0-rc2-g4335ac7b815f`.
+- `stock evidence`: Values verified from the device `dtbo` partition (read-only copy, BEYOND1LTE EUR OPEN rev 17, 19, 26 compared).
+- `reference`: Values ported from `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts` or shared SoC DTSI definitions.
+
+### Codec & amplifier pin assignments and properties
+
+| Signal / Device | SoC Pin / Interface | DT Property | Classification | Notes |
+| --- | --- | --- | --- | --- |
+| Codec SPI interface | SPI2 (`spi@10470000`, `usi2`) | `status = "okay"`, `samsung,mode = <USI_MODE_SPI>` | Reference (beyond2lte) | Common Exynos 9820 USI2 controller |
+| Codec CS | gpp0-7 | `cs-gpios = <&gpp0 7 GPIO_ACTIVE_LOW>` | Reference (pinctrl dtsi) | `spi2_cs` pin group |
+| Codec Reset | gpg1-0 | `reset-gpios = <&gpg1 0 GPIO_ACTIVE_LOW>` | Stock evidence (pin) + reference (flag) | Pin `gpg1-0` verified on BEYOND1LTE stock DTBO (`codec-reset`). Stock flag is ACTIVE_HIGH; the DTS uses ACTIVE_LOW as on beyond2lte. `madera-core.c` drives reset with raw values (`gpiod_set_raw_value_cansleep`), so the DT flag only affects the probe-time initial level, not the reset sequence |
+| Codec IRQ | gpa2-2 | `interrupts-extended = <&gpa2 2 IRQ_TYPE_LEVEL_LOW>` | Stock evidence | Verified on BEYOND1LTE stock DTBO (`gpa2-2`, `codec-irq`) |
+| Codec SPI max clock | 25 MHz | `spi-max-frequency = <25000000>` | Stock evidence | 25 MHz (`0x17d7840`) in stock DTBO |
+| Codec supplies | LDO17M / LDO18M | `AVDD`, `DBVDD1`, `CPVDD1`, `CPVDD2`, `DCVDD` supplies | Reference (beyond2lte) | S2MPS19 PMIC regulators from `exynos9820-common.dtsi` |
+| Codec DMIC & mode config | Internal routing | `cirrus,dmic-ref`, `cirrus,inmode`, `cirrus,out-mono` | Stock evidence + reference | Stock DTBO uses 4-cell dmic-ref `<0 0 1 1>`, 8-cell inmode `<0 0 0 0 0 0 1 1>`, 6-cell out-mono `<0 0 0 1 0 0>`. The DTS zero-pads inmode to 24 cells and dmic-ref to 6 cells (binding `cirrus,madera.yaml`: unspecified entries default to 0, functionally identical; same form as the tested beyond2lte DTS) |
+| Amplifier I2C bus | HSI2C38 (`i2c@109a0000`, `usi17`) | `clock-frequency = <400000>` | Stock evidence | Stock DTBO fragment attaches to `hsi2c_38` at 400 kHz |
+| Amplifier interrupt | gpm24-0 | `interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>` | Stock evidence | Stock DTBO `amp-int` pin on `gpm24-0` |
+| Speaker amp (Bottom) | I2C `0x40` | `compatible = "cirrus,cs35l40"`, `reg = <0x40>` | Stock evidence | Stock DTBO specifies `cirrus,cs35l40` at `0x40` (DSP part `cs35l40-bot`, right-channel amp) |
+| Speaker amp reset | gph1-1 | `reset-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>` | Stock evidence | Stock DTBO `spk-amp-rst-n` on `gph1-1` |
+| Receiver amp | I2C `0x41` | `compatible = "cirrus,cs35l40"`, `reg = <0x41>` | Stock evidence | Stock DTBO specifies `cirrus,cs35l40` at `0x41` (DSP part `cs35l40-rcv`) |
+| Receiver amp reset | gph1-2 | `reset-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>` | Stock evidence | Stock DTBO `rcv-amp-rst-n` on `gph1-2` |
+| Boost peak current | 4100 mA | `cirrus,boost-peak-milliamp = <4100>` | Stock evidence | Stock DTBO value `0x1004` (4100 mA) on both amplifiers |
+| Boost inductor / cap | 1000 nH / 10 uF | `cirrus,boost-ind-nanohenry = <1000>`, `cirrus,boost-cap-microfarad = <10>` | Reference (beyond2lte) | Standard internal boost circuitry values |
+| Amplifier ASP / GPIO2 | Hi-Z / open-drain INTB | `cirrus,asp-sdout-hiz = <3>`, `cirrus,gpio2-src-select = <2>`, `cirrus,gpio2-output-enable` | Reference (beyond2lte) | Deviation from stock: the vendor DTBO uses a `cirrus,gpio-config2` child (src-select 4, push-pull); mainline uses the flat open-drain form. Both amps share one level-low IRQ on `gpm24-0`, which suits open-drain + shared handling. Stock `cirrus,right-channel-amp` on the 0x40 amp is not expressible in the mainline binding; channel order relies on ABOX `samsung,amplifiers` + `set_channel_map`, untested until boot |
+| Audio CMU & ABOX | 0x18c00000 / 0x18c50000 | `audio-probe@18c00000`, `abox-speaker-card`, `abox-mic-card` | Reference (beyond2lte) | S10 ABOX test card drivers (`snd-soc-s10-abox`, `snd-soc-s10-mic`) |
+| I2C Aliases | `i2c0`, `i2c1`, `i2c2` | `i2c0 = &hsi2c10`, `i2c1 = &hsi2c45`, `i2c2 = &hsi2c38` | Reference (beyond2lte) | Enforces deterministic numbering: `hsi2c10` -> i2c-0, `hsi2c45` -> i2c-1, `hsi2c38` -> i2c-2 |
+
+### Device tree additions (`exynos9820-beyond1lte.dts`)
+
+- Added `#include <dt-bindings/clock/exynos9820.h>` to provide `CLK_DOUT_CMU_AUD_CPU` for `audio_probe`.
+- Added `aliases` node mapping `i2c0 = &hsi2c10`, `i2c1 = &hsi2c45`, and `i2c2 = &hsi2c38`.
+- Added `amp_int: amp-int-pins` under `&pinctrl_cmgp` (`gpm24-0`, function EINT, pull none).
+- Enabled `&usi2` (`USI_MODE_SPI`) and `&spi2` with child `cs47l93: codec@0` (`cirrus,cs47l93`).
+- Enabled `&usi17` (`USI_MODE_I2C`) and `&hsi2c38` (400 kHz) with child nodes `speaker_amp: amplifier@40` and `receiver_amp: amplifier@41`, using stock compatible `"cirrus,cs35l40"` supported by mainline `cs35l41-i2c.c` (`of_device_id` line 65).
+- Enabled `&pinctrl_aud` with `power-domains = <&pd_aud>`.
+- Added `&soc` with `audio_probe: audio-probe@18c00000`, `abox_speaker_card: abox-speaker-card`, and `abox_mic_card: abox-mic-card`.
+
+### Kernel configuration baseline
+
+- Measured (`/proc/config.gz` on mb013):
+  - `CONFIG_PINCTRL_MADERA=y`
+  - `CONFIG_PINCTRL_CS47L92=y`
+  - `CONFIG_GPIO_MADERA=y`
+  - `CONFIG_MFD_MADERA=y`
+  - `CONFIG_MFD_MADERA_SPI=y`
+  - `CONFIG_MFD_CS47L92=y`
+  - `CONFIG_SND_SOC_S10_ABOX_SESSION=y`
+  - `CONFIG_SND_SOC_S10_ABOX=y`
+  - `CONFIG_SND_SOC_S10_MIC=y`
+  - `CONFIG_SND_SOC_CS35L41_LIB=y`
+  - `CONFIG_SND_SOC_CS35L41=y`
+  - `CONFIG_SND_SOC_CS35L41_I2C=y`
+  - `CONFIG_SND_SOC_CS47L92=y`
+  - `CONFIG_SND_SOC_MADERA=y`
+  - `CONFIG_MADERA_IRQ=y`
+- Reference (`arch/arm64/configs/beyond2lte_defconfig`):
+  - All requisite ABOX, Madera, CS47L92, and CS35L41 options are active.
+
+### Live baseline on mb013 (kernel 7.2.0-rc2-g4335ac7b815f)
+
+- Measured:
+  - `/proc/asound/cards` = `--- no soundcards ---`.
+  - `/proc/device-tree/soc@0/usi@104700c0/status` = `disabled`; no `cs47l93` node present.
+  - `/proc/device-tree/soc@0/usi@109a00c0/status` = `disabled`; no `amplifier@40` or `amplifier@41` nodes present.
+  - `/proc/device-tree/aliases/` contains no `i2c0`, `i2c1`, or `i2c2` aliases.
+  - `/sys/class/i2c-adapter/` does not exist (no I2C adapters currently instantiated).
+- Evaluation:
+  - No sound card exists until a DTB built from these DTS changes is booted. Issue #56 covers build and release.
+  - In accordance with device protection boundaries, test unit mb013 was not flashed, rebooted, or modified.

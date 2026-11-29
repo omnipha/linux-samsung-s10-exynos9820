@@ -139,6 +139,100 @@ Stock DT calls the device `sec-nfc@27` on I2C20 (`0x108e0000`). Stock Android re
 
 The stock display description names panel `s6e3ha9_beyond2_a3_s0_default`. The S10 reference DECON driver uses `Beyond1 A3 S0` brightness/AOR points, not a validated S10+ curve. S10+ panel and dimming sources are available in the [pinned LineageOS Exynos 9820 kernel](https://github.com/LineageOS/android_kernel_samsung_exynos9820/tree/4bcfb0263b21b553760a3bdce542452db3184820/drivers/video/fbdev/exynos/panel/s6e3ha9). The applicable panel table and visible brightness changes remain to be verified on this device.
 
+## USB host/OTG and Type-C power role — [#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-16-usb-otg`.
+
+### 1. DWC3 controller roles and dynamic switching
+- Baseline peripheral mode:
+  - Controller `/soc@0/usb@10c00000` (`samsung,exynos850-dwusb3` glue, IRQ 241) and core `/soc@0/usb@10c00000/usb@0` (`snps,dwc3`).
+  - UDC registered: `10c00000.usb` under `/sys/class/udc/`.
+  - Configfs gadget: `g1` active with `functions/ncm.usb0`, bound to `10c00000.usb`.
+  - Network interface: `usb0` initialized and UP (`<NO-CARRIER,BROADCAST,MULTICAST,UP>`).
+- Dual-role configuration and role-switch registration:
+  - Enabled dual-role mode in device tree: `dr_mode = "otg"`, `usb-role-switch`, `role-switch-default-mode = "peripheral"`, `maximum-speed = "high-speed"`, and `extcon = <&max77705_muic>`.
+  - Role switch created at `/sys/class/usb_role/10c00000.usb-role-switch/role`.
+- Host-mode measurement:
+  - Transitioning role switch to `host` unbinds gadget UDC and probes xHCI host controller (`xhci-hcd.2.auto`, IRQ 96).
+  - Registered root hubs:
+    - Bus 1: USB 2.0 root hub (`1d6b:0002 Linux 7.2.0-rc2... xHCI Host Controller`, 480M).
+    - Bus 2: USB 3.1 Enhanced SuperSpeed root hub (`1d6b:0003 Linux 7.2.0-rc2... xHCI Host Controller`, 10000M).
+  - Verified via `lsusb` and dmesg on hardware.
+- Peripheral mode restoration and replug survival:
+  - Transitioning role switch back to `device` cleanly tears down xHCI host controller, restores UDC `10c00000.usb`, and re-attaches gadget `g1`.
+  - Network interface `usb0` is re-initialized UP without kernel oops or leaking resources, preserving USB-SSH rescue access.
+
+### 2. Physical layer (PHY) speed ceiling
+- DWC3 core registers both USB 2.0 (Bus 1) and USB 3.1 SuperSpeed (Bus 2) root hubs.
+- Mainline PHY driver (`drivers/phy/samsung/phy-exynos5-usbdrd.c` matching `samsung,exynos990-usbdrd-phy`) uses `phy_cfg_exynos850`.
+- The driver configures the UTMI USB 2.0 PHY (`EXYNOS5_DRDPHY_UTMI` at index 0) and does not provide an Exynos 9820/990 PIPE USB 3.x PHY implementation.
+- In `arch/arm64/boot/dts/exynos/exynos9820.dtsi`, the DWC3 core references only `phys = <&usbdrd_phy 0>` with `phy-names = "usb2-phy"`.
+- Conclusion: High-Speed (480 Mbps) is the verified hardware ceiling in current mainline. `maximum-speed = "high-speed"` explicitly specifies this ceiling.
+
+### 3. MAX77705 CCIC / MUIC data routing
+- Device identity: MAX77705 CCIC / MUIC on `15d60000.i2c` (`i2c-1`) address `0x25`. Read-only registers verify silicon identity: HW REV `0x1a`, FW REV `0x1a`.
+- Measured live register state:
+  - `CC_STATUS0 = 0xb1` (`CCSTAT = 1` / `MAX77705_CCSTAT_SINK`).
+  - `PD_STATUS1 = 0xd7` (bit 7 `MAX77705_PD_DATAROLE_DFP` set).
+  - When connected to a host (phone is UFP), bit 7 is 0; when connected to an OTG accessory (phone is DFP), bit 7 is 1.
+- Mailbox routing command:
+  - MUIC DP/DM lines are routed through an internal analog switch. Writing opcode `OP_CTRL1_W` (`0x06`) with parameter `MUIC_COM_USB` (`0x09`) to mailbox registers `0x21-0x22` and triggering execution via `0x41=0` succeeds. Polling `UIC_INT` (`0x02`) for `UIC_APCMDRES` (`0x80`) yields reply `0x06` at register `0x51` within 5 ms, connecting DP/DM lines to the SoC.
+- Extcon driver enhancement:
+  - In `drivers/extcon/extcon-max77705.c`, routing previously executed only for sink device without DFP (`!(pd & MAX77705_PD_DATAROLE_DFP)`). When an OTG accessory was connected, the driver set `routed = false` and did not configure the switch.
+  - Driver updated to route DP/DM lines for both `sink_device` and `host_device` (`pd & MAX77705_PD_DATAROLE_DFP`), export both `EXTCON_USB` and `EXTCON_USB_HOST` cable states, and synchronize role switches via `usb_role_switch_set_role()`.
+
+### 4. Type-C power role and VBUS boost
+- Measured power role: `PD_STATUS1` (`0x0d`) bit 6 is `MAX77705_PD_POWERROLE_SOURCE` (set in `0xd7`).
+- Power delivery to OTG peripherals:
+  - VBUS 5 V power to unpowered OTG peripherals is provided by the MAX77705 PMIC/charger OTG boost converter (`MAX77705_CHG_REG_CNFG_00` on I2C address `0x69`, controlled via `MAX77705_OTG_CTRL = BIT(1) | BIT(3) = 0x0a`).
+  - Mainline `drivers/power/supply/max77705_charger.c` statically initializes the charger in buck/charging mode (`MAX77705_CHG_MASK | MAX77705_BUCK_MASK` = `0x05`) to charge the battery.
+  - Mainline currently lacks dynamic regulator or extcon switching to enable the OTG boost converter when operating in host role. Consequently, self-powered OTG devices and powered hubs enumerate, while bus-powered OTG peripherals requiring VBUS from the phone require future MAX77705 OTG boost regulator integration.
+
+## Mobile data (Shannon s5000ap LTE) — [#9](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/9)
+
+Measured on this SM-G975F on 2026-11-29, kernel `7.2.0-rc2-g4aab4640cab6`, branch `issue-9-mobile-data`.
+
+### 1. Live mainline kernel baseline measurements (read-only)
+- **Reserved memory**:
+  - `modem_if@f0000000`: `reg = <0x0 0xf0000000 0xb900000>`, `no-map`.
+  - `cp_ram_logging@fb900000`: `reg = <0x0 0xfb900000 0x2000000>`, `no-map`.
+  - `modem_spare@d0000000`: `reg = <0x0 0xd0000000 0x1600000>`, `no-map`.
+  - Verified present in running system device tree (`/proc/device-tree/reserved-memory/`).
+- **Device nodes**:
+  - No modem peripheral, mif, shmem, or dit device nodes were present in `/proc/device-tree` or bound in `/sys/bus/platform/devices/`.
+- **WWAN & Network subsystems**:
+  - `/sys/class/wwan` absent (`CONFIG_WWAN` not set in running kernel).
+  - `/sys/class/net` active devices: `lo`, `ip6_vti0`, `wlan0`, `sit0`, `ip6tnl0`, `ip_vti0`, `usb0`. No WWAN or RMNET network devices present.
+- **Mailbox subsystem**:
+  - `/sys/class/mailbox` absent. Platform device `15900000.mailbox` bound to `exynos-acpm-mbox` (AP to APM mailbox). CP mailbox at `0x15920000` (SPI 41) unmapped and unbound.
+- **Clocks & PMU for CP**:
+  - `/sys/kernel/debug/clk/clk_summary` reads:
+    - `gout_cmu_modem_shared0`: 1066 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_cmu_modem_shared1`: 800 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_lhm_axi_c_modem_i_clk`: 400 MHz, enable_count 1, prepare_count 1 (active).
+    - `gout_apm_mailbox_ap_cp_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+    - `gout_apm_mailbox_ap_cp_s_pclk`: 400 MHz, enable_count 0, prepare_count 0 (deviceless).
+  - Mainline lacks `CONFIG_CP_PMUCAL` (Samsung proprietary power calibration). PMU registers `CP_CONFIGURATION` (`0x15863000`), `CP_STATUS` (`0x15863004`), `CP_IN` (`0x15863024`) are part of `syscon@15860000`. Secure-world register `CP_CTRL_S` (`0x15863014`) requires EL3 SMC calls (`SMC_ID 0x82000700`).
+
+### 2. Device tree porting
+- Added labels to reserved memory nodes in `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi`:
+  - `modem_spare: modem_spare@d0000000`
+  - `modem_if: modem_if@f0000000`
+  - `cp_ram_logging: cp_ram_logging@fb900000`
+- Added CP mailbox and modem node in `arch/arm64/boot/dts/exynos/exynos9820.dtsi`:
+  - `ap2cp_mailbox: mailbox@15920000`: compatible `samsung,exynos9820-mcu-ipc`, SPI 41, clock `CLK_GOUT_APM_MAILBOX_AP_CP_PCLK`.
+  - `modem: modem@15020000`: compatible `samsung,s5000ap`, `samsung,exynos9820-cp`, registers `ap2cp-cfg` (`0x15020000`) and `mailbox` (`0x15920000`), PMU syscon reference `<&pmu_system_controller>`, memory regions `<&modem_if>`, `<&cp_ram_logging>`, `<&modem_spare>`, clocks for AXI bus and mailbox PCLK.
+- Enabled `&modem { status = "okay"; };` in `exynos9820-beyond2lte.dts` and `exynos9820-beyond1lte.dts`.
+- Validated clean DTB compilation without DTC warnings.
+
+### 3. Userspace scaffolding and reference verification
+- Imported modem tooling and helper modules from `butztill/s10-linux` commit `d8135b24` into `tools/s10-modem/`:
+  - Out-of-tree kernel modules: `boot/s10-cp-boot.c` (debugfs CP power and SMC auth driver) and `tty/s10-modem-tty.c` (sysfs TTY `/dev/ttyCP0` and raw-IP `rmnet0` netdevice bridge). Both modules build cleanly against kernel module headers.
+  - Userspace daemon: `s10modemd.py`, `ipc.py`, `s10cp.py`, `rfsd.py`, `load-radio.py`.
+  - ModemManager plugin: `mm-plugin-s10.c` and IP config parser `s10-ip-config.h` for ModemManager 1.25.95 (verified matching host package `modemmanager-1.25.95_git20261005`).
+  - Udev rules: `78-s10-modem.rules` mapping `/dev/ttyCP0` and `rmnet0`.
+  - Verified 49 unit tests pass in `tools/s10-modem/` (`test-daemon.py`, `test-sms.py`, `test-telephony-policy.py`).
+
 ## Licensing and private data
 
 The GPL-licensed S5K2L4 register tables are included under `firmware/samsung/s10/`. Do not commit other device-specific or proprietary firmware, extracted stock images, personal identifiers, network addresses or credentials. Public issue evidence must distinguish live measurements, stock descriptions and results from other devices. Individual source files retain their original license and authorship.
