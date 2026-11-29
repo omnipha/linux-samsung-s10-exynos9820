@@ -24,7 +24,7 @@ Snapdragon models and the Galaxy S10 Lite use different hardware and are not sup
 | Wi-Fi | BCM4375 over PCIe: scan, WPA2, DHCP and SSH worked with device-specific firmware and calibration data. |
 | Bluetooth | The controller powered on and discovered nearby devices. Pairing, audio and suspend remain unverified. |
 | GPU | Mali-G76 with Panfrost rendered `kmscube`; thermal throttling and suspend remain unverified. |
-| USB | Gadget networking and SSH worked; automatic data routing was verified on warm boots. USB host/OTG and power-role behavior remain unverified. |
+| USB | Gadget networking and SSH worked; automatic data routing was verified on warm boots. Dual-role switching and host mode root hubs verified at high speed ([#16](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/16)); unpowered OTG requires MAX77705 VBUS boost. |
 | Battery and vibration | Battery and charger drivers bound, and a vibration test worked. Charging and haptic behavior are not fully characterized. |
 | Audio | Speaker and microphone cards registered; capture tests passed. Audible playback and call audio remain unverified. |
 | Rear main camera (S5K2L4) | A 2016×1512 raw frame was captured on 2026-11-29 on kernel `7.2.0-rc2-g4aab4640cab6`: mean 69.03 LSB with reproducible spatial structure at maximum exposure/gain, versus mean 64.01 (black pedestal) at minimum settings ([#4](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/4)). Colour, focus and the other cameras are not verified. |
