@@ -52,6 +52,11 @@
 	status = "okay";
 };
 
+&usbdrd_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+};
+
 &pcie_wifi {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
