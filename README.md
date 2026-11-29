@@ -28,7 +28,7 @@ Snapdragon models and the Galaxy S10 Lite use different hardware and are not sup
 | Battery and vibration | Battery and charger drivers bound, and a vibration test worked. Charging and haptic behavior are not fully characterized. |
 | Audio | Speaker and microphone cards registered; capture tests passed. Audible playback and call audio remain unverified. |
 | Rear main camera (S5K2L4) | A 2016×1512 raw frame was captured on 2026-11-29 on kernel `7.2.0-rc2-g4aab4640cab6`: mean 69.03 LSB with reproducible spatial structure at maximum exposure/gain, versus mean 64.01 (black pedestal) at minimum settings ([#4](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/4)). Colour, focus and the other cameras are not verified. |
-| Mobile network, sensors, GPS and NFC | Not yet verified on this device. |
+| Mobile network, sensors, GPS and NFC | Shannon s5000ap DT nodes and userspace scaffolding ported ([#9](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/9)); live CP boot, mobile data, sensors, GPS and NFC remain unverified on this device. |
 
 The Wi-Fi and Bluetooth tests required device-specific firmware or calibration files not supplied by this repository. Results can differ across hardware revisions. See [hardware status](Documentation/beyond2lte/STATUS.md) and [bring-up evidence](Documentation/beyond2lte/bringup-evidence.md) for exact configurations, measurements and limitations.
 
