@@ -43,15 +43,15 @@ Hardware evidence and bring-up measurements for Samsung Galaxy S10 (SM-G973F, `b
 - Reference: `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts:72-75`:
   ```dts
   &usbdrd_dwc3 {
-  	dr_mode = "peripheral";
-  	maximum-speed = "high-speed";
+      dr_mode = "peripheral";
+      maximum-speed = "high-speed";
   };
   ```
 - Override applied to `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`:
   ```dts
   &usbdrd_dwc3 {
-  	dr_mode = "peripheral";
-  	maximum-speed = "high-speed";
+      dr_mode = "peripheral";
+      maximum-speed = "high-speed";
   };
   ```
 - Effect: Explicitly specifies peripheral role and high-speed operation for the DWC3 core on `beyond1lte`, resolving the DWC3 driver configuration mismatch warning and matching the verified `beyond2lte` configuration.
