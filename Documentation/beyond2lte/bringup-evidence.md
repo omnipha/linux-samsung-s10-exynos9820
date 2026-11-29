@@ -260,3 +260,27 @@ Measured on this SM-G975F on 2026-11-29, 15:50-16:07 UTC, one-shot boot of the k
 
 ### Post-run state
 - Device back on the stable default kernel `7.2.0-rc2-g4335ac7b815f`; `ubootefi.var` byte-identical to the backup (`cmp` equal); three loader entries (`pmos-mb007.conf` test slot, `pmos-s10-prod-4335ac7b.conf` default, `safemode.conf`); safe-mode payload untouched.
+
+## Second one-shot run of the main-based kernel — [#63](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/63)
+
+Measured on this SM-G975F on 2026-11-29, 17:17-18:30 UTC. Same kernel release `7.2.0-rc2-gcf43bd497a47` as the first run, booted again as a one-shot entry (`LoaderEntryOneShot=pmos-mb007.conf`) with the same default entry `pmos-s10-prod-4335ac7b.conf` and the same three boot entries.
+
+### Camera on the second run
+- The on-boot auto-capture failed again with `rc=2` and `s5k-cis 5-0010: error -ENOENT: sensor runtime data unavailable or invalid`. Cause: the sensor driver probes before the `s10-isppre-hold` domain is held on this boot, so the runtime table is not readable at probe time. Reloading the modules in the working order fixes it without any reboot.
+- Manual capture after `modprobe -r s5k-cis && modprobe s5k-cis` (18:20 UTC): probe `model 0x20c4 revision 0xa102`, exposure/gain verified as 25232/512, 2016×1512 raw frame 6096384 bytes: min 42, max 178, mean 70.899 (10-bit LSB), 48.445 % of samples above 70 LSB, sha256 `d20f4ef2c6b0def723e054d7790e557db4a09cc5f8269f5c802fa805ef41c6f5`, capture `rc=0`. Above the ~64 LSB black pedestal measured on the same sensor: the camera works on the main-based kernel.
+- The probe-order problem is a real defect of the boot order, not of the capture path; it is tracked separately so the on-boot capture is reliable without a manual reload.
+
+### USB host role on the second run
+- Role switch to host (18:19 UTC): xHCI came up (`xhci-hcd.2.auto`), the attached Genesys Logic card reader (05e3:0756, "USB Storage") enumerated at high speed (`usb 1-1`), bound `usb-storage` (`scsi host1`) and attached as removable disk (`sd 1:0:0:0: [sdf]`). The reader again reported "media removed" because no card is inserted. Switched back to `device` afterwards; the gadget UDC `10c00000.usb` and `usb0` reappeared.
+
+### Modem: CP boot without SIM, second run
+- With the TOC MAIN size override removed (`load-radio.py` passes the correct size `0x263f030`), the CP boot got past the point where the first run stopped. `s10cp: SMC result 0x0 after 77 continues` — the EL3 auth SMC now succeeds instead of returning `0x51002`.
+- `AP2CP_CFG=00000001`, `CP_CONFIGURATION=00000001`, `CP_STATUS=00000001`, `CP_OUT=00001038`. The CP answers the mailbox handshake: `send 0x900d` and `send 0x9f00` both receive replies (`rx @0: fc d7 08 00 0d a0 00 00`, `rx @8: fc d7 08 00 00 af 00 00`).
+- The SBD link came up on the live boot (18:24 UTC): `mbrx` → `valid cmd=1 data=1`, `initsbd` → `SBD 12 channels, desc end 76ec, buff end 4ba000`, followed by the `irq 0xcd` / `magic` / `irq 0xc2` handshake. `s10-modem-tty.ko` was loaded and `/dev/ttyCP0` + `/dev/ttyCP1` registered.
+- `s10modemd.py` initially could not start: it imports `imslink`, a module that was never committed to the repository. A minimal stand-in (`tools/s10-modem/imslink.py`) now keeps the daemon importable and reports IMS as unregistered instead of aborting the daemon.
+- With the daemon running, the CP talks: `imei ok ver G975FXXSGHWC2 pin 128 plmn 26203` (network 26203 visible in a SIM-free scan), `AT+CSQ` → `+CSQ: 18,99`, `AT+COPS?` → `+COPS: 0`, `AT+CREG?` → `+CREG: 0,3`.
+- ModemManager picks the device up with the S10 plugin after a plugin reload: `mmcli -L` → `/org/freedesktop/ModemManager1/Modem/0 [Samsung] SM-G973F`, primary port `ttyCP0`, data port `rmnet0`.
+- **Exact stop point without a SIM**: `mmcli -m 0` reports `state: failed`, `failed reason: sim-missing`, `power state: on`. Everything up to and including CP boot, EL3 auth, SBD link, TTY registration, IMEI read and the modem/network scan works without a SIM. The first SIM-dependent step is the SIM itself (`AT+CPIN?` → `ERROR`), which ModemManager reports as `sim-missing`; PS attach and the data bearer are downstream of that and were not reached. A SIM card is required to go further.
+
+### Post-run state of the second run
+- `ubootefi.var` restored byte-identical to `/boot/ubootefi.var.orig` (`cmp` equal), so the one-shot entry did not survive the run and the default entry stays `pmos-s10-prod-4335ac7b.conf`. Three loader entries, safe-mode payload untouched.
