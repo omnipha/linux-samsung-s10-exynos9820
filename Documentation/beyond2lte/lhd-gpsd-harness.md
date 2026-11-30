@@ -183,3 +183,36 @@ committed):
   - `make -C tools/s10-gnss check`: all 19 tests passed (100% OK).
 
 Where the chain stops today, exactly: `lhd` initializes completely, flashes the BCM47752 hub (ROM 283260 → patched 545126), transitions to `OnLhReady()`, and waits on the client FIFOs (`gpsd`/`chd`) without crashing. SIM-free modem chain stop remains `sim-missing` (ModemManager).
+
+## State 2026-11-30 13:4x UTC (measured on kernel 7.2.0-rc2-gf3be595e2a54, issue-8 Phase 8: gpsd Client Docking & Steady State)
+
+### 1. Stock gpsd Runtime Dependencies & Configuration
+- **Transitive APEX libraries**: `gpsd` (`/vendor/bin/hw/gpsd`, 8.3 MB) dynamically links `libsqlite.so`, which requires `libandroidicu.so` from APEX `com.android.i18n`. Extracted `com.android.i18n`, `com.android.vndk.current`, and `com.android.art` from this unit's stock `system/apex/` partition into `/opt/android-root/system/system/apex/` and created `/opt/android-root/apex` symlinks. Under `linker64` with `LD_LIBRARY_PATH`, all dependencies resolved cleanly (`gpsd -h` runs and displays usage).
+- **Stock init & configuration discovery**:
+  - Found `/mnt/stock-v2/etc/init/init.gps.rc`:
+    - `service lhd /vendor/bin/hw/lhd /vendor/etc/sensor/lhd.conf`
+    - `service gpsd /vendor/bin/hw/gps.sh` (executes `gpsd -c /vendor/etc/gnss/gps.xml`)
+  - Found `/mnt/stock-v2/etc/gnss/gps.xml`: configures HAL with `PortName="lhd"` and `NvStorageDir="/data/vendor/gps/"`. Copied stock GNSS configs to `/opt/android-root/vendor/etc/gnss/`.
+  - Discovered `lhd` logging modes from binary strings (`FILE`, `JAVA`, `LOGCAT`, `ZIP`): switched `Log=JAVA` to `Log=FILE` and set `LogDirectory=/tmp/gps-log` so `lhd` no longer attempts to connect to an Android Java log service on `127.0.0.1:300`.
+
+### 2. IPC Named Pipe Protocol & Directory Architecture
+- **Single-instance daemon lock**: On startup outside chroot, `gpsd` attempts to open `/data/vendor/gps/.gpsd.lock` (`O_WRONLY|O_CREAT, 0660`). When `/data` did not exist on the host rootfs, it errored with `"GPS Daemon Process is already running, the second instance will not be started!"`. Created `/data/vendor/gps/` with `0777` permissions.
+- **Bi-directional FIFO Handshake**:
+  1. `lhd` creates `.pipe.gpsd_to_lhd.to_server` in `NvStorageDir` and opens it `O_RDONLY` in a dedicated worker thread (TID 3).
+  2. `gpsd` opens `.pipe.gpsd_to_lhd.to_server` (`O_WRONLY`), which unblocks `lhd`'s `openat()`.
+  3. `gpsd` opens `.pipe.gpsd_to_lhd.to_client` (`O_RDONLY`), while `lhd` opens it `O_WRONLY`, establishing bidirectional IPC.
+  4. `gpsd` generates and writes `/data/vendor/gps/chip.info`:
+     `Broadcom,BCM4775,545215` (matching ROM version `545126`/`545215` from firmware patch).
+  5. `gpsd` creates client-facing FIFOs `/data/vendor/gps/.gps.interface.pipe.to_gpsd` and `.flp.interface.pipe.to_gpsd` and waits `O_RDONLY` for commands from Android GPS HAL / JNI (`gps.default.so`).
+
+### 3. Critical Timing Insight: Patch Transfer Window vs. Client Docking
+- Measured sequencing requirement: `lhd` takes ~1.4 s to transfer the 909 780-byte firmware patch over SPI and assert `ESW:READY`.
+- If `gpsd` connects *during* the firmware transfer, the SPI transfer is perturbed and `lhd`'s assertion handler invokes `LheEngineIfc::LheEngineIfcCb::OnLhStop`, writing `ESW:CRASHED` and resetting the MCU.
+- When sequenced properly (`gpsd` docked after `lhd` reaches `ESW:READY`):
+  - `lhd` and `gpsd` dock seamlessly and achieve stable steady-state operation.
+  - Tested 10+ seconds of continuous execution without a single crash (`esw_crashes` remained completely constant).
+  - Both processes remained active, responsive, and steady:
+    - `bbd_control`: `esw_ready=1`, `last_cmd=ESW:READY`.
+    - `bbd_stats`: `rx_frames=2439` (+492 frames during docked run), `rx_rel_ack=2364` (+470 ACKs), `rx_sensor_rpcs=55` (+18 sensor RPCs exchanged during the docked session), 0 CRC errors, 0 escape errors, 0 overflow errors, 0 dropped sensor writes.
+
+Where the chain stops today, exactly: `lhd` and `gpsd` run together in steady state on mainline, patched BCM47752 hub responds to sensor RPCs over SPI without crashing, and `gpsd` waits on `/data/vendor/gps/.gps.interface.pipe.to_gpsd` for navigation session commands. SIM-free modem chain stop remains `sim-missing` (ModemManager).
