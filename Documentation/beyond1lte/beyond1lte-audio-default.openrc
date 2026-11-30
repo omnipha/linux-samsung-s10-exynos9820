@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# OpenRC service to set sane ALSA mixer defaults on beyond1lte.
+
+description="Set ALSA mixer defaults for beyond1lte"
+
+depend() {
+	need localmount
+	after alsa alsasound
+}
+
+start() {
+	ebegin "Setting ALSA mixer defaults for beyond1lte"
+	/usr/local/sbin/beyond1lte-audio-default
+	eend $?
+}

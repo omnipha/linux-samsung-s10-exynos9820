@@ -1,0 +1,192 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Unit tests for beyond1lte-audio-default helper using a mock amixer binary.
+
+set -eu
+
+BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
+HELPER="$BASE_DIR/beyond1lte-audio-default"
+TMP_DIR="$(mktemp -d -t beyond1lte-audio-test.XXXXXX)"
+
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+
+MOCK_AMIXER="$TMP_DIR/mock-amixer"
+MOCK_LOG="$TMP_DIR/amixer.log"
+MOCK_STATE="$TMP_DIR/state"
+
+PASS=0
+FAIL=0
+
+assert_eq() {
+	desc="$1"
+	got="$2"
+	want="$3"
+	if [ "$got" = "$want" ]; then
+		PASS=$((PASS + 1))
+		printf 'PASS: %s\n' "$desc"
+	else
+		FAIL=$((FAIL + 1))
+		printf 'FAIL: %s (got="%s", want="%s")\n' "$desc" "$got" "$want" >&2
+	fi
+}
+
+assert_contains() {
+	desc="$1"
+	haystack="$2"
+	needle="$3"
+	case "$haystack" in
+		*"$needle"*)
+			PASS=$((PASS + 1))
+			printf 'PASS: %s\n' "$desc"
+			;;
+		*)
+			FAIL=$((FAIL + 1))
+			printf 'FAIL: %s (did not find "%s" in "%s")\n' "$desc" "$needle" "$haystack" >&2
+			;;
+	esac
+}
+
+# Create mock amixer that maintains mock control values in $MOCK_STATE directory
+cat << 'EOF' > "$MOCK_AMIXER"
+#!/bin/sh
+set -eu
+
+card=""
+op=""
+ctrl=""
+val=""
+
+# Log every call
+printf '%s\n' "$*" >> "$MOCK_LOG"
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-c)
+			card="$2"
+			shift 2
+			;;
+		info)
+			# Check if card exists
+			if [ ! -d "$MOCK_STATE/card$card" ]; then
+				exit 1
+			fi
+			exit 0
+			;;
+		sget)
+			ctrl="$2"
+			ctrl_file="$MOCK_STATE/card$card/$ctrl"
+			if [ ! -f "$ctrl_file" ]; then
+				exit 1
+			fi
+			val="$(cat "$ctrl_file")"
+			case "$ctrl" in
+				*Analog*|*Digital*)
+					printf "Simple mixer control '%s',0\n  Capabilities: volume\n  Mono: %s [50%%] [0.00dB]\n" "$ctrl" "$val"
+					;;
+				*Input*)
+					printf "Simple mixer control '%s',0\n  Capabilities: enum\n  Item0: '%s'\n" "$ctrl" "$val"
+					;;
+				*)
+					printf "Simple mixer control '%s',0\n  Value: %s\n" "$ctrl" "$val"
+					;;
+			esac
+			exit 0
+			;;
+		sset)
+			ctrl="$2"
+			val="$3"
+			ctrl_file="$MOCK_STATE/card$card/$ctrl"
+			if [ ! -f "$ctrl_file" ]; then
+				exit 1
+			fi
+			printf '%s' "$val" > "$ctrl_file"
+			exit 0
+			;;
+		*)
+			shift
+			;;
+	esac
+done
+exit 0
+EOF
+chmod +x "$MOCK_AMIXER"
+
+setup_mock_cards() {
+	rm -rf "$MOCK_STATE" "$MOCK_LOG"
+	mkdir -p "$MOCK_STATE/card0" "$MOCK_STATE/card1"
+	: > "$MOCK_LOG"
+	printf '0' > "$MOCK_STATE/card0/Bottom Analog PCM"
+	printf '0' > "$MOCK_STATE/card0/Receiver Analog PCM"
+	printf 'None' > "$MOCK_STATE/card1/AIF1TX1 Input 1"
+	printf 'None' > "$MOCK_STATE/card1/AIF1TX2 Input 1"
+}
+
+run_helper() {
+	AMIXER_BIN="$MOCK_AMIXER" \
+	MOCK_STATE="$MOCK_STATE" \
+	MOCK_LOG="$MOCK_LOG" \
+	"$HELPER" "$@"
+}
+
+# Test 1: --help
+out="$(run_helper --help)"
+assert_contains "help shows usage" "$out" "Usage: beyond1lte-audio-default"
+
+# Test 2: --status with unconfigured cards
+setup_mock_cards
+out="$(run_helper --status)"
+assert_contains "status shows bottom volume 0" "$out" "Bottom Analog PCM:   0 (target: 14)"
+assert_contains "status shows receiver volume 0" "$out" "Receiver Analog PCM: 0 (target: 0)"
+assert_contains "status shows AIF1TX1 None" "$out" "AIF1TX1 Input 1:     None (target: IN3L)"
+assert_contains "status shows AIF1TX2 None" "$out" "AIF1TX2 Input 1:     None (target: IN4L)"
+
+# Test 3: Default run sets values
+setup_mock_cards
+out="$(run_helper)"
+assert_contains "run reports changes" "$out" "Defaults applied successfully (3 changes made)"
+assert_eq "card0 bottom volume set to 14" "$(cat "$MOCK_STATE/card0/Bottom Analog PCM")" "14"
+assert_eq "card0 receiver volume kept at 0" "$(cat "$MOCK_STATE/card0/Receiver Analog PCM")" "0"
+assert_eq "card1 tx1 set to IN3L" "$(cat "$MOCK_STATE/card1/AIF1TX1 Input 1")" "IN3L"
+assert_eq "card1 tx2 set to IN4L" "$(cat "$MOCK_STATE/card1/AIF1TX2 Input 1")" "IN4L"
+
+# Test 4: Idempotent second run makes 0 changes
+: > "$MOCK_LOG"
+out="$(run_helper)"
+assert_contains "second run reports 0 changes" "$out" "Defaults applied successfully (0 changes made)"
+set_calls="$(grep -c "sset" "$MOCK_LOG" || true)"
+assert_eq "no amixer sset calls on idempotent run" "$set_calls" "0"
+
+# Test 5: --force reapplies all controls
+: > "$MOCK_LOG"
+out="$(run_helper --force)"
+assert_contains "force reports 4 changes" "$out" "Defaults applied successfully (4 changes made)"
+set_calls="$(grep -c "sset" "$MOCK_LOG" || true)"
+assert_eq "amixer sset called for all 4 controls on force" "$set_calls" "4"
+
+# Test 6: Missing card 0 fails with error code 1
+rm -rf "$MOCK_STATE/card0"
+rc=0
+run_helper >/dev/null 2>&1 || rc=$?
+assert_eq "missing card 0 exits 1" "$rc" "1"
+
+# Test 7: Missing card 1 gracefully succeeds for card 0
+setup_mock_cards
+rm -rf "$MOCK_STATE/card1"
+out="$(run_helper)"
+assert_contains "missing card 1 skips capture" "$out" "skipping capture routing"
+assert_eq "card0 bottom volume set to 14 without card 1" "$(cat "$MOCK_STATE/card0/Bottom Analog PCM")" "14"
+
+# Test 8: Custom environment overrides
+setup_mock_cards
+out="$(DEFAULT_BOTTOM_VOL=18 DEFAULT_RECEIVER_VOL=2 run_helper)"
+assert_eq "custom bottom volume applied" "$(cat "$MOCK_STATE/card0/Bottom Analog PCM")" "18"
+assert_eq "custom receiver volume applied" "$(cat "$MOCK_STATE/card0/Receiver Analog PCM")" "2"
+
+# Test 9: Invalid argument fails
+rc=0
+run_helper --invalid-flag >/dev/null 2>&1 || rc=$?
+assert_eq "invalid flag exits 1" "$rc" "1"
+
+printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
