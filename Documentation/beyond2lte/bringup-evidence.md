@@ -344,3 +344,48 @@ Measured on this SM-G975F on 2026-11-29, 17:17-18:30 UTC. Same kernel release `7
   - ModemManager created the modem for `s10-modem` (manufacturer Samsung, model SM-G973F, ports `ttyCP0` AT + `rmnet0` net): `state: failed`, `failed reason: sim-missing`, `power state: on`. **The stop point without a SIM is still the SIM itself** (`AT+CPIN?` → error); PS attach and the data bearer remain downstream and unverified until a SIM card is available.
   - Difference to the third run: this time ModemManager picked the `generic` plugin instead of the `s10` plugin, and `s10modemd.py` did not complete its IMEI read (`imei missing`, no `state.json`), because the daemon was restarted into an already-running CP instead of the fresh-boot link sequence. The CP link itself (auth, mailbox, SBD, TTY) is unaffected and measured as above.
 - Post-run: `ubootefi.var` byte-identical to `/boot/ubootefi.var.orig` (`cmp` equal), the one-shot entry consumed itself; three loader entries (`pmos-mb007.conf`, `pmos-s10-prod-4335ac7b.conf`, `safemode.conf`), default entry still `pmos-s10-prod-4335ac7b.conf` (`7.2.0-rc2-g4335ac7b815f`), safe-mode payload untouched.
+
+## Proximity, ambient light and fingerprint sensors — [#18](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/18)
+
+Investigated the sensor hardware topology and biometric subsystem for the Samsung Galaxy S10+ (`beyond2lte`, SM-G975F) based on the stock device tree overlays (overlay 09, matching `ro.boot.dtbo_idx = 9` and board revision `ro.boot.revision = 26`, extracted from `/dev/sda13`), base DTB (`/dev/sda12`), stock vendor partition filesystem (`/dev/sda26`), and kernel vendor driver references.
+
+### Sensor devices summary table
+
+| Function | Device / Model | Bus & Address | Pins & IRQs | Mainline candidate / Blocker | Evidence classification |
+| --- | --- | --- | --- | --- | --- |
+| **Front Ambient Light / Color** | ams TCS3407 (under-display RGB/IR ALS) | Broadcom BCM4773 Hub MCU via SPI17 (`0x10970000`), mode 3, max 25 MHz | MCU reset/pwr `vdd_mcu_1p8` (LDO21M), host-req `gpa1-7`, MCU-req `gpg4-1`, MCU-resp `gpg4-2`, shub-int `gpa4-0`, batch-wake `gpa0-5`, CS `gph0-3`, GPS-pwr `gpg0-2` | BCM4773 hub channel / userspace transport (`s10shub.py` / `s10-sensord` in reference, issue #5). Requires behind-OLED compensation (`hh_check_coef`). | **Stock evidence** (vendor HAL `sensors.sensorhub.so` names `TCS3407 lux Sensor`, `TCS3407 RGB Sensor`, `TCS3407 RGB IR Sensor`; stock DTBO describes `BCM4773@0`). Light value on mainline: **Not measured**. |
+| **Front Optical Proximity** | ams TMD4910 (optical proximity) | Broadcom BCM4773 Hub MCU via SPI17 (`0x10970000`), mode 3 | Shared with BCM4773 hub control pins | BCM4773 hub channel / userspace transport. Ported IIO `ssp-proximity` driver candidate. | **Stock evidence** (vendor HAL `sensors.sensorhub.so` names `TMD4910 Proximity Sensor`). Proximity value on mainline: **Not measured**. |
+| **Touch / Virtual Proximity** | Samsung Touchscreen (`sec,sec_ts`, `s6sy761`) | HSI2C10 (`0x10840000`), address `0x48`, 400 kHz | IRQ `gpa1-0`, power supplies `vdd`/`avdd` | Touchscreen driver built in; virtual ear-detection (`/sys/class/sec/tsp/ear_detect_enable`) used by telephony HAL during voice calls. | **Stock evidence** (stock overlay 09 `touchscreen@48`; vendor HAL `sec_touchproximity`). Touchscreen: **Measured**; ear-detect path: **Not measured**. |
+| **Grip / SAR Proximity** | Semtech SX9330 capacitive proximity sensor | HSI2C14 (`0x10870000`), address `0x28`, 400 kHz | IRQ `gpa3-0` (`sx9330,nirq-gpio`, active-low), SDA `gpp2-4`, SCL `gpp2-5` | Mainline `drivers/iio/proximity/sx9324.c` or `sx9360.c` (Semtech SX93xx family candidate; enabled `CONFIG_SX9324=y`, `CONFIG_SX9360=y`). | **Stock evidence** (stock overlay 09 `fragment@91` `sx9330-i2c@28`; vendor HAL `sensors.grip.so`). Capacitive proximity value on mainline: **Not measured**. |
+| **Bio / HRM Proximity** | Maxim MAX86915 optical heart-rate / SpO2 / proximity sensor | HSI2C20 (`0x108e0000`), address `0x57`, 400 kHz | IRQ `gpp3-0` (`hrmsensor,hrm_int-gpio`), boost-en `gpg0-7`, power `VDD_NFC_1P8` | Downstream vendor driver `hrm_max` (`sensors.bio.so`). Exposes proximity threshold `prox_thd` for finger contact detection. | **Stock evidence** (stock overlay 09 `fragment@111` `max86915@57`; vendor HAL `sensors.bio.so`). HRM/proximity value on mainline: **Not measured**. |
+| **Fingerprint Sensor** | Qualcomm QBT2000 Ultrasonic 3D Sonic Sensor (`qcom,qbt2000`, `qbtspi@0`) | SPI1 (`0x10450000`), max 25 MHz, hardware `secure-mode;`, DMA `pdma0` channels 1/0 | IPC IRQ `gpa1-3` (`btp-ipc`), WUHB wake IRQ `gpa1-1` (`btp-wuhb`), LDO power enable `gph1-0` (`btp-ldo`). SPI pins: `spi1_bus`, `spi1_cs_func_high` | **BLOCKED**: Requires proprietary Samsung TEEGRIS / Qualcomm QSEE Trusted Application (TEE trustlet `libqfp_sensortest.so`), secure-world SPI1 firewall configuration, and proprietary biometric daemon (`vendor.samsung.hardware.biometrics.fingerprint@3.0-service`). | **Stock evidence** (stock overlay 09 `fragment@104` and `fragment@model`, base DTB `spi@10450000`, vendor init `init.fingerprint.rc`). Hardware access on mainline: **Not measured**. |
+
+### Proximity and light sensor analysis
+
+1. **Front Optical Architecture (Infinity-O Display)**:
+   - On the Galaxy S10+ (`beyond2lte`), the display bezel is eliminated. As a result, Samsung eliminated traditional bezel-mounted ambient light and proximity sensor modules.
+   - Ambient light sensing is performed by an **ams TCS3407** color/ALS sensor placed directly behind the active AMOLED panel. The vendor HAL (`sensors.sensorhub.so`) loads display compensation coefficients (`/sys/class/sensors/hidden_hole/hh_check_coef`) to dynamically subtract OLED emission from the ambient lux calculation.
+   - Physical proximity detection is split between the behind-display **ams TMD4910** optical proximity sensor, the touchscreen controller (`sec,sec_ts` ear-detection mode `sec_touchproximity`), and the capacitive grip sensor (SX9330).
+   - Neither the TCS3407 nor the TMD4910 is attached directly to an application-processor I2C/SPI bus in the device tree; both are managed as peripheral components of the Broadcom BCM4773 sensor hub MCU on SPI17 (`0x10970000`).
+2. **In-Tree Driver and Sensor Hub Status**:
+   - The in-tree driver `drivers/iio/common/ssp_sensors/` is written for Samsung's older Exynos SensorHub MCU (`samsung,sensorhub-rinato` on SPI mode 1) and only implemented consumers for accelerometer and gyroscope.
+   - The BCM4773 on S10+ operates in SPI mode 3 at 25 MHz and communicates via Broadcom's sensor hub protocol (Issue #5).
+   - To establish the IIO proximity sensor candidate on the hub path, ported `drivers/iio/proximity/ssp_proximity_sensor.c` (platform driver `ssp-proximity` matching `SSP_PROXIMITY_SENSOR`), updated the framework structures (`sensorhub_sensor_devs`, `ssp_offset_map`, `SSP_PROXIMITY_SIZE = 2`), and enabled `CONFIG_IIO_SSP_SENSORHUB=y`, `CONFIG_IIO_SSP_SENSORS_COMMONS=y`, and `CONFIG_IIO_SSP_PROXIMITY_SENSOR=y` additively in `beyond2lte_defconfig`.
+   - Also enabled mainline Semtech proximity drivers `CONFIG_SX9324=y` and `CONFIG_SX9360=y` for the SX9330 SAR proximity sensor family.
+   - Full kernel and module build verified in `out/` with zero warnings or errors.
+
+### Fingerprint sensor blocker (Qualcomm QBT2000)
+
+1. **Hardware Identification**:
+   - Stock DTBO overlay 09 specifies node `qbt2000` (compatible `qcom,qbt2000`) in `fragment@model` with position `"13.77,0.00,9.00,4.00,14.80,14.80,13.00,13.00,5.00"` and modelinfo `"G97X"`.
+   - SPI interface `qbtspi@0` (compatible `qbtspi`) is described in `fragment@104` targeting `spi_1` (`/spi@10450000`).
+   - Pin routing resolved through overlay fixups:
+     - `qcom,ipc-gpio`: `gpa1-3` (pin function 0xf / external interrupt, pud 3, drv 3).
+     - `qcom,wuhb-gpio`: `gpa1-1` (pin function 0xf / external wake interrupt, pud 1, drv 3).
+     - `qcom,ldo-gpio`: `gph1-0` (pin function 1 / output, power enable for biometric LDO, pud 0, drv 3).
+2. **Architecture and Hard Blocker**:
+   - The device tree explicitly sets `secure-mode;` on the SPI1 controller node (`/spi@10450000`). In Exynos 9820 hardware, SPI1 registers and DMA channels (`pdma0`) are firewalled by the ARM TrustZone Protection Controller (TZPC).
+   - Non-secure OS execution (mainline Linux) cannot initiate SPI transfers on SPI1 without triggering an EL3 access violation.
+   - In stock Android, the kernel driver (`drivers/fingerprint/qbt2000.c`) acts solely as a thin proxy for power GPIO switching and interrupt notifications. All ultrasonic chirping, acoustic waveform acquisition, image reconstruction, feature extraction, and template comparison take place exclusively within a proprietary Trusted Application (trustlet) inside the Samsung TEEGRIS / Qualcomm QSEE secure world.
+   - The vendor userspace HAL (`vendor.samsung.hardware.biometrics.fingerprint@3.0-service`, `libqfp_sensortest.so`) communicates directly with the TEE trustlet via `/dev/tee*` or SMC calls; no raw biometric data is ever exposed to non-secure memory.
+   - **Feasibility conclusion: BLOCKED**. Enablement on mainline Linux requires proprietary Samsung secure-world firmware, undocumented ultrasonic DSP algorithms, and proprietary TEE trustlets. Per boundary guidelines, reverse engineering is strictly prohibited; the blocker is recorded and work on the fingerprint sensor is stopped.
