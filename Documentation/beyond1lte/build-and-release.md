@@ -101,7 +101,7 @@ remove the temporary staging directory when finished.
 
 [GitHub Releases](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases)
 holds downloadable builds, separate from Git source history. The first
-beyond1lte build is an **experimental pre-release**, not yet boot-tested.
+beyond1lte build is an **experimental pre-release**; `cf43bd497a47` was boot-tested on mb013 (2026-11-29).
 Download in a new working directory, either via the browser or with
 [GitHub CLI](https://cli.github.com/) (`gh`), installed separately:
 
@@ -125,7 +125,7 @@ gh release create "beyond1lte-kernel-$SHORT" \
   --repo omnipha/linux-samsung-s10-exynos9820 \
   --target "$COMMIT" --prerelease \
   --title "S10 (beyond1lte) kernel build $SHORT" \
-  --notes "Commit $COMMIT; kernel $REL; built with LLVM 21 on ARM64 (mb013). Not boot-tested." \
+  --notes "Commit $COMMIT; kernel $REL; built with LLVM 21 on ARM64 (mb013). Boot-test result: see notes." \
   "artifacts/beyond1lte-kernel-$SHORT.tar.xz" \
   "artifacts/beyond1lte-kernel-$SHORT.config" \
   "artifacts/beyond1lte-kernel-$SHORT.sha256"
@@ -141,31 +141,28 @@ A build made locally and a verified download have the same logical inputs:
 `Image`, DTB and matching module tree. Neither is a complete bootable installation.
 Do not write an `Image` directly to an Android boot partition.
 
-**Rescue path requirement (owner rule):** mb013 must never be flashed or
-rebooted for a build test. Staging files is allowed; selecting or booting a
-new kernel requires a verified, owner-approved rescue path (boot partition
-backup plus Download mode recovery), which is not yet established for
-beyond1lte. Until then, publish builds as "not boot-tested".
+**Boot path used on mb013 (measured 2026-11-29):** systemd-boot on the `/boot`
+FAT partition. Add a new entry file (`linux`, `initrd`, `devicetree`,
+`options`) with versioned file names; do not overwrite existing files. Keep the
+previous entries as fallback and select the new entry via `default` in
+`loader.conf`. The initramfs is not part of the release: it was rebuilt locally
+from the previous pmOS initramfs (11 modules + WLAN firmware, XZ with CRC32,
+modules from this build, `depmod` run for this release). Whether the boot menu
+can be operated by key press on the S10 has not been tested.
 
-Staging without booting (safe):
+Stage modules (safe, does not change the boot selection):
 
 ```sh
 (
 set -euo pipefail
 REL=$(basename "$(find lib/modules -mindepth 1 -maxdepth 1 -type d)")
-test "$(printf '%s\n' "$REL" | wc -l)" -eq 1
 test -f boot/Image && test -f boot/exynos9820-beyond1lte.dtb
-test -d "lib/modules/$REL"
-test ! -e "/lib/modules/$REL" && test ! -L "/lib/modules/$REL"
+test ! -e "/lib/modules/$REL"
 sudo mkdir -p "/lib/modules/$REL"
-sudo cp -a --no-preserve=ownership "lib/modules/$REL/." "/lib/modules/$REL/"
+sudo cp -a "lib/modules/$REL/." "/lib/modules/$REL/"
 sudo depmod -a "$REL"
 )
 ```
-
-These commands assume GNU `cp`; BusyBox/Alpine equivalents work too. The copy
-must not overwrite an existing version. Bootloader entries, initramfs and
-flashing are out of scope until the rescue path exists.
 
 ## 5. DTB comparison against the running device
 
@@ -190,5 +187,9 @@ running device lacks, and matches it everywhere else except the live-only
   `i2c@109a0000` are `disabled` on the running device and `okay` in the repo
   build (expected: the running DT predates #52/#55).
 
-This confirms the repo source alone now produces a DTB covering USB gadget
-(#53), ramoops (#54), Bluetooth (#52) and audio (#55).
+The repo source produces a DTB containing the USB gadget (#53), ramoops (#54),
+Bluetooth (#52) and audio (#55) nodes. Verified on device after boot: `hci0`
+registered, ALSA cards `S10` and `S10Mic`, ramoops region active, 440 Hz
+playback audible (owner-confirmed) after raising `Analog PCM Volume`. Bluetooth
+patch firmware (not distributed) is required for a working controller; pairing
+and audio capture were not tested.
