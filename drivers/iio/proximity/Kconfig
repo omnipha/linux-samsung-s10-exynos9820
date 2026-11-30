@@ -270,4 +270,13 @@ config AW96103
 	  To compile this driver as a module, choose M here: the
 	  module will be called aw96103.
 
+config IIO_SSP_PROXIMITY_SENSOR
+	tristate "Samsung Sensorhub proximity sensor"
+	depends on IIO_SSP_SENSORS_COMMONS
+	help
+	  Say Y here to build support for Samsung Sensorhub proximity sensor.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called ssp_proximity_sensor.
+
 endmenu
