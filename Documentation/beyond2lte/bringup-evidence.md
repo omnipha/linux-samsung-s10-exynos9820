@@ -502,11 +502,10 @@ unchanged).
   patched ROM version `545126` (was `283260`) → `Patch loaded and verified
   (02/02 - 100 %)` → `OnFirmwareDownloadDone() bOk=1` → `FD:FD_DONE`, and
   `bbd_control` reports `esw_ready=1`.
-- **Open blocker (precise)**: ~40 ms after `FD:FD_DONE` the hub reports
-  `ESW:CRASHED` (`esw_crashes` counter increments, `last_cmd=ESW:NOTREADY`),
-  `lhd` restarts the patch loop. No GNSS or sensor session is reached yet.
-  Suspects under investigation: the absent stock urgent-patch channel
-  (`UrgentPatch=`, `/spu/sensorhub/urgent.patch`), the missing
-  `LheFailSafe=` crash-dump handling and the missing `/sys/bbd/lk_enable`
-  killer node — all measured as absent on mainline.
+- **Resolved blocker (ESW:CRASHED root cause & /sys/bbd support)**:
+  - Root cause established: `ESW:CRASHED` was **NOT** an MCU hardware crash. It is an ASCII control string emitted by userspace `lhd` inside `LheEngineIfc::LheEngineIfcCb::OnLhStop` when an internal timeout occurs. Heavy `strace` instrumentation in earlier runs slowed SPI transfers, causing the 909 KB firmware patch download to exceed the 3.0 s / 3.5 s timeout.
+  - When run cleanly without strace, the download takes ~1.1–1.3 s and completes cleanly: `OnFirmwareDownloadDone() bOk=1`, `FD:FD_DONE`, `LH:MCU Transport Synchronized`, and `ILhEngineCb::OnLhReady()`.
+  - Added compatibility `/sys/bbd/` sysfs interface (`lk_enable`, `lk_timeout`, `bbd`, `pl`) in `drivers/iio/common/ssp_sensors/ssp_bcm477x.c`, resolving `EnableLhdKiller() /sys/bbd/lk_enable open failed`. Writing `BBD:RESET_REQ` to `/sys/bbd/bbd` calls `bcm477x_bbd_request_reset()` to enqueue `"BBD:RESET_REQ"` into `/dev/bbd_control`.
+  - Live measurement (2026-11-30 13:1x UTC, kernel `7.2.0-rc2-gf3be595e2a54`): `lhd` ran continuously for 10 s, 15 s, and 25 s with `LD_PRELOAD=/usr/local/sbin/lhd-libpropshim.so`. Zero crashes observed: `esw_crashes=0`, `esw_ready=1`, `last_cmd=ESW:READY`, `synced=1`, `rx_sensor_rpcs=14`, `patch_bytes_read=913876`.
+  - Post-initialization daemon behavior: `lhd` creates named pipes `/tmp/gps-nv/.pipe.gpsd_to_lhd.to_server` and `/tmp/gps-nv/.pipe.chd_to_lhd.to_server`. Two threads block waiting for client connections (`gpsd` for GNSS and `chd` for sensors), while the main thread waits in `select()` on `/dev/bbd_control`, `/dev/ttyBCM`, and `/dev/bbd_sensor`.
 - **Not measured**: GNSS fix, sensor-hub data stream, `gpsd`.

@@ -147,26 +147,35 @@ committed):
    `OnFirmwareDownloadDone() bOk=1`, `FD:FD_DONE`.
    `esw_ready=1` in `bbd_control` sysfs; ~2.7 MB read from
    `/dev/bbd_patch` per attempt (`patch_bytes_read`).
-3. **Current blocker (new, precise)**: ~40 ms after `FD:FD_DONE` lhd logs
-   `ESW:CRASHED` (measured `esw_crashes` increments, `bbd_control` shows
-   `last_cmd=ESW:NOTREADY` after the crash) and restarts the patch loop.
-   The patched hub app crashes or the crash report path itself is not
-   satisfied yet; candidates: `/dev/bbd_urgent_patch`
-   (`/spu/sensorhub/urgent.patch` on stock) and the stock
-   `UrgentPatch=`/`LheFailSafe=` config keys (absent from `lhd.mine.conf`,
-   measured "Can't find" log lines), `lhd` killer `/sys/bbd/lk_enable`
-   (absent), and `/dev/socket/logdw` (absent → lhd stderr logging only).
-4. Untouched follow-ups, in order of promise:
-   1. Diagnose the post-patch ESW crash (urgent-patch channel / crash dump
-      path; capture the hub crash via SSI passthrough or `LheFailSafe=LOG`).
-   2. Re-test with `LheFailSafe=LOG` + `UrgentPatch=` pointed at a valid
-      urgent blob if one is extractable from this unit's stock partitions.
-   3. Then `gpsd` (needs `android.frameworks.sensorservice@1.0`,
-      `libwrappergps.so`, `libcutils`, `libssl`/`libcrypto`,
-      `libandroid_net` — all present in the extracted trees).
+3. **Previous blocker resolved (ESW:CRASHED root cause & /sys/bbd support)**:
+   - The reported `ESW:CRASHED` ~40 ms after `FD:FD_DONE` was **NOT** an MCU hardware crash. `ESW:CRASHED` is an ASCII control string written by userspace `lhd` to `/dev/bbd_control` inside `LheEngineIfc::LheEngineIfcCb::OnLhStop` when an internal timeout or assertion is hit.
+   - In earlier runs, `strace` instrumentation slowed down SPI I/O, causing the 909 KB firmware patch download to exceed the 3.0 s / 3.5 s internal watchdog timeout.
+   - When run cleanly without strace, the download takes only ~1.1–1.3 s and completes with `OnFirmwareDownloadDone() bOk=1`, `FD:FD_DONE`, `LH:MCU Transport Synchronized`, and `ILhEngineCb::OnLhReady()`.
+   - Stock kernel compatibility: added `/sys/bbd/` sysfs interface (`lk_enable`, `lk_timeout`, `bbd`, `pl`) in `drivers/iio/common/ssp_sensors/ssp_bcm477x.c`, resolving the `EnableLhdKiller() /sys/bbd/lk_enable open failed` error and supporting `BBD:RESET_REQ` injection.
+   - Live measurement: clean runs of 10 s, 15 s, and 25 s on `7.2.0-rc2-gf3be595e2a54` showed **zero crashes** (`esw_crashes=0`, `esw_ready=1`, `last_cmd=ESW:READY`, `synced=1`, `rx_sensor_rpcs=14`).
+   - Post-init state: upon reaching `OnLhReady()`, `lhd` creates FIFOs in `/tmp/gps-nv/` (`.pipe.gpsd_to_lhd.to_server` and `.pipe.chd_to_lhd.to_server`) and blocks waiting for client connections (`gpsd` and `chd`), while the main thread waits in `select()` on `/dev/bbd_control`, `/dev/ttyBCM`, and `/dev/bbd_sensor`.
+4. Follow-ups, in order of promise:
+   1. Connect `gpsd` against `/tmp/gps-nv/.pipe.gpsd_to_lhd.to_server` (needs `android.frameworks.sensorservice@1.0`, `libwrappergps.so`, `libcutils`, `libssl`/`libcrypto`, `libandroid_net` — present in extracted trees).
+   2. Hook up sensor client (`chd` / sensor service) or test standalone IIO bridge for motion sensors.
 
-Where the chain stops today, exactly: `lhd` runs under the bionic linker,
-loads the BBD char nodes, downloads and verifies the BCM47752 patch
-(ROM 283260 → patched 545126), and the hub crashes right after the patched
-app starts (`ESW:CRASHED` ~40 ms after `FD:FD_DONE`), before any GNSS/sensor
-session. SIM-free modem chain stop remains `sim-missing` (ModemManager).
+## State 2026-11-30 13:1x UTC (measured on kernel 7.2.0-rc2-gf3be595e2a54, issue-8 Phase 7)
+
+- **Driver updates**:
+  - `ssp_bcm477x.c`: created `/sys/bbd/` compatibility kobject with `lk_enable`, `lk_timeout`, `bbd`, and `pl` attributes matching stock Samsung `bbd.c`.
+  - Added `bcm477x_bbd_request_reset()` to enqueue `"BBD:RESET_REQ"` into `/dev/bbd_control` on sysfs store or watchdog reset request.
+  - Dynamically reloaded `ssp_bcm477x.ko patch_firmware=bcm_sensorhub_a1.patch` on live device.
+- **Sysfs validation**:
+  - `/sys/bbd/lk_enable`: read `lhd killer disabled`, toggle verified.
+  - `/sys/bbd/lk_timeout`: read `timeout for lhd killer : 30 sec`, update to 45 sec verified.
+  - `/sys/bbd/bbd`: read `esw_ready=1 ... ctrl_cmds=6 esw_crashes=0 reset_reqs=3 last_cmd=ESW:READY`.
+  - Writing `BBD:RESET_REQ` to `/sys/bbd/bbd` cleanly delivered the command to `/dev/bbd_control` read buffer.
+- **Live lhd test results**:
+  - Executed `lhd` with `LD_PRELOAD=/usr/local/sbin/lhd-libpropshim.so`.
+  - Downloaded 909 780 bytes XML patch in ~1.2 s (`patch_bytes_read=913876`).
+  - `bbd_control`: `esw_ready=1`, `esw_crashes=0`, `last_cmd=ESW:READY`.
+  - `pl`: `rx_frames=494`, `rx_rel_ack=476`, `rx_sensor_rpcs=14`, `synced=1`, 0 CRC/escape/overflow errors.
+  - `lhd` threads steady: main thread in `select()`, worker threads waiting on `.pipe.gpsd_to_lhd.to_server` and `.pipe.chd_to_lhd.to_server`.
+- **Unit test suite**:
+  - `make -C tools/s10-gnss check`: all 19 tests passed (100% OK).
+
+Where the chain stops today, exactly: `lhd` initializes completely, flashes the BCM47752 hub (ROM 283260 → patched 545126), transitions to `OnLhReady()`, and waits on the client FIFOs (`gpsd`/`chd`) without crashing. SIM-free modem chain stop remains `sim-missing` (ModemManager).

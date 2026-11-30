@@ -192,6 +192,11 @@ struct bcm477x_ssi {
 	atomic64_t reliable_writes_dropped;
 	atomic64_t patch_bytes_read;
 
+	/* Stock /sys/bbd compatibility kobject and LHD killer attributes */
+	struct kobject *bbd_kobj;
+	bool lk_enabled;
+	long lk_timeout_sec;
+
 	struct mutex patch_lock;
 	const struct firmware *patch_fw;
 };
@@ -1549,6 +1554,214 @@ static struct attribute *bcm477x_attrs[] = {
 };
 ATTRIBUTE_GROUPS(bcm477x);
 
+static struct bcm477x_ssi *bcm477x_primary_priv;
+
+/*
+ * Stock /sys/bbd compatibility sysfs interface:
+ * Stock exynos9820 bbd.c creates /sys/bbd with attributes lk_enable,
+ * lk_timeout, bbd, and pl. Stock lhd opens /sys/bbd/lk_enable on startup
+ * to manage the LHD killer watchdog timer.
+ */
+static ssize_t bcm477x_sysfs_lk_enable_show(struct kobject *kobj,
+					     struct kobj_attribute *attr,
+					     char *buf)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+	bool enabled = false;
+
+	if (priv) {
+		mutex_lock(&priv->ctrl_lock);
+		enabled = priv->lk_enabled;
+		mutex_unlock(&priv->ctrl_lock);
+	}
+
+	return sysfs_emit(buf, "lhd killer %s\n",
+			  enabled ? "enabled" : "disabled");
+}
+
+static ssize_t bcm477x_sysfs_lk_enable_store(struct kobject *kobj,
+					      struct kobj_attribute *attr,
+					      const char *buf, size_t count)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+
+	if (!count)
+		return -EINVAL;
+
+	if (priv) {
+		mutex_lock(&priv->ctrl_lock);
+		priv->lk_enabled = (buf[0] != '0');
+		mutex_unlock(&priv->ctrl_lock);
+	}
+
+	return count;
+}
+static struct kobj_attribute bcm477x_attr_lk_enable =
+	__ATTR(lk_enable, 0660, bcm477x_sysfs_lk_enable_show, bcm477x_sysfs_lk_enable_store);
+
+static ssize_t bcm477x_sysfs_lk_timeout_show(struct kobject *kobj,
+					      struct kobj_attribute *attr,
+					      char *buf)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+	long timeout = 10;
+
+	if (priv) {
+		mutex_lock(&priv->ctrl_lock);
+		timeout = priv->lk_timeout_sec;
+		mutex_unlock(&priv->ctrl_lock);
+	}
+
+	return sysfs_emit(buf, "timeout for lhd killer : %ld sec\n", timeout);
+}
+
+static ssize_t bcm477x_sysfs_lk_timeout_store(struct kobject *kobj,
+					       struct kobj_attribute *attr,
+					       const char *buf, size_t count)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+	long val;
+	int ret;
+
+	ret = kstrtol(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val < 10)
+		val = 10;
+
+	if (priv) {
+		mutex_lock(&priv->ctrl_lock);
+		priv->lk_timeout_sec = val;
+		mutex_unlock(&priv->ctrl_lock);
+	}
+
+	return count;
+}
+static struct kobj_attribute bcm477x_attr_lk_timeout =
+	__ATTR(lk_timeout, 0660, bcm477x_sysfs_lk_timeout_show, bcm477x_sysfs_lk_timeout_store);
+
+static int bcm477x_bbd_request_reset(struct bcm477x_ssi *priv)
+{
+	ssize_t ret;
+
+	if (!priv)
+		return -ENODEV;
+
+	atomic64_inc(&priv->reset_req_count);
+	ret = bcm477x_bbd_chan_enqueue(&priv->bbd[BCM477X_BBD_CONTROL],
+				       (const u8 *)BCM477X_BBD_CTRL_RESET_REQ,
+				       sizeof(BCM477X_BBD_CTRL_RESET_REQ));
+	if (ret < 0)
+		return ret;
+
+	dev_info(&priv->spi->dev, "enqueued %s to /dev/bbd_control\n",
+		 BCM477X_BBD_CTRL_RESET_REQ);
+	return 0;
+}
+
+static ssize_t bcm477x_sysfs_bbd_show(struct kobject *kobj,
+				      struct kobj_attribute *attr,
+				      char *buf)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+	char last_cmd[BCM477X_BBD_CTRL_LOG_LEN];
+	bool esw_ready, bbd_pt, ssi_pt, gps_core, gps_sensor;
+
+	if (!priv)
+		return -ENODEV;
+
+	mutex_lock(&priv->ctrl_lock);
+	strscpy(last_cmd, priv->last_ctrl_cmd, sizeof(last_cmd));
+	esw_ready = priv->esw_ready;
+	bbd_pt = priv->bbd_passthru;
+	ssi_pt = priv->ssi_passthru;
+	gps_core = priv->gps_core_on;
+	gps_sensor = priv->gps_sensor_on;
+	mutex_unlock(&priv->ctrl_lock);
+
+	return sysfs_emit(buf,
+			  "esw_ready=%d bbd_passthru=%d ssi_passthru=%d gps_core_on=%d gps_sensor_on=%d ctrl_cmds=%lld esw_crashes=%lld reset_reqs=%lld last_cmd=%s\n",
+			  esw_ready, bbd_pt, ssi_pt, gps_core, gps_sensor,
+			  atomic64_read(&priv->ctrl_cmd_count),
+			  atomic64_read(&priv->esw_crash_count),
+			  atomic64_read(&priv->reset_req_count),
+			  last_cmd[0] ? last_cmd : "none");
+}
+
+static ssize_t bcm477x_sysfs_bbd_store(struct kobject *kobj,
+				       struct kobj_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+
+	if (!count)
+		return -EINVAL;
+	if (!priv)
+		return -ENODEV;
+
+	if (strstr(buf, BCM477X_BBD_CTRL_RESET_REQ)) {
+		mutex_lock(&priv->ctrl_lock);
+		strscpy(priv->last_ctrl_cmd, BCM477X_BBD_CTRL_RESET_REQ,
+			sizeof(priv->last_ctrl_cmd));
+		mutex_unlock(&priv->ctrl_lock);
+		atomic64_inc(&priv->ctrl_cmd_count);
+		bcm477x_bbd_request_reset(priv);
+	} else {
+		bcm477x_handle_bbd_control(priv, buf, count);
+	}
+
+	return count;
+}
+static struct kobj_attribute bcm477x_attr_bbd =
+	__ATTR(bbd, 0660, bcm477x_sysfs_bbd_show, bcm477x_sysfs_bbd_store);
+
+static ssize_t bcm477x_sysfs_pl_show(struct kobject *kobj,
+				     struct kobj_attribute *attr,
+				     char *buf)
+{
+	struct bcm477x_ssi *priv = bcm477x_primary_priv;
+	struct bcm477x_tl_stats st;
+	s64 ioctl_rej = 0;
+	int i;
+
+	if (!priv)
+		return -ENODEV;
+
+	mutex_lock(&priv->tl_lock);
+	st = priv->tl_parser->stats;
+	mutex_unlock(&priv->tl_lock);
+
+	for (i = 0; i < BCM477X_BBD_NR_DEVS; i++)
+		ioctl_rej += atomic64_read(&priv->bbd[i].ioctl_rejected);
+
+	return sysfs_emit(buf,
+			  "rx_frames=%llu rx_bad_crc=%llu rx_bad_escape=%llu rx_overflow=%llu rx_bad_len=%llu rx_reliable=%llu rx_rel_ack=%llu rx_rel_nack=%llu rx_internal=%llu rx_sensor_rpcs=%llu tx_reliable=%llu synced=%d last_rx_seq=%u last_rx_rel=%u patch_bytes_read=%lld sensor_writes_dropped=%lld reliable_writes_dropped=%lld ioctl_rejected=%lld\n",
+			  st.rx_frames, st.rx_bad_crc, st.rx_bad_escape,
+			  st.rx_overflow, st.rx_bad_len,
+			  st.rx_reliable_frames, st.rx_reliable_acks,
+			  st.rx_reliable_nacks, st.rx_internal_frames,
+			  st.rx_sensor_rpcs, st.tx_reliable_frames,
+			  st.synced, st.last_rx_seq, st.last_rx_rel,
+			  atomic64_read(&priv->patch_bytes_read),
+			  atomic64_read(&priv->sensor_writes_dropped),
+			  atomic64_read(&priv->reliable_writes_dropped),
+			  ioctl_rej);
+}
+static struct kobj_attribute bcm477x_attr_pl =
+	__ATTR(pl, 0440, bcm477x_sysfs_pl_show, NULL);
+
+static struct attribute *bcm477x_bbd_sysfs_attrs[] = {
+	&bcm477x_attr_lk_enable.attr,
+	&bcm477x_attr_lk_timeout.attr,
+	&bcm477x_attr_bbd.attr,
+	&bcm477x_attr_pl.attr,
+	NULL,
+};
+
+static const struct attribute_group bcm477x_bbd_sysfs_group = {
+	.attrs = bcm477x_bbd_sysfs_attrs,
+};
+
 static void bcm477x_regulator_disable(void *data)
 {
 	regulator_disable(data);
@@ -1695,6 +1908,22 @@ static int bcm477x_probe(struct spi_device *spi)
 	if (ret)
 		goto err_deregister_tty;
 
+	bcm477x_primary_priv = priv;
+	priv->lk_enabled = false;
+	priv->lk_timeout_sec = 30;
+
+	priv->bbd_kobj = kobject_create_and_add("bbd", NULL);
+	if (priv->bbd_kobj) {
+		ret = sysfs_create_group(priv->bbd_kobj, &bcm477x_bbd_sysfs_group);
+		if (ret) {
+			dev_warn(&spi->dev, "failed to create /sys/bbd sysfs group: %d\n", ret);
+			kobject_put(priv->bbd_kobj);
+			priv->bbd_kobj = NULL;
+		}
+	} else {
+		dev_warn(&spi->dev, "failed to create /sys/bbd kobject\n");
+	}
+
 	dev_info(&spi->dev,
 		 "BCM477x SSI/BBD transport ready (/dev/ttyBCM + /dev/bbd_{patch,control,sensor,reliable}, host-req irq %d, max %u Hz)\n",
 		 priv->host_req_irq, spi->max_speed_hz);
@@ -1722,6 +1951,15 @@ static void bcm477x_remove(struct spi_device *spi)
 	spin_unlock_irqrestore(&priv->irq_lock, flags);
 
 	wake_up_interruptible_all(&priv->read_wait);
+
+	if (priv->bbd_kobj) {
+		sysfs_remove_group(priv->bbd_kobj, &bcm477x_bbd_sysfs_group);
+		kobject_put(priv->bbd_kobj);
+		priv->bbd_kobj = NULL;
+	}
+	if (bcm477x_primary_priv == priv)
+		bcm477x_primary_priv = NULL;
+
 	bcm477x_bbd_unregister_devs(priv);
 	misc_deregister(&priv->misc);
 
