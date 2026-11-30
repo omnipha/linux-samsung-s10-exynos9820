@@ -611,5 +611,45 @@ class TestInstallAndGuard(unittest.TestCase):
             self.assertNotIn("I AM SHELL", content)
 
 
+class TestKernelBbdTlCodec(unittest.TestCase):
+    def test_kernel_tl_header_vectors(self):
+        repo_root = PROBE_PATH.resolve().parents[2]
+        hdr_dir = repo_root / "drivers/iio/common/ssp_sensors"
+        c_src = PROBE_PATH.parent / "test-bbd-tl-c.c"
+        self.assertTrue((hdr_dir / "ssp_bcm477x_tl.h").is_file())
+        self.assertTrue(c_src.is_file())
+
+        cc = os.environ.get("CC", "cc")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bin_path = Path(tmpdir) / "test-bbd-tl-c"
+            build = subprocess.run(
+                [
+                    cc,
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{hdr_dir}",
+                    str(c_src),
+                    "-o",
+                    str(bin_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+
+            run = subprocess.run(
+                [str(bin_path)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("PASS", run.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
