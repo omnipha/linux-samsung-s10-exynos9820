@@ -30,8 +30,10 @@ config IIO_SSP_BCM477X
 	help
 	  Transport driver for the Broadcom BCM4773/BCM47752 GNSS receiver
 	  and Cortex-M4 sensor hub over SPI using the Broadcom SSI streaming
-	  protocol. Exposes /dev/ttyBCM and sysfs controls for standby power
-	  enable (gps-pwr-en) and handshake lines.
+	  protocol. Exposes /dev/ttyBCM, the BBD char devices
+	  (/dev/bbd_patch, /dev/bbd_control, /dev/bbd_sensor,
+	  /dev/bbd_reliable), and sysfs controls for standby power enable
+	  (gps-pwr-en), handshake lines, BBD control state, and framing stats.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ssp_bcm477x.
