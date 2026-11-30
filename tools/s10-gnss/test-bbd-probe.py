@@ -507,6 +507,41 @@ class TestPtyMockProbe(unittest.TestCase):
         finally:
             rom.stop()
 
+    def test_oneshot_shell_hook_appends_to_log(self):
+        hook_path = PROBE_PATH.parent / "s10-bbd-probe.sh"
+        rom = MockBcm4775Rom(asic_version=0x034775B0, rom_version=0x00010001, patch_level=0)
+        rom.start()
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            log_path = tf.name
+        try:
+            env = dict(os.environ)
+            env.update(
+                {
+                    "GNSS_MEASURE_LOG": log_path,
+                    "GNSS_TTY_DEV": rom.slave_path,
+                    "GNSS_SPI_SYSFS": "/nonexistent/spi17.0",
+                    "GNSS_BBD_PROBE": str(PROBE_PATH),
+                    "GNSS_BBD_TIMEOUT": "3",
+                    "GNSS_SKIP_MODPROBE": "1",
+                }
+            )
+            proc = subprocess.run(
+                ["/bin/sh", str(hook_path)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            log_text = Path(log_path).read_text(encoding="utf-8")
+            self.assertEqual(proc.returncode, 0, log_text)
+            self.assertIn("7b. BBD transport sync + GetVersion ROM probe", log_text)
+            self.assertIn("0x034775b0", log_text)
+            self.assertIn("s10-bbd-probe rc=0", log_text)
+        finally:
+            rom.stop()
+            os.unlink(log_path)
+
 
 if __name__ == "__main__":
     unittest.main()
