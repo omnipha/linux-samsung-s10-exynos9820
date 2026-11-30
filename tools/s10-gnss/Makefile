@@ -10,8 +10,9 @@ SYSTEMD_DROPIN_DIR ?= /etc/systemd/system/s10-gnss-measure.service.d
 all: test
 
 test:
-	python3 -m py_compile s10-bbd-probe.py test-bbd-probe.py
+	python3 -m py_compile s10-bbd-probe.py test-bbd-probe.py s10-gnss-session.py s10-ssp-sensor.py test-phase9-clients.py
 	python3 -m unittest -v test-bbd-probe.TestBbdFramingAndVectors test-bbd-probe.TestSysfsAndBoundedIo test-bbd-probe.TestInstallAndGuard test-bbd-probe.TestKernelBbdTlCodec
+	python3 -m unittest -v test-phase9-clients
 
 pty-test:
 	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe
