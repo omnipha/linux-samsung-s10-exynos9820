@@ -216,3 +216,53 @@ Where the chain stops today, exactly: `lhd` initializes completely, flashes the 
     - `bbd_stats`: `rx_frames=2439` (+492 frames during docked run), `rx_rel_ack=2364` (+470 ACKs), `rx_sensor_rpcs=55` (+18 sensor RPCs exchanged during the docked session), 0 CRC errors, 0 escape errors, 0 overflow errors, 0 dropped sensor writes.
 
 Where the chain stops today, exactly: `lhd` and `gpsd` run together in steady state on mainline, patched BCM47752 hub responds to sensor RPCs over SPI without crashing, and `gpsd` waits on `/data/vendor/gps/.gps.interface.pipe.to_gpsd` for navigation session commands. SIM-free modem chain stop remains `sim-missing` (ModemManager).
+
+## State 2026-11-30 19:xx UTC (measured on kernel 7.2.0-rc2-g9d36288c3cee, issue-8 Phase 9: Live GNSS Navigation Session & BCM47752 SSP Sensor Stream)
+
+### 1. Stock `gps.default.so` Named Pipe Protocol (Reverse-Engineered from Binary)
+- Inspecting `/opt/android-root/vendor/lib64/hw/gps.default.so` (full C++ symbols `GpsiClient`, `IpcOutgoingMessage`, `IpcIncomingMessage`, `IpcNamedPipe`) proved that `/data/vendor/gps/.gps.interface.pipe.to_gpsd` and `.gps.interface.pipe.to_jni` carry a **binary typed IPC protocol**, not plain-text tokens:
+  - Handshake order: client opens `.gps.interface.pipe.to_gpsd` (`O_WRONLY`, unblocking `gpsd`'s `O_RDONLY` open), then opens `.gps.interface.pipe.to_jni` (`O_RDONLY`, pairing with `gpsd`'s `O_WRONLY` open).
+  - Frame layout: `uint32 total_len` (LE, includes these 4 bytes; validated `4 <= total_len <= 0x400000`), followed by 4-byte-aligned fields:
+    - `WriteInt(v)`: `0x5245FF02` + `int32 v`
+    - `WriteBytes(b)`: `uint64 len` + raw bytes zero-padded to 4-byte boundary (no type marker)
+  - Header fields: `WriteInt(category)`, `WriteInt(msg_id)`:
+    - HAL → `gpsd` (`category = 0`): `0x00` `gps_init`, `0x01` `gps_start`, `0x02` `gps_stop`, `0x08` `gps_set_position_mode(mode, recurrence, min_interval_ms, preferred_accuracy_m, preferred_time_ms, low_power_mode)`.
+    - `gpsd` → HAL (`category = 1`): `0x100` `gps_location_cb` (96 B), `0x101` `gps_status_cb` (16 B), `0x102` `gps_sv_status_cb` (800 B), `0x103` `gps_nmea_cb` (`int64 ts` + `int len` + ASCII NMEA), `0x104` `gps_set_capabilities_cb` (4 B), `0x108` `xtra_download_request`, `0x117` `gnss_sv_status_cb` (2064 B `GnssSvStatus`), `0x118` `set_system_info_cb` (16 B `GnssSystemInfo`).
+- Implemented open-source client in `tools/s10-gnss/s10-gnss-session.py` (with unit tests in `tools/s10-gnss/test-phase9-clients.py`).
+
+### 2. Two `gpsd` Runtime Blockers Resolved on Mainline
+1. **100 % CPU spin on main thread without `lhd-libpropshim.so`**: `gpsd` links `libhidlbase.so` and `android.frameworks.sensorservice@1.0.so`. Without `LD_PRELOAD=/usr/local/sbin/lhd-libpropshim.so`, `gpsd`'s main thread spun at 100 % CPU in `WaitForProperty("hwservicemanager.ready")` and never processed HAL pipe commands. Launching `gpsd` with `LD_PRELOAD=/usr/local/sbin/lhd-libpropshim.so` dropped idle CPU to 0 % (`nanosleep`).
+2. **25 s RILD startup retry + `SIGSEGV(11)` in `SENS_CTX`**: enabling `cLogEnabled="true" Log="FILE"` in a test `gps.xml` captured the full 252 KB `gpsd` log:
+   - On startup, `gpsd`'s `SecRildClient` retries `Connect_RILD` 25 times (1 s/retry ≈ 25 s) before entering the active HAL IPC loop (`Start RildClient`).
+   - Immediately after the first GNSS epoch, GLL invokes `SENS_CTX: Request from GLL to start sensors` → calls `android.frameworks.sensorservice@1.0::ISensorManager::getService()` over `/dev/hwbinder`, receives `nullptr` (no `hwservicemanager` on mainline), and dereferences `0x0` (`SIGSEGV(11)` → `IBrcmGpsHalGpio::Standby()` → `GPSD:CORE_OFF`).
+   - Setting `<hal SensorsEnable="false" SensorsMask="0" SuplEnable="false" LbsEnable="false" HttpSyncLto="false" .../>` in the test config eliminated the `SIGSEGV` completely.
+
+### 3. Live 30-Second GNSS Navigation Session Measurements (Indoors)
+- Sequenced strictly per Phase 8 timing rule (`lhd` at `ESW:READY`, `gpsd` docked post-READY and past its 25 s RIL startup window), `s10-gnss-session.py` sent `gps_init` → `set_position_mode(STANDALONE, PERIODIC, 1000 ms)` → `gps_start` for 30 s → `gps_stop`:
+  - **Control state transitions (`dmesg` / `/sys/bbd/bbd`)**: `GPSD:CORE_ON` on session start → `GPSD:CORE_OFF` on `gps_stop`; `ctrl_cmds` `7 → 9`, `esw_ready=1`, **0 ESW crashes** (`esw_crashes=0`), clean `gpsd` idle/exit (`WakeLock(Release,GPSD)`).
+  - **SPI / BBD transport deltas (`/sys/bbd/pl`)**: `rx_frames` `1549 → 2663` (**+1114 frames**), `rx_rel_ack` `1223 → 1597` (**+374 ACKs**), **0 CRC errors, 0 escape errors, 0 overflow errors, 0 bad-length errors**.
+  - **HAL callbacks & NMEA stream**: 29 consecutive 1-Hz epochs, **370 NMEA sentences** (`$PGLOR,0,RID,4755,108,20,22,545215*3F`, `$GPGGA`, `$GPRMC`, `$GPGSA`, `$GNGSA`, `$QZGSA`, `$BDGSA`, `$GAGSA`, `$GIGSA`, `$GLGSV`), 29 `GNSS_SV_STATUS` reports, `year_of_hw=2016`, `capabilities=0x000000c6`.
+  - **Live RF satellite reception indoors**:
+    - Epochs 0–11 (cold-start search): `num_svs=0`.
+    - Epochs 12–28 (17 consecutive 1-Hz epochs): **acquired and continuously tracked GLONASS slot 5** (`$GLGSV,1,1,01,69,,,33*6B`, `GNSS_SV_STATUS: GLO5 cn0=32.5–33.4 dB-Hz`, `flags=0x08` carrier frequency lock).
+  - **Indoor stop-point**: with 1 SV visible indoors, `$GPGGA` reports fix quality `0` and `$GPRMC` reports `V` (void) — end-to-end RF/Ext-LNA/correlator/SPI/lhd/gpsd/HAL-IPC is proven live; a 3D PVT fix requires ≥4 SVs outdoors with sky view.
+
+### 4. Sensor-Client Architecture (`chd` Check, `/dev/bbd_sensor`, and Live Accelerometer/Gyroscope Stream)
+- **Stock `chd` check (`/mnt/stock-v2` mounted read-only)**: **no stock `chd` binary exists on `beyond2lte`**. `/vendor/bin/hw/` ships `android.hardware.sensors@2.0-service.multihal` with `/vendor/etc/sensors/hals.conf` loading `sensors.sensorhub.so` (which talks to stock kernel IIO/SSP nodes `/dev/iio:device%d`, `/sys/class/sensors/ssp_sensor/*`, `/dev/ssp_sensorhub`).
+- **Two sensor paths inside `lhd` (verified from disassembly)**:
+  - `.pipe.chd_to_lhd.{to_server,to_client}` (`GlLhdInterface::ChreIpcCallbacks`, `LheEngine` vtable `+40`): Broadcom CHRE IPC channel — docking succeeds cleanly, but Samsung's `bcm_sensorhub_a1.patch` does not route SSP sensor commands through CHRE (0 SPI frames triggered).
+  - `LheBbdSensor` (`/dev/bbd_sensor`, `BbdSensor::OnRead` → `LheEngine` vtable `+24`): stock Samsung SSP command channel matching `LineageOS/android_kernel_samsung_exynos9820` `bbd.c:381` (`bbd_send_packet()`):
+    - **Host → `lhd` → MCU**: `[uint16_t len_le][ssp_payload]` read from `LheBbdSensor` is transmitted by `lhd` over `/dev/ttyBCM` as **BBD RPC `0x20` (`RPC_SENSOR_REQUEST`)**.
+    - **MCU → Host**: BCM47752 replies with **BBD RPC `0x21` (`RPC_SENSOR_RESPONSE`)**, carrying `[uint16_t inner_len_le][uint16_t opts_le][uint16_t msg_len_le][data...]`. Consistent with stock `bbd.c:1211` (`.write = NULL` on `/dev/bbd_sensor`), `lhd` does **not** echo RPC `0x21` back into `LheBbdSensor`; in stock kernels `bbd_rpc_lh.c` intercepts RPC `0x21` directly on the `/dev/ttyBCM` RX stream (the exact hook `bcm477x_tl_on_rpc()` in `ssp_bcm477x.c` already uses to increment `rx_sensor_rpcs`).
+- **Live BCM47752 SSP measurements (`tools/s10-gnss/s10-ssp-sensor.py`)**:
+  - Using a standalone Python client with a raw PTY on `LheBbdSensor` + transparent `/dev/ttyBCM` passive BBD TL RPC `0x21` tap (strictly waiting for `ESW:READY` in `1.42 s` before sending any SSP command):
+    - `MSG2SSP_AP_WHOAMI (0x0F)`: **`0x55`** (`SSP_DEVICE_ID`).
+    - `MSG2SSP_AP_FIRMWARE_REV (0xF0)`: **`22072000`** (`0x0150cac0`, MCU debug: `SSP_Firmware_Version=22072000`).
+    - `MSG2SSP_AP_SENSOR_SCANNING (0xF4)`: **`0x00050f773f07f6bf`** (**34 hardware/virtual sensors reported**, including Accelerometer, Gyroscope, Magnetometer, Barometer, Proximity, ALS, Step Counter/Detector, Rotation Vector, Tilt, Wake-Up Motion, Gyro Temperature).
+    - `MSG2SSP_INST_BYPASS_SENSOR_ADD (0xA1)` 2-phase `AP2HUB_WRITE` handshake for **Accelerometer (type 0, 50 ms)** and **Gyroscope (type 1, 50 ms)**: MCU acknowledged both (`opts=0x0001 len=10`), reported `[SSP_MCU]Sensor_Bypass => ACC:1,50,20 Gyro:1,50,20`, and streamed over 3.0 s:
+      - **118 Accelerometer samples** (`3×int16 + u64 ts_delta`): steady `raw=(-4..+5, -64..-49, -4132..-4119)` LSB ≈ `(-0.001..+0.001, -0.016..-0.012, -1.009..-1.006) g` (stationary device resting flat).
+      - **102 Gyroscope samples** (`3×int32 + u64 ts_delta`): initial uncalibrated `(11000, 1000, 14000) mdps`, auto-calibrated by MCU (`SSP Gyro Send 1 1 11130 1345 13685`) to stationary noise `(-130..+870, -345..+655, -685..+315) mdps` (< 1 °/s).
+    - **SPI / BBD transport deltas (`/sys/bbd/pl`)**: `rx_frames` `4613 → 4746` (**+133 frames**), `rx_sensor_rpcs` `223 → 356` (**+133 RPC `0x21` packets**), **0 CRC/escape/overflow/bad-length errors**, **0 ESW crashes** during active streaming (`esw_ready=1`, `last_cmd=ESW:READY`).
+    - Note: MCU replied `wrong hub cmd 0x A3` to `MSG2SSP_INST_REMOVE_ALL`, confirming per-sensor `MSG2SSP_INST_BYPASS_SENSOR_REMOVE (0xA2)` should be used for teardown.
+
+Where the chain stops today, exactly: live GNSS navigation sessions run crash-free over `ssp_bcm477x.ko` + `lhd` + `gpsd` + HAL IPC and track real RF satellites indoors (GLONASS slot 5 at 32.5–33.4 dB-Hz across 17 consecutive 1-Hz epochs; indoor 1-SV stop-point — outdoor sky view with ≥4 SVs needed for a 3D PVT fix); BCM47752 SSP sensorhub responds to `WHOAMI`/`FW_REV`/`SENSOR_SCANNING` (34 sensors) and streams live 20 Hz Accelerometer + Gyroscope data via RPC `0x20`/`0x21` (next kernel step: expose `/dev/bbd_shmd` or in-kernel SSP IIO bridge directly from `ssp_bcm477x.c`'s `bcm477x_tl_on_rpc()` hook so no userspace `/dev/ttyBCM` tap is needed). SIM-free modem chain stop remains `sim-missing` (ModemManager).
