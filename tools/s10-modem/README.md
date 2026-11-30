@@ -32,6 +32,19 @@ Adapted from [butztill/s10-linux](https://github.com/butztill/s10-linux/tree/d81
    - Tags `/dev/ttyCP0` as primary AT port and `rmnet0` as raw-IP data port for ModemManager.
    - Ignores unserved secondary AT channel `/dev/ttyCP1`.
 
+## Booting the CP automatically (one-shot runs)
+
+`s10-cp-bringup.sh` (installed as `/usr/local/bin/s10-cp-bringup`, driven by
+`s10-cp-bringup.service`) boots the CP and then **completes the link** in the
+same unit: after `boot2.sh` it runs the SBD init / IRQ handshake / TTY bridge
+from `boot-link.sh` and starts `s10modemd.py`. Running only `boot2.sh` leaves a
+powered CP with no `/dev/ttyCP*` and no daemon — the 2026-11-30 05:00 UTC
+one-shot run hit exactly that gap; the manual link completion is documented in
+`bringup-evidence.md`.
+
+`boot-link.sh` defines `R=./run.sh` before both branches so the restart-safe
+"CP already running" completion works standalone.
+
 ## Boundaries & Privacy Rules
 
 - **Firmware & NV**: Radio partition image (`modem.bin`) is loaded privately at runtime from the device's local storage; never committed to git.

@@ -1,0 +1,16 @@
+[Unit]
+Description=SIM-free Shannon CP bring-up on the main-based test kernel
+After=systemd-modules-load.service
+Wants=systemd-modules-load.service
+ConditionPathExistsGlob=/lib/modules/%v/s10-cp-boot.ko*
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/s10-cp-bringup
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

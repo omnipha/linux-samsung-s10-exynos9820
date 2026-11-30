@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # root, on FRESH phone boot: boot CP, bring SBD link up to INIT_END, then run the RFS server (rfsd.py).
 cd /home/user/s10-modem
+R=./run.sh
 [ -e /home/user/s10-modem/DISABLE ] && { echo 'DISABLE file present, not starting the modem'; exit 0; }
 # Restart-safe: if the CP is already powered (module loaded, CP status set),
 # e.g. after an automatic bring-up ran only boot2.sh, the boot2 sequence must
@@ -27,7 +28,6 @@ if grep -q '^s10_cp_boot' /proc/modules && [ "$(cut -d' ' -f3 /sys/kernel/debug/
   exec python3 -I s10modemd.py
 fi
 ./boot2.sh > boot2.out 2>&1
-R=./run.sh
 for i in 1 2 3 4 5 6 7 8 9 10; do
   $R mbrx 3 >/dev/null 2>&1
   grep -q "ISSR1=000000c1" last.log && break
