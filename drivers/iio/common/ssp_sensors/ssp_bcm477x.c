@@ -110,6 +110,7 @@ MODULE_PARM_DESC(patch_firmware,
 
 enum bcm477x_bbd_dev_id {
 	BCM477X_BBD_PATCH = 0,
+	BCM477X_BBD_URGENT_PATCH,
 	BCM477X_BBD_CONTROL,
 	BCM477X_BBD_SENSOR,
 	BCM477X_BBD_RELIABLE,
@@ -242,6 +243,25 @@ static ssize_t bcm477x_bbd_chan_enqueue(struct bcm477x_bbd_chan *chan,
 
 	wake_up_interruptible(&chan->read_wait);
 	return pushed;
+}
+
+static int bcm477x_bbd_request_reset(struct bcm477x_ssi *priv)
+{
+	ssize_t ret;
+
+	if (!priv)
+		return -ENODEV;
+
+	atomic64_inc(&priv->reset_req_count);
+	ret = bcm477x_bbd_chan_enqueue(&priv->bbd[BCM477X_BBD_CONTROL],
+				       (const u8 *)BCM477X_BBD_CTRL_RESET_REQ,
+				       sizeof(BCM477X_BBD_CTRL_RESET_REQ));
+	if (ret < 0)
+		return ret;
+
+	dev_info(&priv->spi->dev, "enqueued %s to /dev/bbd_control\n",
+		 BCM477X_BBD_CTRL_RESET_REQ);
+	return 0;
 }
 
 static void bcm477x_tl_on_rpc(void *ctx, u16 rpc_id,
@@ -843,13 +863,29 @@ static void bcm477x_handle_bbd_control(struct bcm477x_ssi *priv,
 	} else if (strstr(cmd, BCM477X_ESW_CTRL_NOTREADY)) {
 		priv->esw_ready = false;
 		bcm477x_bbd_chan_reset_fifo(&priv->bbd[BCM477X_BBD_SENSOR]);
+		mutex_lock(&priv->tl_lock);
+		if (priv->tl_parser)
+			bcm477x_tl_parser_reset_stream(priv->tl_parser);
+		mutex_unlock(&priv->tl_lock);
 		dev_info(&priv->spi->dev, "bbd_control: %s\n", cmd);
 	} else if (strstr(cmd, BCM477X_ESW_CTRL_CRASHED)) {
 		priv->esw_ready = false;
 		atomic64_inc(&priv->esw_crash_count);
 		bcm477x_bbd_chan_reset_fifo(&priv->bbd[BCM477X_BBD_SENSOR]);
+		mutex_lock(&priv->tl_lock);
+		if (priv->tl_parser)
+			bcm477x_tl_parser_reset_stream(priv->tl_parser);
+		mutex_unlock(&priv->tl_lock);
 		dev_warn(&priv->spi->dev, "bbd_control: ESW crash reported (%s)\n",
 			 cmd);
+		/*
+		 * In stock bbd.c:477, an MCU crash triggers bbd_mcu_reset():
+		 * if lhd killer is not active, bbd_mcu_reset() delivers
+		 * BBD:RESET_REQ into /dev/bbd_control's read queue so lhd
+		 * executes the hardware MCU power-cycle sequence via
+		 * gps_pwr_en rather than spinning in an unrecovered crash loop.
+		 */
+		bcm477x_bbd_request_reset(priv);
 	} else if (strstr(cmd, BCM477X_BBD_CTRL_SSI_PATCH_ON)) {
 		priv->ssi_passthru = true;
 		dev_info(&priv->spi->dev, "bbd_control: %s\n", cmd);
@@ -1202,6 +1238,36 @@ static const struct file_operations bcm477x_bbd_patch_fops = {
 	.unlocked_ioctl = bcm477x_bbd_ioctl,
 };
 
+static int bcm477x_bbd_urgent_patch_open(struct inode *inode, struct file *filp)
+{
+	struct bcm477x_bbd_chan *chan = misc_to_bbd(filp);
+	struct bcm477x_ssi *priv = chan->parent;
+
+	if (priv->removing)
+		return -ENODEV;
+
+	stream_open(inode, filp);
+	return 0;
+}
+
+static ssize_t bcm477x_bbd_urgent_patch_read(struct file *filp, char __user *buf,
+					     size_t count, loff_t *ppos)
+{
+	/*
+	 * Stock Samsung bbd.c:852 reads /spu/sensorhub/urgent.patch and
+	 * verifies it with SPU. On mainline without an urgent patch file,
+	 * return EOF (0 bytes) immediately, matching stock behavior.
+	 */
+	return 0;
+}
+
+static const struct file_operations bcm477x_bbd_urgent_patch_fops = {
+	.owner = THIS_MODULE,
+	.open = bcm477x_bbd_urgent_patch_open,
+	.read = bcm477x_bbd_urgent_patch_read,
+	.unlocked_ioctl = bcm477x_bbd_ioctl,
+};
+
 struct bcm477x_bbd_dev_spec {
 	const char *name;
 	const struct file_operations *fops;
@@ -1214,6 +1280,12 @@ static const struct bcm477x_bbd_dev_spec bcm477x_bbd_specs[BCM477X_BBD_NR_DEVS] 
 		.name = "bbd_patch",
 		.fops = &bcm477x_bbd_patch_fops,
 		.exclusive = true,
+		.has_fifo = false,
+	},
+	[BCM477X_BBD_URGENT_PATCH] = {
+		.name = "bbd_urgent_patch",
+		.fops = &bcm477x_bbd_urgent_patch_fops,
+		.exclusive = false,
 		.has_fifo = false,
 	},
 	[BCM477X_BBD_CONTROL] = {
@@ -1640,25 +1712,6 @@ static ssize_t bcm477x_sysfs_lk_timeout_store(struct kobject *kobj,
 static struct kobj_attribute bcm477x_attr_lk_timeout =
 	__ATTR(lk_timeout, 0660, bcm477x_sysfs_lk_timeout_show, bcm477x_sysfs_lk_timeout_store);
 
-static int bcm477x_bbd_request_reset(struct bcm477x_ssi *priv)
-{
-	ssize_t ret;
-
-	if (!priv)
-		return -ENODEV;
-
-	atomic64_inc(&priv->reset_req_count);
-	ret = bcm477x_bbd_chan_enqueue(&priv->bbd[BCM477X_BBD_CONTROL],
-				       (const u8 *)BCM477X_BBD_CTRL_RESET_REQ,
-				       sizeof(BCM477X_BBD_CTRL_RESET_REQ));
-	if (ret < 0)
-		return ret;
-
-	dev_info(&priv->spi->dev, "enqueued %s to /dev/bbd_control\n",
-		 BCM477X_BBD_CTRL_RESET_REQ);
-	return 0;
-}
-
 static ssize_t bcm477x_sysfs_bbd_show(struct kobject *kobj,
 				      struct kobj_attribute *attr,
 				      char *buf)
@@ -1925,7 +1978,7 @@ static int bcm477x_probe(struct spi_device *spi)
 	}
 
 	dev_info(&spi->dev,
-		 "BCM477x SSI/BBD transport ready (/dev/ttyBCM + /dev/bbd_{patch,control,sensor,reliable}, host-req irq %d, max %u Hz)\n",
+		 "BCM477x SSI/BBD transport ready (/dev/ttyBCM + /dev/bbd_{patch,urgent_patch,control,sensor,reliable}, host-req irq %d, max %u Hz)\n",
 		 priv->host_req_irq, spi->max_speed_hz);
 
 	return 0;
