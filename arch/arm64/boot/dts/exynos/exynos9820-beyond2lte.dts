@@ -146,6 +146,25 @@
 		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
 	};
+
+	ssp_batch_wake_pins: ssp-batch-wake-pins {
+		samsung,pins = "gpa0-5";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	ssp_host_req_pins: ssp-host-req-pins {
+		samsung,pins = "gpa1-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
+
+	ssp_shub_int_pins: ssp-shub-int-pins {
+		samsung,pins = "gpa4-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
 };
 
 &pinctrl_cmgp {
@@ -179,6 +198,30 @@
 		samsung,pin-drv = <3>;
 	};
 
+	ssp_gps_pwr_en_pins: ssp-gps-pwr-en-pins {
+		samsung,pins = "gpg0-2";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	ssp_mcu_req_pins: ssp-mcu-req-pins {
+		samsung,pins = "gpg4-1";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	ssp_mcu_resp_pins: ssp-mcu-resp-pins {
+		samsung,pins = "gpg4-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_INPUT>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
 };
 
 &pinctrl_peric1 {
@@ -610,5 +653,59 @@
 			pinctrl-0 = <&nfc_en &nfc_firm &nfc_irq &nfc_clkreq>;
 			vdd-supply = <&ldo22m>;
 		};
+	};
+};
+
+&usi16 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&spi17 {
+	cs-gpios = <&gph0 3 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi17_bus &spi17_cs>;
+	status = "okay";
+
+	sensorhub: sensorhub@0 {
+		compatible = "brcm,bcm47752", "ssp,BCM4773";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+		spi-cpol;
+		spi-cpha;
+
+		vdd-mcu-supply = <&ldo21m>;
+
+		/* Stock overlay-09 / exynos9820-sensorhub.dtsi control pins */
+		host-req-gpios = <&gpa1 7 GPIO_ACTIVE_HIGH>;
+		mcu-req-gpios = <&gpg4 1 GPIO_ACTIVE_HIGH>;
+		mcu-resp-gpios = <&gpg4 2 GPIO_ACTIVE_HIGH>;
+		batch-wake-gpios = <&gpa0 5 GPIO_ACTIVE_HIGH>;
+		shub-int-gpios = <&gpa4 0 GPIO_ACTIVE_HIGH>;
+		gps-pwr-en-gpios = <&gpg0 2 GPIO_ACTIVE_HIGH>;
+
+		interrupts-extended = <&gpa1 7 IRQ_TYPE_LEVEL_HIGH>,
+				      <&gpa4 0 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "host-req", "shub-int";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ssp_host_req_pins>, <&ssp_mcu_req_pins>,
+			    <&ssp_mcu_resp_pins>, <&ssp_batch_wake_pins>,
+			    <&ssp_shub_int_pins>, <&ssp_gps_pwr_en_pins>;
+
+		/* Stock rev-26 (overlay-09) calibration and axis metadata */
+		brcm,ap-type = <2>;
+		brcm,acc-position = <4>;
+		brcm,mag-position = <7>;
+		brcm,mag-type = <1>;
+		brcm,glass-type = <0>;
+		brcm,mag-array = /bits/ 8 <0xc1 0x52 0xa9 0xed 0x9e 0x42 0x00 0x35 0xd4
+					   0x38 0xcd 0x98 0xa7 0x8d 0x01 0xcb 0xff 0xb4
+					   0xbe 0x9c 0xc1 0xfc 0x7f 0x64 0x0c 0xee 0xd4>;
+		brcm,thermi-up = /bits/ 16 <3022 2992 2954 2907 2849 2776 2694 2592 2471
+					    2343 2196 2054 1893 1730 1565 1399 1249 1107
+					    1008 882 771 673 596>;
+		brcm,thermi-sub = /bits/ 16 <3015 2985 2949 2905 2843 2772 2685 2581 2461
+					     2334 2187 2043 1889 1722 1560 1390 1242 1100
+					     999 873 763 672 589>;
 	};
 };
