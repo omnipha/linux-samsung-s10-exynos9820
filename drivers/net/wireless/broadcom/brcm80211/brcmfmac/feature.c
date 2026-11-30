@@ -318,11 +318,20 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 					BIT(BRCMF_FEAT_WOWL_GTK);
 		}
 	}
-	/* MBSS does not work for all chips */
+	/* MBSS/P2P do not work for all chips */
 	switch (drvr->bus_if->chip) {
 	case BRCM_CC_4330_CHIP_ID:
 	case BRCM_CC_43362_CHIP_ID:
 		ifp->drvr->feat_flags &= ~BIT(BRCMF_FEAT_MBSS);
+		break;
+	case BRCM_CC_4375_CHIP_ID:
+		/*
+		 * BCM4375 RSDB firmware (e.g. 18.41.117 built for bcmdhd)
+		 * accepts p2p_disc=1 without emitting the legacy
+		 * BRCMF_E_IF_ADD event that brcmf_p2p_create_p2pdev() waits
+		 * on, causing a 1.5 s timeout and -EIO on every boot.
+		 */
+		ifp->drvr->feat_flags &= ~BIT(BRCMF_FEAT_P2P);
 		break;
 	default:
 		break;
@@ -360,6 +369,9 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 		break;
 	case BRCM_CC_4329_CHIP_ID:
 		drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_NEED_MPC);
+		break;
+	case BRCM_CC_4375_CHIP_ID:
+		drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_NO_ROAM_TRIGGER);
 		break;
 	default:
 		/* no quirks */

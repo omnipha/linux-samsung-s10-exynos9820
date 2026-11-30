@@ -2221,6 +2221,7 @@ static struct wireless_dev *brcmf_p2p_create_p2pdev(struct brcmf_p2p_info *p2p,
 	brcmf_fweh_p2pdev_setup(pri_ifp, false);
 	if (!err) {
 		bphy_err(drvr, "timeout occurred\n");
+		brcmf_fil_iovar_int_set(pri_ifp, "p2p_disc", 0);
 		err = -EIO;
 		goto fail;
 	}
@@ -2294,6 +2295,9 @@ struct wireless_dev *brcmf_p2p_add_vif(struct wiphy *wiphy, const char *name,
 	int err = 0;
 	int connidx;
 	u8 *p2p_intf_addr;
+
+	if (!brcmf_feat_is_enabled(ifp, BRCMF_FEAT_P2P))
+		return ERR_PTR(-EOPNOTSUPP);
 
 	if (brcmf_cfg80211_vif_event_armed(cfg))
 		return ERR_PTR(-EBUSY);
