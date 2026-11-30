@@ -1,0 +1,9 @@
+[Unit]
+Description=Safety net: leave the GNSS one-shot kernel after 75 min
+
+[Timer]
+OnBootSec=75min
+Unit=s10-gnss-return.service
+
+[Install]
+WantedBy=timers.target
