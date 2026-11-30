@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Example static Phoc configuration for Samsung Galaxy S10+ (beyond2lte).
+#
+# /usr/bin/phosh-session loads /etc/phosh/phoc.ini if present, otherwise falls
+# back to /usr/share/phosh/phoc.ini.
+#
+# NOTE: Explicit output sections in phoc.ini take precedence over Phoc's
+# dynamic runtime state database (~/.local/state/phoc/outputs.gvdb).
+# For dynamic rotation that persists via `wlr-randr` or `s10-phosh-rotation`,
+# leave the `rotate` line commented out so outputs.gvdb (or the user-session
+# s10-phosh-rotation.service) controls the active transform.
+#
+# Valid rotate values: normal, 90, 180, 270
+
+# Active simple-framebuffer / simpledrm connector
+[output:Unknown-1]
+mode = 1440x3040@60
+scale = 3
+# rotate = normal
+
+# Future native DECON/DSIM + S6E3HA9 panel connector (issue #15)
+[output:DSI-1]
+mode = 1440x3040@60
+scale = 3
+# rotate = normal

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Samsung Galaxy S10+ (beyond2lte, SM-G975F) touchscreen hwdb entry.
+#
+# Hardware: Samsung S6SY761 / Y771 touchscreen (devid 0x3771) on HSI2C10
+# (0x104b0000, addr 0x48), reporting native portrait coordinates 0..4096 x 0..4096
+# aligned with the native 1440x3040 S6E3HA9 panel and simple-framebuffer (0 deg).
+#
+# Under wlroots / Phoc (Phosh), LIBINPUT_CALIBRATION_MATRIX must stay at the
+# identity matrix ("1 0 0 0 1 0") so the compositor's dynamic output transform
+# maps touch accurately across all four rotations (normal, 90, 180, 270)
+# without double-rotating coordinates.
+#
+# Reference 2x3 libinput matrices (ONLY for non-transforming static consumers):
+#   0 deg   (normal):  1 0 0 0 1 0
+#   90 deg  (CW):      0 -1 1 1 0 0
+#   180 deg:          -1 0 1 0 -1 1
+#   270 deg (CW/90CCW): 0 1 0 -1 0 1
+#
+# Note: This hwdb match uses the U-Boot SMBIOS/DMI modalias derived from the
+# device tree model string. For direct DT boots without SMBIOS/DMI, also
+# install 90-beyond2lte-touchscreen.rules.
+#
+# Install:
+#   sudo install -m 0644 70-beyond2lte-touchscreen.hwdb /etc/udev/hwdb.d/
+#   sudo systemd-hwdb update
+#   sudo udevadm trigger --subsystem-match=input --action=change
+
+evdev:name:s6sy761:dmi:*:svnsamsung:pnSamsungGalaxyS10+(SM-G975F):*
+ ID_INPUT=1
+ ID_INPUT_TOUCHSCREEN=1
+ ID_INTEGRATION=internal
+ LIBINPUT_CALIBRATION_MATRIX=1 0 0 0 1 0

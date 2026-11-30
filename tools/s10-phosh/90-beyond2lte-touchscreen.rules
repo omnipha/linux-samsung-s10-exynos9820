@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Samsung Galaxy S10+ (beyond2lte, SM-G975F) internal touchscreen udev rule.
+#
+# Matches the S6SY761 / Y771 touchscreen (s6sy761 on HSI2C10 104b0000.i2c)
+# only on samsung,beyond2lte Device Tree systems (independent of SMBIOS/DMI).
+#
+# Sets LIBINPUT_CALIBRATION_MATRIX="1 0 0 0 1 0" (identity) because the
+# touchscreen's native portrait axes (0..4096 x 0..4096) match the native
+# 1440x3040 simple-framebuffer and S6E3HA9 panel orientation. wlroots / Phoc
+# applies dynamic output transforms (normal, 90, 180, 270) automatically on
+# top of libinput; setting a rotated calibration matrix here would double-rotate
+# touch inputs under Phosh.
+#
+# Multi-output note: Do NOT hardcode ENV{WL_OUTPUT}="Unknown-1" here because
+# native DECON/DSIM bring-up (issue #15) will rename the DRM connector to
+# "DSI-1". If you run a static multi-display setup, override ENV{WL_OUTPUT}
+# in a local /etc/udev/rules.d/99-local-touch-output.rules file matching your
+# active DRM connector name.
+#
+# Install:
+#   sudo install -m 0644 90-beyond2lte-touchscreen.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --subsystem-match=input --action=change
+
+ACTION=="remove", GOTO="beyond2lte_touch_end"
+SUBSYSTEM!="input", GOTO="beyond2lte_touch_end"
+KERNEL!="event[0-9]*", GOTO="beyond2lte_touch_end"
+
+TEST!="/sys/firmware/devicetree/base/compatible", GOTO="beyond2lte_touch_end"
+ATTRS{name}=="s6sy761", \
+  ENV{ID_PATH}=="platform-104b0000.i2c", \
+  PROGRAM="/bin/sh -c 'tr \"\\0\" \"\\n\" < /sys/firmware/devicetree/base/compatible | grep -qx samsung,beyond2lte'", \
+  ENV{ID_INPUT}="1", \
+  ENV{ID_INPUT_TOUCHSCREEN}="1", \
+  ENV{ID_INTEGRATION}="internal", \
+  ENV{LIBINPUT_CALIBRATION_MATRIX}="1 0 0 0 1 0"
+
+LABEL="beyond2lte_touch_end"
