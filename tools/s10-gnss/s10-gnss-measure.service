@@ -1,0 +1,17 @@
+# Collect the GNSS one-shot measurements on the test kernel (#8, #5)
+[Unit]
+Description=GNSS one-shot measurement (bcm477x transport, camera, USB, CP)
+# Only on a kernel that ships the ssp_bcm477x transport built from this repo
+ConditionPathExistsGlob=/lib/modules/%v/kernel/drivers/iio/common/ssp_sensors/ssp_bcm477x.ko*
+After=multi-user.target s5k2l4-capture.service s10-cp-bringup.service
+Requires=s5k2l4-capture.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'dmesg > /root/gnss-oneshot-dmesg.log 2>&1; /bin/sh /usr/local/sbin/s10-gnss-measure.sh; dmesg > /root/gnss-oneshot-dmesg.log 2>&1; exit 0'
+TimeoutStartSec=900
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

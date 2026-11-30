@@ -1,0 +1,9 @@
+[Unit]
+Description=Return to stable default kernel after the GNSS one-shot run
+ConditionPathExists=/root/gnss-oneshot-return.marker
+
+[Service]
+Type=oneshot
+# Only reboot away from the GNSS one-shot kernel; on any other kernel just
+# disarm the timer again.
+ExecStart=/bin/sh -c 'if [ "$(uname -r)" = "7.2.0-rc2-g2b8c4b98fc4b" ]; then rm -f /root/gnss-oneshot-return.marker; /bin/sync; /bin/systemctl reboot; else systemctl disable s10-gnss-return.timer || true; fi'
