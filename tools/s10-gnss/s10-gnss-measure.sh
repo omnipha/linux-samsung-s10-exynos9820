@@ -161,8 +161,10 @@ else
 fi
 
 section "11. modem DT nodes and SIM-free CP"
-for n in modem@11000000 sbd-modem@12c00000 cpinfo@1c000000; do
-    [ -e "/proc/device-tree/$n" ] && echo "DT present: $n"
+for n in modem@15020000 modem@11000000 sbd-modem@12c00000 cpinfo@1c000000; do
+    for p in "/proc/device-tree/$n" "/proc/device-tree/soc@0/$n"; do
+        [ -e "$p" ] && echo "DT present: $p"
+    done
 done
 ls /proc/device-tree/ | grep -iE "modem|sbd|cp" 2>&1
 echo "--- ttyCP"

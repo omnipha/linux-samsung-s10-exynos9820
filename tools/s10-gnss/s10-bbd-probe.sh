@@ -29,6 +29,18 @@ if [ ! -x "$PROBE" ]; then
     fi
 fi
 
+# Refuse to exec ourselves if the probe binary was never installed properly
+# (e.g. the shell hook accidentally copied over /usr/local/bin/s10-bbd-probe);
+# that recursion fork-bombed the service cgroup on the 2026-11-30 07:40 run.
+case "$(head -c 64 "$PROBE" 2>/dev/null)" in
+    "#!/bin/sh"*)
+        if cmp -s "$PROBE" "$0" 2>/dev/null; then
+            echo "ERROR: $PROBE is a copy of this hook, not the python probe"
+            exit 1
+        fi
+        ;;
+esac
+
 exec >>"$LOG" 2>&1
 
 echo
