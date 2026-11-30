@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""
+s10-phosh-rotation - Phosh/Phoc rotation, verification, and persistence helper
+for Samsung Galaxy S10+ (beyond2lte, SM-G975F).
+
+Wraps `wlr-randr` and `phoc-outputs-states` to:
+  - Inspect live DRM/Wayland output state, Phoc outputs.gvdb state, touch udev
+    calibration properties, and user-session rotation configuration.
+  - Apply rotations safely (verifying the panel/connector is enabled and DPMS On)
+    and persist them in ~/.config/phosh/rotation.conf (in addition to Phoc's
+    native ~/.local/state/phoc/outputs.gvdb).
+  - Reapply saved rotation at user-session startup cleanly across connector
+    renames (simpledrm `Unknown-1` -> native DECON/DSIM `DSI-1` in issue #15).
+  - Run the issue #10 four-rotation verification sequence (90 -> 180 -> 270 ->
+    normal), always restoring `normal` on exit.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+VALID_TRANSFORMS = ("normal", "90", "180", "270")
+PREFERRED_INTERNAL_OUTPUTS = ("DSI-1", "Unknown-1")
+
+# Under wlroots / Phoc, libinput's calibration matrix must stay identity because
+# the s6sy761 digitizer is already portrait-aligned with the 1440x3040 panel and
+# wlroots transforms touch dynamically with wl_output_transform.
+LIBINPUT_IDENTITY_MATRIX = "1 0 0 0 1 0"
+
+# 2x3 affine calibration matrices (a b c d e f) for static non-transforming
+# consumers only (row-major: x' = a*x + b*y + c, y' = d*x + e*y + f on [0,1]^2).
+# Wayland / wlr-randr transform angles (90/180/270) are counter-clockwise.
+STATIC_CALIBRATION_MATRICES = {
+    "normal": "1 0 0 0 1 0",
+    "90": "0 1 0 -1 0 1",
+    "180": "-1 0 1 0 -1 1",
+    "270": "0 -1 1 1 0 0",
+}
+
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "phosh" / "rotation.conf"
+DEFAULT_GVDB_PATH = Path.home() / ".local" / "state" / "phoc" / "outputs.gvdb"
+
+
+def default_wayland_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Return environment with XDG_RUNTIME_DIR and WAYLAND_DISPLAY populated."""
+    env = dict(os.environ if base_env is None else base_env)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env.setdefault("WAYLAND_DISPLAY", "wayland-0")
+    return env
+
+
+def parse_wlr_randr(text: str) -> List[Dict[str, object]]:
+    """Parse `wlr-randr` text output into a list of output dictionaries."""
+    outputs: List[Dict[str, object]] = []
+    current: Optional[Dict[str, object]] = None
+
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            continue
+        if not raw_line[0].isspace():
+            # Header line: `<name> "<description>"`
+            parts = raw_line.split(" ", 1)
+            name = parts[0].strip()
+            desc = parts[1].strip().strip('"') if len(parts) > 1 else ""
+            current = {
+                "name": name,
+                "description": desc,
+                "enabled": False,
+                "transform": None,
+                "scale": None,
+                "physical_size": None,
+                "current_mode": None,
+            }
+            outputs.append(current)
+            continue
+
+        if current is None:
+            continue
+
+        line = raw_line.strip()
+        if line.startswith("Enabled:"):
+            current["enabled"] = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Transform:"):
+            current["transform"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Scale:"):
+            try:
+                current["scale"] = float(line.split(":", 1)[1].strip())
+            except ValueError:
+                current["scale"] = None
+        elif line.startswith("Physical size:"):
+            current["physical_size"] = line.split(":", 1)[1].strip()
+        elif "(current)" in line or ", current)" in line:
+            current["current_mode"] = line
+
+    return outputs
+
+
+def parse_phoc_outputs_states(text: str) -> Dict[str, Optional[str]]:
+    """Parse `phoc-outputs-states --show=<id>` output."""
+    result: Dict[str, Optional[str]] = {
+        "enabled": None,
+        "mode": None,
+        "scale": None,
+        "transform": None,
+    }
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        for key in ("Enabled", "Mode", "Scale", "Transform"):
+            prefix = f"{key}:"
+            if line.startswith(prefix):
+                result[key.lower()] = line.split(":", 1)[1].strip()
+    return result
+
+
+def select_internal_output(
+    outputs: List[Dict[str, object]], explicit_name: Optional[str] = None
+) -> Dict[str, object]:
+    """Select the target internal panel output (DSI-1 > Unknown-1 > sole output)."""
+    if not outputs:
+        raise RuntimeError("No Wayland outputs reported by wlr-randr")
+
+    if explicit_name:
+        for out in outputs:
+            if out["name"] == explicit_name:
+                return out
+        names = ", ".join(str(o["name"]) for o in outputs)
+        raise RuntimeError(
+            f"Requested output '{explicit_name}' not found (available: {names})"
+        )
+
+    for preferred in PREFERRED_INTERNAL_OUTPUTS:
+        for out in outputs:
+            if out["name"] == preferred:
+                return out
+
+    if len(outputs) == 1:
+        return outputs[0]
+
+    names = ", ".join(str(o["name"]) for o in outputs)
+    raise RuntimeError(
+        f"Multiple outputs found ({names}) and none matches "
+        f"{', '.join(PREFERRED_INTERNAL_OUTPUTS)}; specify --output"
+    )
+
+
+def check_drm_dpms_on(output_name: str, drm_root: str = "/sys/class/drm") -> Tuple[bool, str]:
+    """Verify the matching DRM connector is connected and DPMS is On."""
+    matches = sorted(glob.glob(os.path.join(drm_root, f"card*-{output_name}")))
+    if not matches:
+        return False, f"no DRM connector found for '{output_name}' under {drm_root}"
+
+    conn_dir = matches[0]
+    status_path = os.path.join(conn_dir, "status")
+    dpms_path = os.path.join(conn_dir, "dpms")
+
+    try:
+        status = Path(status_path).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return False, f"cannot read {status_path}: {exc}"
+
+    if status != "connected":
+        return False, f"{conn_dir} status is '{status}' (expected 'connected')"
+
+    if os.path.exists(dpms_path):
+        try:
+            dpms = Path(dpms_path).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            return False, f"cannot read {dpms_path}: {exc}"
+        if dpms.lower() != "on":
+            return False, f"{conn_dir} dpms is '{dpms}' (refusing to rotate with screen off)"
+
+    return True, f"{os.path.basename(conn_dir)} connected, dpms=On"
+
+
+def load_rotation_config(path: Path = DEFAULT_CONFIG_PATH) -> Optional[Dict[str, object]]:
+    """Load saved rotation config from JSON file; return None if absent."""
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    transform = data.get("transform")
+    if transform not in VALID_TRANSFORMS:
+        raise ValueError(f"Invalid transform '{transform}' in {path}")
+    scale = data.get("scale")
+    if scale is not None:
+        scale = float(scale)
+        if scale <= 0:
+            raise ValueError(f"Invalid scale '{scale}' in {path}")
+    output = data.get("output")
+    if output is not None and not isinstance(output, str):
+        raise ValueError(f"Invalid output '{output}' in {path}")
+    return {"transform": transform, "scale": scale, "output": output}
+
+
+def save_rotation_config(
+    transform: str,
+    scale: Optional[float] = None,
+    output: Optional[str] = None,
+    path: Path = DEFAULT_CONFIG_PATH,
+) -> Path:
+    """Atomically save rotation config under the user's XDG config directory."""
+    if transform not in VALID_TRANSFORMS:
+        raise ValueError(f"Invalid transform '{transform}' (expected one of {VALID_TRANSFORMS})")
+    if scale is not None and scale <= 0:
+        raise ValueError(f"Scale must be positive, got {scale}")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: Dict[str, object] = {
+        "transform": transform,
+    }
+    if scale is not None:
+        payload["scale"] = scale
+    if output:
+        payload["output"] = output
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".rotation.conf.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def apply_affine_matrix(matrix_str: str, x: float, y: float) -> Tuple[float, float]:
+    """Apply a 6-float libinput calibration matrix string to normalized (x, y)."""
+    vals = [float(v) for v in matrix_str.split()]
+    if len(vals) != 6:
+        raise ValueError(f"Expected 6 matrix values, got {len(vals)}")
+    a, b, c, d, e, f = vals
+    return (a * x + b * y + c, d * x + e * y + f)
+
+
+def run_cmd(
+    argv: List[str], env: Optional[Dict[str, str]] = None, check: bool = True
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        argv,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=check,
+    )
+
+
+def query_wlr_randr(env: Dict[str, str]) -> List[Dict[str, object]]:
+    proc = run_cmd(["wlr-randr"], env=env, check=True)
+    return parse_wlr_randr(proc.stdout)
+
+
+def query_phoc_state(output_desc: str, env: Dict[str, str]) -> Optional[Dict[str, Optional[str]]]:
+    if not output_desc:
+        return None
+    try:
+        proc = run_cmd(
+            ["phoc-outputs-states", f"--show={output_desc}"],
+            env=env,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return parse_phoc_outputs_states(proc.stdout)
+
+
+def query_touch_udev() -> Dict[str, str]:
+    """Read key udev properties for the s6sy761 touchscreen event node if present."""
+    props: Dict[str, str] = {}
+    for ev_dir in sorted(glob.glob("/sys/class/input/event*")):
+        name_file = os.path.join(ev_dir, "device", "name")
+        try:
+            if Path(name_file).read_text(encoding="utf-8").strip() != "s6sy761":
+                continue
+        except OSError:
+            continue
+        devnode = f"/dev/input/{os.path.basename(ev_dir)}"
+        props["DEVNAME"] = devnode
+        try:
+            proc = run_cmd(
+                ["udevadm", "info", "--query=property", "-n", devnode],
+                check=False,
+            )
+            for line in proc.stdout.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    if k in (
+                        "ID_INPUT_TOUCHSCREEN",
+                        "ID_INTEGRATION",
+                        "ID_PATH",
+                        "LIBINPUT_CALIBRATION_MATRIX",
+                        "WL_OUTPUT",
+                    ):
+                        props[k] = v
+        except FileNotFoundError:
+            pass
+        break
+    return props
+
+
+def apply_transform(
+    output_name: str,
+    transform: str,
+    env: Dict[str, str],
+    scale: Optional[float] = None,
+    skip_dpms_check: bool = False,
+) -> Dict[str, object]:
+    """Apply transform (and optional scale) via wlr-randr and verify readback."""
+    if transform not in VALID_TRANSFORMS:
+        raise ValueError(f"Unsupported transform '{transform}'")
+
+    if not skip_dpms_check:
+        ok, detail = check_drm_dpms_on(output_name)
+        if not ok:
+            raise RuntimeError(f"Screen-on safety check failed: {detail}")
+
+    cmd = ["wlr-randr", "--output", output_name, "--transform", transform]
+    if scale is not None:
+        cmd.extend(["--scale", f"{scale:g}"])
+    run_cmd(cmd, env=env, check=True)
+
+    # Give Phoc a brief moment to commit modeset and flush outputs.gvdb async.
+    time.sleep(0.5)
+
+    outputs = query_wlr_randr(env)
+    target = select_internal_output(outputs, explicit_name=output_name)
+    actual = target.get("transform")
+    if actual != transform:
+        raise RuntimeError(
+            f"Transform readback mismatch on {output_name}: requested '{transform}', got '{actual}'"
+        )
+    return target
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    env = default_wayland_env()
+    outputs = query_wlr_randr(env)
+    target = select_internal_output(outputs, explicit_name=args.output)
+    out_name = str(target["name"])
+    out_desc = str(target.get("description") or "")
+
+    dpms_ok, dpms_msg = check_drm_dpms_on(out_name)
+    phoc_state = query_phoc_state(out_desc, env)
+    saved_cfg = load_rotation_config(Path(args.config))
+    touch_props = query_touch_udev()
+
+    print(f"Output:         {out_name} ({out_desc})")
+    print(f"DRM status:     {'OK' if dpms_ok else 'WARN'} ({dpms_msg})")
+    print(f"Mode:           {target.get('current_mode')}")
+    print(f"Physical size:  {target.get('physical_size')}")
+    print(f"Scale:          {target.get('scale')}")
+    print(f"Transform:      {target.get('transform')}")
+    if phoc_state:
+        print(
+            f"Phoc gvdb:      Transform={phoc_state.get('transform')} "
+            f"Scale={phoc_state.get('scale')} Mode={phoc_state.get('mode')}"
+        )
+    else:
+        print("Phoc gvdb:      (not found or phoc-outputs-states unavailable)")
+    if saved_cfg:
+        print(f"User config:    {args.config} -> {json.dumps(saved_cfg)}")
+    else:
+        print(f"User config:    {args.config} (not present)")
+    if touch_props:
+        mat = touch_props.get("LIBINPUT_CALIBRATION_MATRIX", "(default identity)")
+        print(
+            f"Touchscreen:    {touch_props.get('DEVNAME')} "
+            f"path={touch_props.get('ID_PATH')} "
+            f"LIBINPUT_CALIBRATION_MATRIX={mat}"
+        )
+    else:
+        print("Touchscreen:    s6sy761 input device not found")
+    return 0
+
+
+def cmd_set(args: argparse.Namespace) -> int:
+    env = default_wayland_env()
+    outputs = query_wlr_randr(env)
+    target = select_internal_output(outputs, explicit_name=args.output)
+    out_name = str(target["name"])
+    out_desc = str(target.get("description") or "")
+
+    updated = apply_transform(
+        out_name,
+        args.transform,
+        env=env,
+        scale=args.scale,
+        skip_dpms_check=args.skip_dpms_check,
+    )
+    phoc_state = query_phoc_state(out_desc, env)
+
+    if not args.no_save:
+        cfg_path = save_rotation_config(
+            transform=args.transform,
+            scale=args.scale,
+            output=args.output,
+            path=Path(args.config),
+        )
+        print(f"Saved user rotation config: {cfg_path}")
+
+    print(
+        f"Applied {out_name}: Transform={updated.get('transform')} "
+        f"Scale={updated.get('scale')}"
+    )
+    if phoc_state:
+        print(f"Phoc outputs.gvdb: Transform={phoc_state.get('transform')}")
+    return 0
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    cfg_path = Path(args.config)
+    cfg = load_rotation_config(cfg_path)
+    if cfg is None:
+        print(f"No rotation config at {cfg_path}; leaving compositor state unchanged.")
+        return 0
+
+    env = default_wayland_env()
+    # Wait briefly for Wayland socket/outputs when invoked at session startup.
+    deadline = time.monotonic() + args.wait_seconds
+    outputs: List[Dict[str, object]] = []
+    last_err: Optional[Exception] = None
+    while True:
+        try:
+            outputs = query_wlr_randr(env)
+            if outputs:
+                break
+        except Exception as exc:
+            last_err = exc
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for Wayland outputs: {last_err}")
+        time.sleep(0.5)
+
+    # Prefer auto-detection if saved output name disappeared (e.g., Unknown-1 -> DSI-1).
+    saved_output = cfg.get("output")
+    try:
+        target = select_internal_output(outputs, explicit_name=saved_output)  # type: ignore[arg-type]
+    except RuntimeError:
+        target = select_internal_output(outputs, explicit_name=None)
+
+    out_name = str(target["name"])
+    desired_transform = str(cfg["transform"])
+    desired_scale = cfg.get("scale")
+
+    if target.get("transform") == desired_transform and (
+        desired_scale is None or target.get("scale") == desired_scale
+    ):
+        print(
+            f"Output {out_name} already at Transform={desired_transform} "
+            f"(Scale={target.get('scale')}); nothing to change."
+        )
+        return 0
+
+    updated = apply_transform(
+        out_name,
+        desired_transform,
+        env=env,
+        scale=desired_scale,  # type: ignore[arg-type]
+        skip_dpms_check=args.skip_dpms_check,
+    )
+    print(
+        f"Restored {out_name}: Transform={updated.get('transform')} "
+        f"Scale={updated.get('scale')}"
+    )
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    env = default_wayland_env()
+    outputs = query_wlr_randr(env)
+    target = select_internal_output(outputs, explicit_name=args.output)
+    out_name = str(target["name"])
+    out_desc = str(target.get("description") or "")
+
+    sequence = ("90", "180", "270", "normal")
+    print(f"Verifying transforms {sequence} on {out_name} ({out_desc})...")
+    restored = False
+    try:
+        for transform in sequence:
+            updated = apply_transform(
+                out_name,
+                transform,
+                env=env,
+                skip_dpms_check=args.skip_dpms_check,
+            )
+            phoc_state = query_phoc_state(out_desc, env)
+            gvdb_t = phoc_state.get("transform") if phoc_state else "unavailable"
+            print(
+                f"  [OK] Transform={updated.get('transform')} "
+                f"Scale={updated.get('scale')} "
+                f"outputs.gvdb={gvdb_t}"
+            )
+            if transform == "normal":
+                restored = True
+            if args.pause:
+                input(
+                    f"  Confirm touch hit on a visible target at transform={transform}, "
+                    "then press Enter to continue..."
+                )
+    finally:
+        if not restored:
+            print(f"Restoring {out_name} to Transform=normal...")
+            try:
+                apply_transform(
+                    out_name, "normal", env=env, skip_dpms_check=args.skip_dpms_check
+                )
+            except Exception as exc:
+                print(f"WARNING: failed to restore normal transform: {exc}", file=sys.stderr)
+    return 0
+
+
+def cmd_matrix(args: argparse.Namespace) -> int:
+    transform = args.transform
+    print(f"Transform:                       {transform}")
+    print(f"wlroots/Phoc udev calibration:   {LIBINPUT_IDENTITY_MATRIX}  (identity; compositor rotates)")
+    print(
+        f"Static non-rotating matrix:      {STATIC_CALIBRATION_MATRICES[transform]}  "
+        "(only if compositor does not rotate touch)"
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="s10-phosh-rotation",
+        description="Manage and verify Phosh/Phoc display rotation and persistence on beyond2lte.",
+    )
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_CONFIG_PATH),
+        help=f"Path to user rotation config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Explicit Wayland output name (default: auto-detect DSI-1 or Unknown-1)",
+    )
+    parser.add_argument(
+        "--skip-dpms-check",
+        action="store_true",
+        help="Skip /sys/class/drm DPMS On safety check (not recommended on device)",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Show live output, outputs.gvdb, and touch state")
+    p_status.set_defaults(func=cmd_status)
+
+    p_set = sub.add_parser("set", help="Set display rotation and save persistence config")
+    p_set.add_argument("transform", choices=VALID_TRANSFORMS)
+    p_set.add_argument("--scale", type=float, default=None, help="Optional output scale (e.g. 3)")
+    p_set.add_argument("--no-save", action="store_true", help="Do not write user rotation.conf")
+    p_set.set_defaults(func=cmd_set)
+
+    p_apply = sub.add_parser("apply", help="Apply saved rotation from user rotation.conf")
+    p_apply.add_argument(
+        "--wait-seconds",
+        type=float,
+        default=10.0,
+        help="Seconds to wait for Wayland outputs at startup (default: 10)",
+    )
+    p_apply.set_defaults(func=cmd_apply)
+
+    p_verify = sub.add_parser(
+        "verify", help="Step through 90 -> 180 -> 270 -> normal and restore normal"
+    )
+    p_verify.add_argument(
+        "--pause",
+        action="store_true",
+        help="Pause at each rotation for owner touch-hit confirmation",
+    )
+    p_verify.set_defaults(func=cmd_verify)
+
+    p_matrix = sub.add_parser("matrix", help="Show libinput calibration matrix for a transform")
+    p_matrix.add_argument("transform", choices=VALID_TRANSFORMS)
+    p_matrix.set_defaults(func=cmd_matrix)
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except Exception as exc:
+        print(f"s10-phosh-rotation: error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
