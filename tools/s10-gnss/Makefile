@@ -11,7 +11,7 @@ all: test
 
 test:
 	python3 -m py_compile s10-bbd-probe.py test-bbd-probe.py
-	python3 -m unittest -v test-bbd-probe.TestBbdFramingAndVectors test-bbd-probe.TestSysfsAndBoundedIo test-bbd-probe.TestInstallAndGuard
+	python3 -m unittest -v test-bbd-probe.TestBbdFramingAndVectors test-bbd-probe.TestSysfsAndBoundedIo test-bbd-probe.TestInstallAndGuard test-bbd-probe.TestKernelBbdTlCodec
 
 pty-test:
 	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe

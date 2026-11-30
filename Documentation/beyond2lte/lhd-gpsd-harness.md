@@ -48,3 +48,61 @@ export LD_LIBRARY_PATH=$R/system/system/apex/com.android.runtime/lib64:$R/system
 $R/system/system/apex/com.android.runtime/bin/linker64 $R/vendor/lhd $R/vendor/lhd.nopatch.conf
 # busy-loops within <10 s, no /dev/ttyBCM open, no log output
 ```
+
+## Phase 6: Mainline BBD multi-device char nodes (`ssp_bcm477x.ko`)
+
+### Stock driver research (`LineageOS/android_kernel_samsung_exynos9820` @ `4bcfb0263b21`)
+
+Inspecting the GPL-2.0 vendor source (`drivers/sensorhub/brcm/bbdpl/bbd.c`,
+`bbd.h`, `bcm_gps_spi.c`, `bbd_rpc_lh.c`) and the SM-G973F userspace bridge
+(`butztill/s10-linux` @ `d8135b24` `userspace/gnss/bbd_bridge.py`) clarifies
+two key points:
+
+1. **No ioctls on stock `/dev/bbd_*` or `/dev/ttyBCM`** [**Stock**]:
+   neither `bbd.c` (`bbd_fops`) nor `bcm_gps_spi.c` (`bcm_spi_fops`) defines
+   `.unlocked_ioctl`. `/dev/bbd_control` is an ASCII control-string channel
+   (`write()` accepts `ESW:READY`, `ESW:NOTREADY`, `ESW:CRASHED`,
+   `BBD:PassThru=1/0`, `SSI:PassThru=1/0`, `GPSD:CORE_ON/OFF`,
+   `GPSD:SENSOR_ON/OFF`, `LHD:STOP`, etc.; `read()`/`poll()` deliver
+   kernel→`lhd` requests such as `BBD:RESET_REQ` and `GPSD:SENSOR_ON`).
+2. **Why `/dev/null` substitution still busy-looped** [**Stock**; **Reference**]:
+   `/dev/null` immediately reports `POLLIN` on `poll()`/`select()` and returns
+   `0` (EOF) on `read()`, causing `lhd`'s event loop to spin at 100% CPU.
+   In stock `bbd.c` (`bbd_common_poll`) and Reference `bbd_bridge.py` (raw
+   PTYs), `poll()` returns `POLLIN` **only** when buffered bytes are actually
+   queued, and blocking `read()` sleeps until data arrives.
+
+### Implemented in `drivers/iio/common/ssp_sensors/ssp_bcm477x.c`
+
+- Registers four misc char devices (`MISC_DYNAMIC_MINOR`, mode `0660`,
+  parent `spi17.0`) alongside `/dev/ttyBCM`:
+  - `/dev/bbd_patch` (exclusive, read-only + `fixed_size_llseek`, default
+    immediate EOF `0` with no embedded firmware blob; optional device-local
+    `patch_firmware=<file>` module parameter via `request_firmware_direct()`).
+  - `/dev/bbd_control` (shared-open, ASCII control parser + crash counter for
+    `ESW:CRASHED` / `LheFailSafe` visibility, non-busy-looping `read()`/`poll()`,
+    `-ENOTTY` + rate-limited dmesg log on any unexpected ioctl).
+  - `/dev/bbd_sensor` (exclusive, non-busy-looping `read()`/`poll()`, writes
+    safely counted/discarded, `-ENOTTY` on ioctl).
+  - `/dev/bbd_reliable` (exclusive, absent from stock exynos9820 `bbd.c` and
+    commented out in stock `lhd.conf` — **Assumption / `[Not measured]`**:
+    discards writes while `/dev/ttyBCM` is open or `gps_pwr_en=0` so it never
+    collides with `lhd`'s SeqId stream; otherwise frames payloads as
+    `FLAG_RELIABLE_PACKET` BBD TL frames over SSI).
+- Adds a passive BBD Transport Layer RX observer (`ssp_bcm477x_tl.h`) and
+  sysfs diagnostics under `/sys/bus/spi/devices/spi17.0/{bbd_control,bbd_stats}`.
+
+### On-device verification status: `[Not measured]`
+
+Live re-test of stock `lhd` against the new `/dev/bbd_*` nodes on this
+SM-G975F is pending the next coordinator one-shot kernel boot:
+
+```sh
+modprobe ssp_bcm477x
+ls -la /dev/ttyBCM /dev/bbd_*
+cat /sys/bus/spi/devices/spi17.0/bbd_control
+cat /sys/bus/spi/devices/spi17.0/bbd_stats
+# Re-run stock lhd with LhePatch=/dev/bbd_patch, LheBbdControl=/dev/bbd_control,
+# LheBbdSensor=/dev/bbd_sensor (and LheFailSafe log path) and check dmesg +
+# bbd_control/bbd_stats to verify lhd clears the pre-/dev/ttyBCM busy-loop.
+```

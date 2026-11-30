@@ -9,7 +9,8 @@ See [Documentation/beyond2lte/gnss-bcm4773.md](../../Documentation/beyond2lte/gn
 ## Files
 
 - `s10-bbd-probe.py`: Standalone Python 3 (stdlib-only) BBD/SSI ROM probe. Opens `/dev/ttyBCM` (`ssp_bcm477x.ko`), sends the `0x80` autobaud wake bytes, executes the BBD Transport Layer `SeqIdRequest` / `SeqIdResponse` sync handshake, and sends the firmware-free `GetVersion` RPC (`0x00`) to decode `VersionResponse` (`0x03`, ASIC/ROM/patch words). Logs full raw TX/RX hexdumps so any unexpected ROM output is preserved.
-- `test-bbd-probe.py`: Unit tests validating Stock Broadcom golden frame vectors (`bcm_gps_regs.c`, `bbd_rpc_lh.c`), CRC-8/byte-stuffing/RPC encoding, non-looping sysfs write guard, end-to-end PTY mock ROM handshakes/timeouts, and the `s10-bbd-probe.sh` measurement hook.
+- `test-bbd-probe.py`: Unit tests validating Stock Broadcom golden frame vectors (`bcm_gps_regs.c`, `bbd_rpc_lh.c`), CRC-8/byte-stuffing/RPC encoding, non-looping sysfs write guard, end-to-end PTY mock ROM handshakes/timeouts, the `s10-bbd-probe.sh` measurement hook, and the kernel C BBD Transport Layer codec (`test-bbd-tl-c.c` against `drivers/iio/common/ssp_sensors/ssp_bcm477x_tl.h`).
+- `test-bbd-tl-c.c`: Host C test harness verifying `drivers/iio/common/ssp_sensors/ssp_bcm477x_tl.h` against the Stock golden vectors and measured SM-G975F `VersionResponse` payload (compiled and run via `make check`).
 - `s10-bbd-probe.sh`: One-shot measurement hook appending section `7b` (probe output, raw hexdumps, post-probe `host_req` IRQ/wakeup-source check) to `/root/gnss-oneshot-measure.log`.
 - `10-bbd-probe.conf`: Systemd drop-in for `s10-gnss-measure.service` invoking `ExecStartPost=-/usr/local/sbin/s10-bbd-probe.sh`.
 - `Makefile`: `test`, `check`, and coordinator `install` targets.
