@@ -158,22 +158,26 @@ committed):
    1. Connect `gpsd` against `/tmp/gps-nv/.pipe.gpsd_to_lhd.to_server` (needs `android.frameworks.sensorservice@1.0`, `libwrappergps.so`, `libcutils`, `libssl`/`libcrypto`, `libandroid_net` — present in extracted trees).
    2. Hook up sensor client (`chd` / sensor service) or test standalone IIO bridge for motion sensors.
 
-## State 2026-11-30 13:1x UTC (measured on kernel 7.2.0-rc2-gf3be595e2a54, issue-8 Phase 7)
+## State 2026-11-30 13:2x UTC (measured on kernel 7.2.0-rc2-gf3be595e2a54, issue-8 Phase 7)
 
 - **Driver updates**:
   - `ssp_bcm477x.c`: created `/sys/bbd/` compatibility kobject with `lk_enable`, `lk_timeout`, `bbd`, and `pl` attributes matching stock Samsung `bbd.c`.
-  - Added `bcm477x_bbd_request_reset()` to enqueue `"BBD:RESET_REQ"` into `/dev/bbd_control` on sysfs store or watchdog reset request.
+  - Added `/dev/bbd_urgent_patch` (`BCM477X_BBD_URGENT_PATCH`), returning immediate EOF (0 bytes) when no emergency SPU patch is present, matching stock `bbd_urgent_patch_read()`.
+  - Implemented automatic hardware reset recovery on `ESW:CRASHED`: enqueues `"BBD:RESET_REQ"` into `/dev/bbd_control` via `bcm477x_bbd_request_reset()` so `lhd`'s state machine (`RESET_REQ` event) power-cycles the MCU via `gps_pwr_en`, matching stock `bbd_mcu_reset()` behavior and preventing unrecovered crash loops.
+  - Reset transport stream parser on `ESW:NOTREADY` and `ESW:CRASHED`.
   - Dynamically reloaded `ssp_bcm477x.ko patch_firmware=bcm_sensorhub_a1.patch` on live device.
 - **Sysfs validation**:
   - `/sys/bbd/lk_enable`: read `lhd killer disabled`, toggle verified.
   - `/sys/bbd/lk_timeout`: read `timeout for lhd killer : 30 sec`, update to 45 sec verified.
   - `/sys/bbd/bbd`: read `esw_ready=1 ... ctrl_cmds=6 esw_crashes=0 reset_reqs=3 last_cmd=ESW:READY`.
   - Writing `BBD:RESET_REQ` to `/sys/bbd/bbd` cleanly delivered the command to `/dev/bbd_control` read buffer.
+  - Writing `ESW:CRASHED` to `/dev/bbd_control` cleanly injected `BBD:RESET_REQ` into the channel read queue (`Read reply after ESW:CRASHED: b'BBD:RESET_REQ\x00'`).
+  - `/dev/bbd_urgent_patch` verified to return 0 bytes (EOF).
 - **Live lhd test results**:
   - Executed `lhd` with `LD_PRELOAD=/usr/local/sbin/lhd-libpropshim.so`.
   - Downloaded 909 780 bytes XML patch in ~1.2 s (`patch_bytes_read=913876`).
-  - `bbd_control`: `esw_ready=1`, `esw_crashes=0`, `last_cmd=ESW:READY`.
-  - `pl`: `rx_frames=494`, `rx_rel_ack=476`, `rx_sensor_rpcs=14`, `synced=1`, 0 CRC/escape/overflow errors.
+  - `bbd_control`: `esw_ready=1`, `last_cmd=ESW:READY`.
+  - `pl`: `rx_frames=497`, `rx_rel_ack=479`, `rx_sensor_rpcs=14`, `rx_internal=2`, `synced=1`, 0 CRC/escape/overflow errors, 0 sensor writes dropped.
   - `lhd` threads steady: main thread in `select()`, worker threads waiting on `.pipe.gpsd_to_lhd.to_server` and `.pipe.chd_to_lhd.to_server`.
 - **Unit test suite**:
   - `make -C tools/s10-gnss check`: all 19 tests passed (100% OK).
