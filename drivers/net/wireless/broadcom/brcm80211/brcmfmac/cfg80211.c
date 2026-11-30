@@ -6862,7 +6862,7 @@ static s32 wl_init_priv(struct brcmf_cfg80211_info *cfg)
 	s32 err = 0;
 
 	cfg->scan_request = NULL;
-	cfg->pwr_save = true;
+	cfg->pwr_save = IS_ENABLED(CONFIG_CFG80211_DEFAULT_PS);
 	cfg->dongle_up = false;		/* dongle is not up yet */
 	err = brcmf_init_priv_mem(cfg);
 	if (err)
@@ -6921,12 +6921,20 @@ static s32 brcmf_dongle_roam(struct brcmf_if *ifp)
 		goto roam_setup_done;
 	}
 
-	roamtrigger[0] = cpu_to_le32(WL_ROAM_TRIGGER_LEVEL);
-	roamtrigger[1] = cpu_to_le32(BRCM_BAND_ALL);
-	err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_ROAM_TRIGGER,
-				     (void *)roamtrigger, sizeof(roamtrigger));
-	if (err)
-		bphy_err(drvr, "WLC_SET_ROAM_TRIGGER error (%d)\n", err);
+	if (ifp->drvr->settings->roamoff)
+		return 0;
+
+	if (!brcmf_feat_is_quirk_enabled(ifp,
+					 BRCMF_FEAT_QUIRK_NO_ROAM_TRIGGER)) {
+		roamtrigger[0] = cpu_to_le32(WL_ROAM_TRIGGER_LEVEL);
+		roamtrigger[1] = cpu_to_le32(BRCM_BAND_ALL);
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_ROAM_TRIGGER,
+					     (void *)roamtrigger,
+					     sizeof(roamtrigger));
+		if (err)
+			bphy_err(drvr, "WLC_SET_ROAM_TRIGGER error (%d)\n",
+				 err);
+	}
 
 	roam_delta[0] = cpu_to_le32(WL_ROAM_DELTA);
 	roam_delta[1] = cpu_to_le32(BRCM_BAND_ALL);
@@ -7684,10 +7692,11 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 	wiphy->bss_param_support = WIPHY_BSS_PARAM_AP_ISOLATE;
 
 	wiphy->flags |= WIPHY_FLAG_NETNS_OK |
-			WIPHY_FLAG_PS_ON_BY_DEFAULT |
 			WIPHY_FLAG_HAVE_AP_SME |
 			WIPHY_FLAG_OFFCHAN_TX |
 			WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL;
+	if (IS_ENABLED(CONFIG_CFG80211_DEFAULT_PS))
+		wiphy->flags |= WIPHY_FLAG_PS_ON_BY_DEFAULT;
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_TDLS))
 		wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
 	if (!ifp->drvr->settings->roamoff)
@@ -8421,7 +8430,8 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 		goto wiphy_unreg_out;
 	}
 
-	err = brcmf_p2p_attach(cfg, p2pdev_forced);
+	err = brcmf_p2p_attach(cfg, p2pdev_forced &&
+			       brcmf_feat_is_enabled(ifp, BRCMF_FEAT_P2P));
 	if (err) {
 		bphy_err(drvr, "P2P initialisation failed (%d)\n", err);
 		goto wiphy_unreg_out;
