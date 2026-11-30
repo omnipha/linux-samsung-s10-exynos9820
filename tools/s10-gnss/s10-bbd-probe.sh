@@ -16,6 +16,11 @@ SPI="${GNSS_SPI_SYSFS:-/sys/bus/spi/devices/spi17.0}"
 DEV="${GNSS_TTY_DEV:-/dev/ttyBCM}"
 PROBE="${GNSS_BBD_PROBE:-/usr/local/bin/s10-bbd-probe}"
 TIMEOUT="${GNSS_BBD_TIMEOUT:-10}"
+RAN_MARKER="${GNSS_BBD_RAN_MARKER:-/run/s10-bbd-probe.ran}"
+
+if [ -z "${GNSS_BBD_FORCE:-}" ] && [ -e "$RAN_MARKER" ]; then
+    exit 0
+fi
 
 if [ ! -x "$PROBE" ]; then
     SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

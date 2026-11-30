@@ -14,6 +14,7 @@ test:
 
 check: test
 	sh -n s10-bbd-probe.sh
+	sh -n s10-gnss-measure.sh
 
 install:
 	install -d "$(BINDIR)" "$(SBINDIR)" "$(SYSTEMD_DROPIN_DIR)"

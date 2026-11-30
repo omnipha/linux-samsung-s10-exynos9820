@@ -40,20 +40,21 @@ make -C tools/s10-gnss check
 
 ## Coordinator Installation (One-Shot Measurement)
 
-Option A — install probe, hook, and systemd drop-in for `s10-gnss-measure.service`:
+Option A — install probe, sibling hook, and systemd drop-in for `s10-gnss-measure.service` (leaves existing `/usr/local/sbin/s10-gnss-measure.sh` untouched):
 
 ```sh
 sudo make -C tools/s10-gnss install
 sudo systemctl daemon-reload
 ```
 
-Option B — splice inline right after Section 7 (before Section 8) of `/usr/local/sbin/s10-gnss-measure.sh`:
+Option B — install the updated `tools/s10-gnss/s10-gnss-measure.sh` (which runs section `7b` inline right after section `7` and before section `8`) together with `/usr/local/bin/s10-bbd-probe`:
 
 ```sh
-if [ -x /usr/local/sbin/s10-bbd-probe.sh ]; then
-    /usr/local/sbin/s10-bbd-probe.sh
-fi
+sudo install -m 0755 tools/s10-gnss/s10-bbd-probe.py /usr/local/bin/s10-bbd-probe
+sudo install -m 0755 tools/s10-gnss/s10-gnss-measure.sh /usr/local/sbin/s10-gnss-measure.sh
 ```
+
+(If both are installed, `s10-gnss-measure.sh` creates `/run/s10-bbd-probe.ran` so `10-bbd-probe.conf` skips duplicate execution.)
 
 Manual run on a booted `ssp_bcm477x` kernel:
 

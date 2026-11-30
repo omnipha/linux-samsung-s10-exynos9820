@@ -523,6 +523,7 @@ class TestPtyMockProbe(unittest.TestCase):
                     "GNSS_BBD_PROBE": str(PROBE_PATH),
                     "GNSS_BBD_TIMEOUT": "3",
                     "GNSS_SKIP_MODPROBE": "1",
+                    "GNSS_BBD_RAN_MARKER": log_path + ".marker",
                 }
             )
             proc = subprocess.run(
