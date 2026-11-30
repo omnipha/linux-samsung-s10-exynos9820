@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-KDIR ?= $(CURDIR)/../../out-dtb
+KDIR ?= $(CURDIR)/../../out
 
 .PHONY: all modules clean test
 
