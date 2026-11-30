@@ -127,9 +127,34 @@ Bus numbers: the amplifier bus renumbered the touch and MAX77705 adapters and se
 
 ## Sensor hub and GNSS — [#5](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/5), [#8](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/8)
 
-Stock DT names `ssp,BCM4773` on SPI17 (`0x10970000`), mode 3, max 25 MHz. Its pinctrl group for GPS power selects `gpg0-2`, but the separate GPIO property refers to a local pinctrl node instead of a GPIO controller: the stock hub probe resolved `ssp-gps-pwr-en` to GPIO 145 and logged a separate `ssp-pwr-en=-2`. Those are stock GPIO numbers, not the mainline bases. Stock vendor-image strings name `LSM6DSO`, `AK09918C` and `LPS22H`; those strings are not in this unit's two recovery logs, so they remain unproven here. The same logs do record accelerometer position 4 and magnetometer position 7.
+Detailed architecture, pin derivation, and userspace plan: [gnss-bcm4773.md](gnss-bcm4773.md).
 
-The reference [sensor service](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/userspace/sensors) publishes SensorProxy orientation after hub initialization. Its [GNSS stack](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303/userspace/gnss) reports fixes on `beyond1lte` with external proprietary Android daemons; that is not an open standalone GNSS implementation.
+### 1. Evidence classes
+- **Stock (this unit SM-G975F `beyond2lte`, rev 26 / overlay 09, and vendor kernel `LineageOS/android_kernel_samsung_exynos9820` `4bcfb0263b21`)**:
+  - GNSS and sensors share `BCM4773@0` (BCM47752 silicon, compatible `ssp,BCM4773`) on `spi17` (`spi@10970000`, USI16 in `PERIC1`, GIC SPI 426, sysreg `0x1048`), SPI mode 3 (`spi-cpol`, `spi-cpha`), max 25 MHz, chip select `gph0-3`.
+  - Core MCU power rail: S2MPS19 main PMIC `LDO21M` (`vdd_mcu_1p8`, 1.8 V, `regulator-always-on`, referenced via `ssp-vdd-mcu-1p8 = "vdd_mcu_1p8"`).
+  - **GPS power-enable conflict resolved**: summing `exynos9820_pin_ctrl` banks gives `gpg0` base 143, so `gpg0-2` = stock global GPIO **145** (`gpg0-6` would be 149). This matches `exynos9820-sensorhub.dtsi` (`ssp-gps-pwr-en = <&gpg0 2 0x0>`) and this unit's two stock recovery `last_kmsg` logs (`ssp-gps-pwr-en=145`, `host-req=15` [`gpa1-7`], `mcu-req=167` [`gpg4-1`], `mcu-resp=168` [`gpg4-2`], `batch-wake=5` [`gpa0-5`], `shub-int=32` [`gpa4-0`], `acc-pos=4`, `mag-pos=7`, `ap-rev=26`). The separate `ssp-pwr-en=-2` (`-ENOENT`) log comes from `ssp_dev.c` looking up an optional legacy hub-power GPIO absent on `beyond2lte` because `LDO21M` powers the hub. Standalone decompilation of overlay 09 without merging `__fixups__` against base DTB `/dev/sda12` mis-resolved the external `&gpg0` phandle placeholder to a local overlay node (`gpg0-6`). Stock recovery reported `GPS: false` because `lhd` is not started in recovery.
+  - Stock vendor-image strings name `LSM6DSO`, `AK09918C`, and `LPS22H` (not printed in this unit's recovery logs).
+- **Measured (boot-time baseline on this unit, kernel `7.2.0-rc2-g4335ac7b815f` without SPI17 driver)**:
+  - No `/dev/gnss*`, `/dev/ttyBCM`, or `/dev/spidev*` present; `CONFIG_GNSS=y` and `CONFIG_SPI_SPIDEV=y` with no bound hub/GNSS device.
+  - Targeted debugfs pinctrl read: `gpg0-2`, `gpa1-7`, `gpg4-1`, `gpg4-2`, `gpa4-0`, `gpa0-5`, and `gph0-3` are all `CON=0, DAT=0, PUD=1` (bootloader default with no driver bound).
+- **Reference**:
+  - Same model SM-G975F (`gangg111/S10Plus_Linux` `b194b70a`, `docs/R20-czujniki.md`, patches 0142–0144, `droidian/kernel/patches/0025-...`): `LDO21M` (`vdd_mcu_1p8`) must be enabled on mainline or the hub stays silent; `brcm,bcm47752` DT binding and pins match stock overlay 09; `host_req` (`gpa1-7`) fires ~6 Hz while GNSS is open and must **not** call `enable_irq_wake()` or it wakes the AP every ~0.4 s; GNSS fix uses proprietary `lhd`/`gpsd`.
+  - Different model SM-G973F `beyond1lte` (`butztill/s10-linux` `d8135b24`, `userspace/sensors/` and `userspace/gnss/`): open `s10shub.py` + `s10-sensord` for SensorProxy orientation; `bbd_bridge.py` + `run-stack.sh` + `gnss_daemon.py` bridging proprietary Android `lhd`/`gpsd` in `/opt/android-root` to GeoClue via `/var/run/gps-share.sock`.
+- **Not measured (open on `beyond2lte`)**:
+  - Live one-shot boot verifying `ldo21m` 1.8 V, `spi17` / `ssp_bcm477x` probe, `gpg0-2` power toggle, `mcu_req`/`mcu_resp` handshake, SSI ROM ID read, sensor hub orientation (#5), and GeoClue `$GPGGA`/`$GPRMC` fix (#8).
+
+### 2. Implementation details (Phase 1: Transport and local build)
+- **Clock subsystem**: Added `CMU_PERIC1` USI16 clocks (`CLK_MOUT_PERIC1_USI16_USI_USER`, `CLK_DOUT_PERIC1_USI16_USI`, `CLK_GOUT_PERIC1_USI16_USI_IPCLK`, `CLK_GOUT_PERIC1_USI16_USI_PCLK`; `CLK_NR_PERIC1` bumped to 26) in `include/dt-bindings/clock/exynos9820.h` and `drivers/clk/samsung/clk-exynos9820.c`.
+- **Device tree & binding**:
+  - `arch/arm64/boot/dts/exynos/exynos9820-pinctrl.dtsi`: Added `spi17_bus` (`gph0-2`, `gph0-1`, `gph0-0`) and `spi17_cs` (`gph0-3`).
+  - `arch/arm64/boot/dts/exynos/exynos9820.dtsi`: Added `spi17` alias, `usi16: usi@109700c0` (sysreg `0x1048`), and `spi17: spi@10970000` (GIC SPI 426).
+  - `arch/arm64/boot/dts/exynos/exynos9820-common.dtsi`: Added `ldo21m` (`vdd_mcu_1p8`, 1.8 V, `regulator-boot-on`, `regulator-always-on`) under `s2mps19-pmic`.
+  - `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`: Enabled `&usi16` (`USI_MODE_SPI`) and `&spi17` (`cs-gpios = <&gph0 3 GPIO_ACTIVE_LOW>`); added `sensorhub@0` (`brcm,bcm47752`, `ssp,BCM4773`) with `vdd-mcu-supply = <&ldo21m>`, stock overlay-09 GPIOs (`gps-pwr-en-gpios = <&gpg0 2 GPIO_ACTIVE_HIGH>`, `host-req`, `mcu-req`, `mcu-resp`, `batch-wake`, `shub-int`), interrupts, pinctrl groups, and rev-26 calibration tables.
+  - `Documentation/devicetree/bindings/iio/imu/brcm,bcm47752.yaml`: Added DT schema binding (retaining Artur Szafraniec attribution).
+- **Kernel transport driver & defconfig**:
+  - `drivers/iio/common/ssp_sensors/ssp_bcm477x.c`: Added modular Broadcom BCM4773/BCM47752 SPI SSI transport (`CONFIG_IIO_SSP_BCM477X=m`) exposing `/dev/ttyBCM` (SSI `0x58`/`0x70`, `mcu_req`/`mcu_resp` handshake, `host_req` level-high IRQ without `enable_irq_wake`) and sysfs controls (`gps_pwr_en`, `mcu_req`, `mcu_resp`, `host_req`, `shub_int`, `batch_wake`, `irq_count`). Modular design preserves `spidev` fallback via `driver_override` for `s10shub.py` / `bbd_bridge.py`.
+  - `arch/arm64/configs/beyond2lte_defconfig`: Additively enabled `CONFIG_IIO_SSP_BCM477X=m` (nothing disabled, no audio changes).
 
 ## NFC — [#6](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/6)
 
