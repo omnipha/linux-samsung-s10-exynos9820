@@ -18,7 +18,7 @@ Every claim below is labeled with its evidence class: **Stock** (extracted from 
   - SPI parameters: Mode 3 (`spi-cpol`, `spi-cpha`), max frequency 25 MHz, 64-byte FIFO, GPIO chip select (`cs-gpios = <&gph0 3 GPIO_ACTIVE_LOW>` because SSI frames exceed the 64-byte hardware FIFO and require manual CS hold across the full transfer). [**Stock**; **Reference**]
 - **Core Power Rail (`vdd_mcu_1p8`)**:
   - Main PMIC `S2MPS19` **LDO21M** (`ldo21m`), 1.8 V, `regulator-always-on`. [**Stock**: `exynos9820-beyond2lte_common.dtsi` `LDO21M`]
-  - On mainline Linux, the bootloader leaves LDO21M disabled, causing the hub to stay completely silent until `ldo21m` is declared and enabled via ACPM. [**Reference (SM-G975F & SM-G973F)**; on this unit: **Not measured**]
+  - On mainline Linux, the bootloader leaves LDO21M disabled, causing the hub to stay completely silent until `ldo21m` is declared and enabled via ACPM. [**Reference (SM-G975F & SM-G973F)**; on this unit: **Measured** on 5th one-shot run `7.2.0-rc2-g2b8c4b98fc4b`: `vdd_mcu_1p8` `state=enabled`, `1800000 µV` at boot]
 
 ---
 
@@ -64,7 +64,7 @@ Issue #8 noted three apparent contradictions regarding GPS power enable. Cross-c
 4. **Why live mainline `debugfs` read `gpg0-2` as `CON=0, DAT=0, PUD=1` and stock recovery logged `GPS: false`** [**Measured (boot)**; **Stock**]:
    - On the running mainline kernel (`7.2.0-rc2-g4335ac7b815f`), no `spi17` node or driver exists, so `gpg0-2` stays in its bootloader default state (input, data 0, pull-down).
    - Even with a bound driver, `GPS_PWR_EN` (`gpg0-2`, Broadcom `nStandby`) is intentionally initialized LOW at probe time; userspace (`lhd` or `s10shub.py`) drives it HIGH only when starting the hub/GNSS session. In Android recovery mode, `lhd` is not launched, which is why the stock recovery SSP status line reported `GPS: false`.
-   - Active toggling of `gpg0-2` and live SPI17 response on this SM-G975F under mainline Linux remain **Not measured** until the coordinator runs a one-shot boot.
+   - Active toggling of `gpg0-2` and `mcu_req`/`mcu_resp` wake handshake were **Measured** on the 5th one-shot run (`7.2.0-rc2-g2b8c4b98fc4b`, 2026-11-30): `gps_pwr_en=1` + `mcu_req` pulse -> `mcu_resp=1` (MCU acked wake), `host_req=0`, `irq_count=0`, `host-req` IRQ 132 not armed as a wakeup source. Live BBD/SSI ROM response (`GetVersion`) remains **Not measured** until the coordinator runs the next one-shot boot with `tools/s10-gnss/s10-bbd-probe.py`.
 
 ---
 
@@ -90,6 +90,21 @@ Added `CONFIG_IIO_SSP_BCM477X=m` (`ssp_bcm477x.ko`) matching `"brcm,bcm47752"` a
 - Exposes sysfs controls under `/sys/bus/spi/devices/spi17.0/`:
   - `gps_pwr_en` (rw), `mcu_req` (rw), `mcu_resp` (ro), `host_req` (ro), `shub_int` (ro), `batch_wake` (rw), `irq_count` (ro).
 - **Fallback to userspace `spidev`**: Because `ssp_bcm477x` is built as a loadable module (`=m`), userspace can unbind `bcm477x-ssi` and bind `spidev` via `driver_override` (`echo spi17.0 > /sys/bus/spi/drivers/bcm477x-ssi/unbind && echo spidev > /sys/bus/spi/devices/spi17.0/driver_override && echo spi17.0 > /sys/bus/spi/drivers/spidev/bind`) to run `butztill/s10-linux` userspace tools (`s10shub.py` / `bbd_bridge.py`) without rebuilding the kernel.
+
+### BBD Transport Layer Framing & Firmware-Free `GetVersion` RPC (`tools/s10-gnss/`)
+
+Above the SSI byte stream (`/dev/ttyBCM`), the BCM4773/BCM47752 ROM and `lhd` speak Broadcom's BBD Transport Layer (TL) and RPC framing:
+
+| Layer / Element | Specification | Evidence class |
+| --- | --- | --- |
+| **Autobaud wake** | `0x80` repeated 32 bytes (`bcm_gps_regs.c`) or 36 bytes (`0x24`, `s10shub.py` / `hubd.py`), followed by 10–100 ms delay before `SeqIdRequest`. | **Stock** (`bcm_gps_regs.c:65-66`); **Reference** (`butztill/s10-linux` `d8135b24` `s10shub.py:250`, `gangg111/S10Plus_Linux` `b194b70a` `hubd.py:577`) |
+| **Frame delimiters & byte stuffing** | `ESC=0xB0`, SOP `B0 00`, EOP `B0 01`; stuffed inside `[SeqId..CRC]`: `0xB0 -> B0 03`, `0x11 -> B0 04`, `0x13 -> B0 05`; raw XON (`0x11`) / XOFF (`0x13`) ignored by parser. | **Stock** (`bbd_rpc_lh.c:98-109,587-670`); **Reference** (`s10shub.py:76-86`, `hubd.py:30-33,168-209`) |
+| **Header & flags** | Unstuffed layout `[SeqId][SizeLow][FlagsLow][FlagDetails...][Payload][CRC8]`; flags bitmask: `0x0001` `PACKET_ACK`, `0x0002` `RELIABLE_PACKET`, `0x0004` `RELIABLE_ACK`, `0x0008` `RELIABLE_NACK`, `0x0010` `MSG_LOST`, `0x0020` `MSG_GARBAGE`, `0x0040` `SIZE_EXTENDED` (len MSB), `0x0080` `EXTENDED` (flags MSB), `0x0100` `INTERNAL_PACKET`, `0x0200` `IGNORE_SEQID`; 1-byte details emitted in ascending bit order `0..15`. | **Stock** (`bbd_rpc_lh.c:114-132,399-475`); **Reference** (`s10shub.py:93-136`, `hubd.py:35-45,87-156`) |
+| **CRC-8** | Polynomial `0x4D` MSB-first, init `0x00` (table starts `00 4d 9a d7 79 34 e3 ae f2 bf 68 25 8b c6 11 5c`), computed over `[SizeLow..end of Payload]` (excluding `SeqId`), final byte nibble-swapped `((c & 0x0F) << 4) | (c >> 4)`. | **Stock** (`bbd_rpc_lh.c:232-272,378-386`); **Reference** (`s10shub.py:17-28,109`, `hubd.py:51-71`) |
+| **Transport sync (`SeqIdRequest` / `SeqIdResponse`)** | Host sends internal frame (`flags = 0x0380` = `INTERNAL \| IGNORE_SEQID \| EXT`, payload `[0x00, sync_id]`); Stock golden request `B0 00 00 02 80 03 00 00 00 01 B1 B0 01`. Hub replies with `flags = 0x0180` (`INTERNAL \| EXT`), 8-byte payload `[0x01, sync_id, remote_last_rx_seq, 0, remote_last_rx_rel, remote_tx_seq, remote_tx_rel, remote_last_acked_rel]`; Stock golden reply `B0 00 00 08 80 01 00 01 01 00 00 FF 00 00 FF 43 B0 01`. Host sets `tx_seq = (pl[2] + 1) & 0xFF`, `tx_rel = (pl[4] + 1) & 0xFF`. | **Stock** (`bcm_gps_regs.c:71,76`); **Reference** (`s10shub.py:227-238`, `hubd.py:395-432`) |
+| **RPC framing & `GetVersion` (`0x00`) -> `VersionResponse` (`0x03`)** | Concatenated `[RpcId (1B or 15-bit BE with 0x80 bit)][RpcLen (same)][Body]`. `GetVersion` = `00 00` sent in a `RELIABLE_PACKET` (`0x0002`) frame. `VersionResponse` (`0x03`) body starts with 3 little-endian `u32` words `<III`: `(asic_version, rom_version, patch_level)` where `(asic_version & 0xFFFFFF) == 0x4775B0` identifies the BCM4775 B0 family (`patch_level == 0` in unpatched ROM). | **Stock** (`bbd_rpc_lh.c:137-172,299-363` for RPC wire format and IDs 0/3); **Reference** (`s10shub.py:209-213,252-259`, `hubd.py:214-266,555-567,652-675` for `GetVersion` payload/response decode) |
+| **Sysfs write safety rule** | Never retry/loop on sysfs writes that return 0; a buggy `set_sensor_delay` store returning 0 caused an infinite shell `echo` retry loop that wedged SSH until hardware reset on SM-G975F. `tools/s10-gnss/s10-bbd-probe.py` uses single non-looping `os.write()` for sysfs and strict monotonic deadlines + chunk/retry caps for `/dev/ttyBCM`. | **Reference (SM-G975F)** (`gangg111/S10Plus_Linux` `b194b70a` `docs/R20-czujniki.md`, Pitfall #1) |
+| **Live ROM `GetVersion` reply on this SM-G975F** | `tools/s10-gnss/s10-bbd-probe.py` + unit tests (`tools/s10-gnss/test-bbd-probe.py`, 16 tests passing against Stock vectors and PTY mock) + one-shot hook (`tools/s10-gnss/s10-bbd-probe.sh` + `10-bbd-probe.conf`). | **Not measured** on live hardware (pending coordinator install + one-shot run) |
 
 ---
 
@@ -121,19 +136,20 @@ Obtaining a real GNSS fix on BCM4773/BCM47752 currently relies on Samsung/Broadc
 
 ## 5. Coordinator Live Measurement Plan (One-Shot Boot)
 
-All steps below are **Not measured** on this SM-G975F unit and must be executed by the coordinator on a one-shot boot of this branch (never modifying default boot entry or safe-mode payload):
+Status of each step on this SM-G975F unit (executed by the coordinator on one-shot boots without modifying the default boot entry or safe-mode payload):
 
-1. **Power rail and DT probe verification**:
-   - Check `/sys/class/regulator/` for `vdd_mcu_1p8` (`ldo21m`): confirm `state = enabled`, `microvolts = 1800000`.
-   - Check `dmesg | grep -E "10970000|bcm477x|spi17"`: confirm `usi@109700c0` and `spi@10970000` probe cleanly as `spi17` without disrupting `spi2`, `i2c0..2`, display, touch, WLAN, or USB.
-   - Load `modprobe ssp_bcm477x` and confirm `/dev/ttyBCM` and `/sys/bus/spi/devices/spi17.0/gps_pwr_en` exist.
-2. **GPS power-enable (`gpg0-2`) and handshake verification**:
-   - Read initial sysfs states: `gps_pwr_en=0`, `mcu_req=0`, `mcu_resp=0`, `host_req=0`.
-   - Set `echo 1 > /sys/bus/spi/devices/spi17.0/gps_pwr_en`, wait 300 ms, then test `echo 1 > /sys/bus/spi/devices/spi17.0/mcu_req` and read `mcu_resp` (expect `1` when ROM wakes) and targeted debugfs read of `gpg0-2` (expect `CON=1, DAT=1`).
-   - Confirm `host_req` IRQ is NOT listed as a wakeup source (`/sys/kernel/debug/wakeup_sources` or `cat /proc/interrupts`).
-3. **SSI ROM response check (open, firmware-free)**:
-   - Either open `/dev/ttyBCM` (or unbind `bcm477x-ssi` and bind `spidev` to `spi17.0`) and send the BBD transport sync + `GetVersion` RPC (`0x00`) to confirm live ROM ASIC ID response over SPI17.
-4. **End-to-end GNSS fix (device-only proprietary stack)**:
+1. **Power rail and DT probe verification** — **Measured** (5th one-shot run, `7.2.0-rc2-g2b8c4b98fc4b`, 2026-11-30):
+   - `vdd_mcu_1p8` (`ldo21m`): `state = enabled`, `microvolts = 1800000` at boot.
+   - `usi@109700c0` and `spi@10970000` (`spi17`) + `sensorhub@0` probe cleanly without disrupting display, touch, WLAN, camera, or USB.
+   - `modprobe ssp_bcm477x` rc=0; `/dev/ttyBCM` (`10,261`) and `/sys/bus/spi/devices/spi17.0/gps_pwr_en` created; legacy `sensorhub` driver does not bind.
+2. **GPS power-enable (`gpg0-2`) and handshake verification** — **Measured** (5th one-shot run, `7.2.0-rc2-g2b8c4b98fc4b`, 2026-11-30):
+   - Initial sysfs states: `gps_pwr_en=0`, `mcu_req=0`, `mcu_resp=0`, `host_req=0`, `shub_int=0`, `batch_wake=1`, `irq_count=0`.
+   - After `gps_pwr_en=1` + `mcu_req` pulse: `mcu_req=1`, `mcu_resp=1` (MCU acked wake), `host_req=0`, `irq_count=0`.
+   - `host-req` IRQ 132 at 0 events and confirmed NOT armed as a wakeup source.
+3. **SSI ROM response check (open, firmware-free)** — **Not measured** (code + PTY mock tests + hook ready in `tools/s10-gnss/`):
+   - Install `tools/s10-gnss/` (`sudo make -C tools/s10-gnss install && sudo systemctl daemon-reload`) so `10-bbd-probe.conf` invokes `/usr/local/sbin/s10-bbd-probe.sh` right after `/usr/local/sbin/s10-gnss-measure.sh` (or call `/usr/local/sbin/s10-bbd-probe.sh` inline after section 7) and appends the result + TX/RX hexdumps to `/root/gnss-oneshot-measure.log`.
+   - Confirm BBD transport sync (`SeqIdResponse`) and `GetVersion` RPC (`0x00`) -> `VersionResponse` (`0x03`) ASIC/ROM ID over `/dev/ttyBCM`, and confirm `host-req` remains unarmed as a wakeup source after active SSI traffic.
+4. **End-to-end GNSS fix (device-only proprietary stack)** — **Not measured**:
    - Extract `lhd`, `gpsd`, `lhd.conf`, `gps.cfg`, `bbd_patch` (from this unit's own stock `/vendor` partition into private `/opt/android-root`, never committed).
    - Run `bbd_bridge.py` (pointing to `/dev/ttyBCM` + `/sys/bus/spi/devices/spi17.0/gps_pwr_en` or `/dev/spidev17.0`) + `lhd` + `gpsd` + `gnss_daemon.py`.
    - Verify GeoClue (`[network-nmea]` on `/var/run/gps-share.sock`) receives valid `$GPGGA` and `$GPRMC` sentences with non-zero fix quality and latitude/longitude outdoors without disrupting the sensor hub.

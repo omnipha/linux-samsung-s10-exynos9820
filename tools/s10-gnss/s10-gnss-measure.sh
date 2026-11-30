@@ -100,6 +100,17 @@ else
     echo "gps_pwr_en not writable, driver did not bind"
 fi
 
+section "7b. BBD transport sync + GetVersion ROM probe (#8, #5)"
+if [ -e /dev/ttyBCM ] && [ -x /usr/local/bin/s10-bbd-probe ]; then
+    /usr/local/bin/s10-bbd-probe --device /dev/ttyBCM --sysfs-dir "$SPI" --timeout 10 --reset-on-retry
+    echo "s10-bbd-probe rc=$?"
+    : > /run/s10-bbd-probe.ran 2>/dev/null || true
+elif [ -e /dev/ttyBCM ]; then
+    echo "SKIP: /usr/local/bin/s10-bbd-probe not installed"
+else
+    echo "SKIP: /dev/ttyBCM not present"
+fi
+
 section "8. wakeup sources: host_req must NOT be armed"
 cat /proc/interrupts | grep -iE "gpio|spi|host" | head -20
 for f in /sys/kernel/debug/wakeup_sources; do
