@@ -457,3 +457,56 @@ Investigated display/touch geometry, libinput/wlroots/Phoc transform handling, a
   - `iio-sensor-proxy.service` is installed (`static`, `inactive`) awaiting the BCM4773/BCM47752 sensor hub accelerometer (`ssp-acc-position = <4>`, issues #5/#18/#8).
   - Lockscreen config: `phosh --unlocked`, `sm.puri.phosh.lockscreen require-unlock=false`, `idle-activation-enabled=false`, `idle-delay=0`, `enable-suspend=false`.
 - **Not measured (pending coordinator + owner)**: owner-confirmed physical touch hits on visible targets at `180`, `270`, and back to `normal`; one reboot persistence test with a non-`normal` transform; lockscreen behaviour after suspend/lock (depends on #14/#15/#28). No kernel or DT change required.
+
+## Eighth one-shot run — BBD patch download and verification ([#8](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/8), [#63](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/63))
+
+Measured **2026-11-30 11:24–12:1x UTC** on one-shot kernel
+`7.2.0-rc2-gf3be595e2a54` (`origin/main` `f3be595e2`, PR #87). The device
+was on the one-shot kernel for the whole measurement; the safety-net timer
+(`s10-gnss-return.timer`) returned it to the stable default kernel
+`7.2.0-rc2-gf3be595e2a54` → stable `7.2.0-rc2-g4335ac7b815f` afterwards
+(loader: three entries, default `pmos-s10-prod-4335ac7b.conf`, `ubootefi.var`
+unchanged).
+
+- **Kernel / DT / transport**: `uname -r` = `7.2.0-rc2-gf3be595e2a54`;
+  `spi17.0` (USI16) binds `bcm477x-ssi`, `/dev/ttyBCM` +
+  `/dev/bbd_{patch,control,sensor,reliable}` created; `host-req` IRQ 132
+  stays un-armed as a wakeup source.
+- **BBD ROM probe (firmware-free)**: AUTOBAUD → SYNC → reliable `GET_VERSION`
+  ACK → RPC `0x03` → `asic_version 0x004775b0`, `rom_version 0x0004527c`,
+  `patch_level 0`, 85 ms, 3 frames, 0 bad frames, `rc=0`.
+- **Camera**: `/dev/video0` present, one raw 2016×1512 BA10 frame captured,
+  `mean 70.197`, `min 42`, `max 206`, `std 6.228`, 46.1 % of samples > 70 —
+  clearly above the black pedestal (64.0 measured as control).
+- **USB host/OTG**: role switched to `host`, Genesys Logic stick
+  (`05e3:0756`) enumerated on `scsi host1` as `/dev/sdf`; role restored to
+  `device` afterwards.
+- **Modem (SIM-free)**: DT node `/proc/device-tree/soc@0/modem@15020000`
+  present; `s10-cp-bringup.service` ran unattended at boot (auth SMC 0x0,
+  mailbox handshake, SBD up, `/dev/ttyCP0`/`/dev/ttyCP1` registered,
+  `s10modemd` serving AT); ModemManager created `/Modem/0 [Samsung] SM-G973F`
+  on `ttyCP0`, `power state: on`, **state `failed`, reason `sim-missing`** —
+  the SIM-free stop point, unchanged.
+- **Stock `lhd` chain (new, this run)**: the stock sensor-hub daemon now runs
+  on mainline. Two previously unexplained blockers were measured and fixed
+  (details in [lhd-gpsd-harness.md](lhd-gpsd-harness.md)):
+  1. the private chroot was missing the stock APEX runtime and `system/lib64`;
+  2. the 100 % CPU busy loop was `android::base::WaitForProperty
+     ("hwservicemanager.ready")` (Android property service absent on
+     mainline) — fixed device-only with a `LD_PRELOAD` shim.
+  With that, `lhd` downloads the BCM47752 firmware patch through mainline
+  `/dev/bbd_patch` (`modprobe ssp_bcm477x patch_firmware=bcm_sensorhub_a1.patch`,
+  GPL blob extracted from the stock kernel source, device-only, never
+  committed): `Initialize Patch(bcm_sensorhub_a1)` → download 01/02 100 % →
+  verification → `Starting Scratch APP 0x800161` → hub answers with the
+  patched ROM version `545126` (was `283260`) → `Patch loaded and verified
+  (02/02 - 100 %)` → `OnFirmwareDownloadDone() bOk=1` → `FD:FD_DONE`, and
+  `bbd_control` reports `esw_ready=1`.
+- **Open blocker (precise)**: ~40 ms after `FD:FD_DONE` the hub reports
+  `ESW:CRASHED` (`esw_crashes` counter increments, `last_cmd=ESW:NOTREADY`),
+  `lhd` restarts the patch loop. No GNSS or sensor session is reached yet.
+  Suspects under investigation: the absent stock urgent-patch channel
+  (`UrgentPatch=`, `/spu/sensorhub/urgent.patch`), the missing
+  `LheFailSafe=` crash-dump handling and the missing `/sys/bbd/lk_enable`
+  killer node — all measured as absent on mainline.
+- **Not measured**: GNSS fix, sensor-hub data stream, `gpsd`.
