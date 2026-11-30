@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Optional systemd user unit to reapply ~/.config/phosh/rotation.conf on
+# Phosh session startup. Survives DRM connector renames (simpledrm `Unknown-1`
+# -> native DECON/DSIM `DSI-1` in issue #15) while complementing Phoc's native
+# ~/.local/state/phoc/outputs.gvdb persistence.
+#
+# Install (user session, opt-in):
+#   make -C tools/s10-phosh install-user
+#   systemctl --user daemon-reload
+#   systemctl --user enable s10-phosh-rotation.service
+
+[Unit]
+Description=Apply saved Phosh display rotation on beyond2lte
+After=mobi.phosh.Shell.service
+PartOf=graphical-session.target
+ConditionPathExists=%h/.config/phosh/rotation.conf
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/s10-phosh-rotation apply --wait-seconds 15
+RemainAfterExit=no
+
+[Install]
+WantedBy=graphical-session.target
