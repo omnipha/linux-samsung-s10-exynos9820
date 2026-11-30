@@ -217,3 +217,18 @@ Evidence items are categorized as follows:
 - Evaluation:
   - No sound card exists until a DTB built from these DTS changes is booted. Issue #56 covers build and release.
   - In accordance with device protection boundaries, test unit mb013 was not flashed, rebooted, or modified.
+
+## Bluetooth patch firmware boot loading (#96)
+
+### Root cause and mechanism
+- Measured on `mb013` (kernel `7.2.0-rc2-gcf43bd497a47`): `CONFIG_BT_HCIUART_BCM=y` probes `serial0-0` at ~0.28 s while still in the initramfs, which does not ship device-private `.hcd` firmware; `btbcm` falls back to ROM `build 0000` (`hci_revision=0`).
+- Selected mechanism: post-rootfs `systemd` oneshot service (`Documentation/beyond1lte/beyond1lte-bt-firmware.service` + `Documentation/beyond1lte/beyond1lte-bt-firmware`), matching `mb013`'s `systemd 262` init system without modifying `/boot` or committing firmware blobs. See `Documentation/beyond1lte/bluetooth-firmware.md` for full setup and rationale.
+- Ordering: `After=local-fs.target sys-kernel-debug.mount`, `Before=bluetooth.service bluetooth.target`, `WantedBy=bluetooth.target multi-user.target`.
+
+### Verification on `mb013` (2026-11-30)
+- Mock-sysfs unit tests (`Documentation/beyond1lte/test-beyond1lte-bt-firmware`): 20 passed, 0 failed.
+- Installed to `/usr/local/sbin/beyond1lte-bt-firmware` and `/etc/systemd/system/beyond1lte-bt-firmware.service` (no `/boot` changes); `systemd-analyze verify` exited 0; service enabled and active.
+- Idempotent start when already patched (`hci_revision=173`): exited 0 in 23 ms without rebinding.
+- Live forced reload (`beyond1lte-bt-firmware --force`): completed in 20 s; fresh `dmesg` recorded `BCM4362A2 'brcm/BCM4362A2.samsung,beyond1lte.hcd' Patch`, `BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]`, and `BCM4362A2 (000.017.017) build 0173`; `hci_revision=173`.
+- Post-reload `bluetoothctl`: controller `Powered: yes`, `bluetoothctl --timeout 8 scan on` reported `Discovery started`, 9 RSSI events, 13 devices listed (addresses omitted).
+- Post-reboot verification: not performed (standing no-reboot device-protection boundary on `mb013`); pending operator-authorized reboot test.
