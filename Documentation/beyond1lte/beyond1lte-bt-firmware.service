@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Load BCM Bluetooth patch firmware on beyond1lte
+After=local-fs.target sys-kernel-debug.mount
+Wants=sys-kernel-debug.mount
+Before=bluetooth.service bluetooth.target
+ConditionPathExists=/sys/bus/serial/drivers/hci_uart_bcm
+ConditionPathExistsGlob=/lib/firmware/brcm/BCM*.hcd
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=90
+ExecStart=/usr/local/sbin/beyond1lte-bt-firmware
+
+[Install]
+WantedBy=bluetooth.target multi-user.target
