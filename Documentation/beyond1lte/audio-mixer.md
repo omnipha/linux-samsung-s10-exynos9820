@@ -1,0 +1,180 @@
+# Galaxy S10 (`beyond1lte`) Audio Mixer Defaults, Capture Test, and MCLK2 Investigation
+
+This document details the ALSA mixer configuration, microphone capture verification, and MCLK2 device tree clock investigation for the Samsung Galaxy S10 (SM-G973F, `beyond1lte`).
+
+---
+
+## 1. Architecture and Mixer Baseline
+
+### Audio Subsystem Architecture
+- **Host Audio Engine**: Samsung Exynos 9820 ABOX audio subsystem (`18c00000.audio-probe`, `snd-soc-s10-abox`, `snd-soc-s10-mic`).
+- **Codec / Audio Hub**: Cirrus Logic CS47L93 Madera codec on SPI bus 2 (`spi2.0`, ALSA card 1: `S10Mic`).
+- **Speaker & Receiver Amplifiers**: Two Cirrus Logic CS35L41 digital smart amplifiers on I2C bus 38 (`hsi2c38`, ALSA card 0: `S10`):
+  - `0x40`: Bottom loudspeaker amplifier (`sound-name-prefix = "Bottom"`).
+  - `0x41`: Top earpiece receiver amplifier (`sound-name-prefix = "Receiver"`).
+
+### Cold Boot Baseline
+On a fresh boot without an active ALSA state file:
+- `Bottom Analog PCM Volume` defaults to `0` (range 0–20).
+- `Receiver Analog PCM Volume` defaults to `0` (range 0–20).
+- Hardware speaker playback is completely silent despite active PCM DMA streams.
+- Playback was verified owner-audible at `Bottom Analog PCM Volume = 14` (70%, +14.5 dB).
+- `Receiver Analog PCM Volume` is kept at `0` (safe default: +0.5 dB baseline / muted in mixer) to prevent earpiece distortion or excessive volume near the user's ear during loudspeaker playback.
+- On Card 1 (`S10Mic`), digital audio interface AIF1 transmission multiplexers (`AIF1TX1 Input 1` and `AIF1TX2 Input 1`) default to `'None'`, producing all-zero samples during capture.
+
+---
+
+## 2. Deliverables
+
+The following components are provided in `Documentation/beyond1lte/`:
+
+1. **`asound.state`**:
+   Standard ALSA state configuration file containing sane mixer levels for Card 0 (`state.S10`) and Card 1 (`state.S10Mic`). When placed in `/var/lib/alsa/asound.state`, standard ALSA state daemons (`alsa-restore.service` or `/etc/init.d/alsa`) automatically restore volume and routing at boot.
+
+2. **`beyond1lte-audio-default`**:
+   Idempotent POSIX shell script supporting both systemd and OpenRC environments:
+   - Sets Card 0 `Bottom Analog PCM` to `14`.
+   - Sets Card 0 `Receiver Analog PCM` to `0` (safe default).
+   - Routes Card 1 digital mics `IN3L` (DMIC1 / top mic) and `IN4L` (DMIC2 / bottom mic) to `AIF1TX1 Input 1` and `AIF1TX2 Input 1`.
+   - Options: `--status` (inspect current levels), `--force` (reapply), `--help`.
+
+3. **`beyond1lte-audio-default.service`**:
+   Systemd oneshot service unit ordered `After=sound.target alsa-restore.service` to enforce mixer defaults post-boot.
+
+4. **`beyond1lte-audio-default.openrc`**:
+   OpenRC service script for Alpine Linux / postmarketOS OpenRC distributions.
+
+5. **`test-beyond1lte-audio-default`**:
+   Mock-based unit test suite verifying argument parsing, status output, idempotency, force reapplication, card detection, and error handling (20 assertions).
+
+---
+
+## 3. Installation Guide
+
+### Systemd (as on `mb013`)
+```sh
+# 1. Install ALSA state file for automatic alsactl restore
+sudo cp Documentation/beyond1lte/asound.state /var/lib/alsa/asound.state
+sudo chmod 644 /var/lib/alsa/asound.state
+
+# 2. Install audio default helper
+sudo cp Documentation/beyond1lte/beyond1lte-audio-default /usr/local/sbin/beyond1lte-audio-default
+sudo chmod 755 /usr/local/sbin/beyond1lte-audio-default
+
+# 3. Install and enable systemd oneshot service
+sudo cp Documentation/beyond1lte/beyond1lte-audio-default.service /etc/systemd/system/
+sudo chmod 644 /etc/systemd/system/beyond1lte-audio-default.service
+sudo systemctl daemon-reload
+sudo systemctl enable beyond1lte-audio-default.service
+sudo systemctl start beyond1lte-audio-default.service
+
+# 4. Verify status
+/usr/local/sbin/beyond1lte-audio-default --status
+sudo systemctl status beyond1lte-audio-default.service
+```
+
+### OpenRC (Alpine / postmarketOS)
+```sh
+# 1. Install ALSA state file
+sudo cp Documentation/beyond1lte/asound.state /var/lib/alsa/asound.state
+sudo chmod 644 /var/lib/alsa/asound.state
+
+# 2. Install audio default helper
+sudo cp Documentation/beyond1lte/beyond1lte-audio-default /usr/local/sbin/beyond1lte-audio-default
+sudo chmod 755 /usr/local/sbin/beyond1lte-audio-default
+
+# 3. Install OpenRC service
+sudo cp Documentation/beyond1lte/beyond1lte-audio-default.openrc /etc/init.d/beyond1lte-audio-default
+sudo chmod 755 /etc/init.d/beyond1lte-audio-default
+sudo rc-update add beyond1lte-audio-default default
+sudo rc-service beyond1lte-audio-default start
+```
+
+---
+
+## 4. Microphone Capture Test (`hw:1,0`)
+
+### Test Specification
+- Hardware interface: `hw:1,0` (`card 1: S10Mic, device 0: S10 Microphones cs47l92-aif1-0`).
+- Test command:
+  ```sh
+  arecord -D hw:1,0 -f S16_LE -r 48000 -c 2 -d 3 /tmp/capture_test.wav
+  ```
+
+### Analysis & Results
+- **Unrouted Baseline**:
+  - `AIF1TX1 Input 1` = `'None'`
+  - `AIF1TX2 Input 1` = `'None'`
+  - Result: 288,000 samples recorded, 0 non-zero samples (0.00%). All samples were zero because the digital audio interface multiplexer was unassigned.
+
+- **Routed Capture (`IN3L` + `IN4L`)**:
+  - As defined in `sound/soc/samsung/snd-soc-s10-mic.c`, DAPM routes `IN3L` to `DMIC1` (powered by `MICBIAS1A` at 1.8V) and `IN4L` to `DMIC2` (powered by `MICBIAS1B` at 1.8V).
+  - Configured multiplexers:
+    ```sh
+    amixer -c 1 sset 'AIF1TX1 Input 1' 'IN3L'
+    amixer -c 1 sset 'AIF1TX2 Input 1' 'IN4L'
+    ```
+  - Sample Analysis (Python `wave` / `struct`):
+    - Format: Signed 16-bit Little Endian, Rate 48,000 Hz, Stereo, Duration 3.0 s.
+    - Total Frames: 144,000 (288,000 total samples across 2 channels).
+    - Total Non-zero Samples: **284,779 (98.88%)**.
+    - Channel 1 (top mic / DMIC1 / `IN3L`): **142,583 non-zero samples (99.02%)**, min = -504, max = 191.
+    - Channel 2 (bottom mic / DMIC2 / `IN4L`): **142,196 non-zero samples (98.75%)**, min = -523, max = 88.
+    - Total RMS Amplitude: 75.10.
+  - Driver / Hardware Verification:
+    - Kernel WDMA1 capture DMA active: `/sys/bus/platform/devices/soc@0:abox-mic-card/regs`:
+      `WDMA1_CTL=0x400920 STATUS=0xd00080 STR=0xe76b0000 END=0xe76c0000 PERIOD=0x1000 POINT=0xe76b0000 UAIF0_CTL=0x1000014 FMT=0x984f000 DIV=0x17f ROUTE1=0x8`
+    - GPB0 pad edge transitions: `gpb0 edges: 0 1792 0 0 0 final=0x0`.
+
+---
+
+## 5. Investigation: MCLK2 Warning vs DT `clocks`
+
+### Kernel Log Warning
+```text
+[    0.875991] madera spi2.0: Missing MCLK2, requires 32kHz clock
+```
+
+### Driver Analysis
+1. Source location: `drivers/mfd/madera-core.c:489-492`:
+   ```c
+   madera->mclk[MADERA_MCLK1].id = "mclk1";
+   madera->mclk[MADERA_MCLK2].id = "mclk2";
+   madera->mclk[MADERA_MCLK3].id = "mclk3";
+
+   ret = devm_clk_bulk_get_optional(madera->dev, ARRAY_SIZE(madera->mclk),
+                                    madera->mclk);
+   if (ret) {
+       dev_err(madera->dev, "Failed to get clocks: %d\n", ret);
+       return ret;
+   }
+
+   /* Not using devm_clk_get to prevent breakage of existing DTs */
+   if (!madera->mclk[MADERA_MCLK2].clk)
+       dev_warn(madera->dev, "Missing MCLK2, requires 32kHz clock\n");
+   ```
+2. Device Tree schema:
+   `Documentation/devicetree/bindings/mfd/cirrus,madera.yaml` specifies:
+   - `clocks`: Up to 3 clocks (`mclk1`, `mclk2`, `mclk3`).
+   - `clock-names`:
+     - `"mclk1"`: High quality audio reference clock.
+     - `"mclk2"`: Always-on 32kHz clock.
+     - `"mclk3"`: Secondary reference clock.
+
+### Device Tree State (`arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`)
+- In `cs47l93: codec@0`:
+  No `clocks` or `clock-names` properties are declared.
+- `devm_clk_bulk_get_optional` successfully returns 0 with `mclk[MADERA_MCLK2].clk = NULL`.
+- The driver issues `dev_warn()` to inform the user that no 32kHz clock was supplied via DT.
+
+### Clocking Architecture & Functional Impact
+- **Graceful handling**: Later in `madera_dev_init()` (`drivers/mfd/madera-core.c:717`), `clk_prepare_enable(madera->mclk[MADERA_MCLK2].clk)` is called. The CCF safely handles a `NULL` `struct clk *`, returning `0`.
+- **Runtime SYSCLK**: Audio streaming does not rely on `MCLK2`. In `snd-soc-s10-mic.c:239-245`, capture clocks the codec using internal FLL1 locked to `AIF1BCLK` (1.536 MHz BCLK supplied by ABOX UAIF0):
+  ```c
+  snd_soc_component_set_pll(codec->component, MADERA_FLL1_REFCLK,
+                            MADERA_CLK_SRC_AIF1BCLK, 1536000, 49152000);
+  snd_soc_component_set_sysclk(codec->component, MADERA_CLK_SYSCLK_1,
+                               MADERA_CLK_SRC_FLL1, 49152000, SND_SOC_CLOCK_IN);
+  ```
+- **Platform Clock Support**: On Samsung Exynos 9820, 32kHz sleep clocks originate from the S2MPS19 PMIC / RTC crystal. However, the mainline Exynos 9820 clock tree currently does not model or export an S2MPS19 32kHz clock provider node to DT.
+- **Conclusion**: The MCLK2 warning is **benign**. It documents the absence of a DT clock provider, but does not affect codec initialization, audio playback, or capture.

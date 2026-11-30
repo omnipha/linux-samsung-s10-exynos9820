@@ -1,0 +1,12 @@
+[Unit]
+Description=Set ALSA mixer defaults for beyond1lte
+After=sound.target alsa-restore.service
+ConditionPathExistsGlob=/dev/snd/control*
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=/usr/local/sbin/beyond1lte-audio-default
+
+[Install]
+WantedBy=sound.target multi-user.target
