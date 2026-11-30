@@ -1,0 +1,198 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Unit tests for Documentation/beyond1lte/beyond1lte-bt-firmware using mock
+# sysfs, debugfs and firmware directories under a temporary directory.
+
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT="$SCRIPT_DIR/beyond1lte-bt-firmware"
+
+PASS=0
+FAIL=0
+
+setup_env() {
+	TMP=$(mktemp -d "${TMPDIR:-/tmp}/beyond1lte-bt-test.XXXXXXXX")
+	SYS="$TMP/sys"
+	DBG="$TMP/debug"
+	FW="$TMP/fw"
+	RUN="$TMP/run"
+	mkdir -p \
+		"$SYS/bus/serial/devices/serial0-0/bluetooth/hci0" \
+		"$SYS/bus/serial/drivers/hci_uart_bcm" \
+		"$DBG/bluetooth/hci0" \
+		"$FW" \
+		"$RUN"
+	cat > "$SYS/bus/serial/devices/serial0-0/uevent" <<'EOF'
+DRIVER=hci_uart_bcm
+OF_NAME=bluetooth
+OF_FULLNAME=/soc@0/usi@108400c0/serial@10840000/bluetooth
+OF_COMPATIBLE_0=brcm,bcm4329-bt
+OF_COMPATIBLE_N=1
+EOF
+	ln -s "$SYS/bus/serial/devices/serial0-0" "$SYS/bus/serial/drivers/hci_uart_bcm/serial0-0"
+	: > "$SYS/bus/serial/drivers/hci_uart_bcm/bind"
+	: > "$SYS/bus/serial/drivers/hci_uart_bcm/unbind"
+	printf 'fake-hcd-payload\n' > "$FW/BCM4362A2.samsung,beyond1lte.hcd"
+	printf '0\n' > "$DBG/bluetooth/hci0/hci_revision"
+}
+
+cleanup_env() {
+	[ -n "${TMP:-}" ] && rm -rf "$TMP"
+	TMP=""
+}
+
+run_bt() {
+	BT_SYSFS_ROOT="$SYS" \
+	BT_DEBUGFS_ROOT="$DBG" \
+	BT_FW_DIRS="$FW" \
+	BT_RUN_DIR="$RUN" \
+	BT_TIMEOUT="${TEST_TIMEOUT:-5}" \
+	BT_POLL_INTERVAL="0.1" \
+	BT_UNBIND_SETTLE="0" \
+	"$SCRIPT" "$@"
+}
+
+assert_eq() {
+	desc=$1
+	got=$2
+	want=$3
+	if [ "$got" = "$want" ]; then
+		PASS=$((PASS + 1))
+		printf 'PASS: %s\n' "$desc"
+	else
+		FAIL=$((FAIL + 1))
+		printf 'FAIL: %s (got=%s, want=%s)\n' "$desc" "$got" "$want" >&2
+	fi
+}
+
+# Simulate kernel driver bind/unbind in the background when unbind/bind files are written.
+start_mock_kernel() {
+	target_rev=$1
+	delay_steps=${2:-2}
+	(
+		unbind_f="$SYS/bus/serial/drivers/hci_uart_bcm/unbind"
+		bind_f="$SYS/bus/serial/drivers/hci_uart_bcm/bind"
+		link="$SYS/bus/serial/drivers/hci_uart_bcm/serial0-0"
+		hci_dir="$SYS/bus/serial/devices/serial0-0/bluetooth/hci0"
+		rev_f="$DBG/bluetooth/hci0/hci_revision"
+		i=0
+		while [ "$i" -lt 80 ]; do
+			if [ -s "$unbind_f" ] && [ -L "$link" ]; then
+				rm -f "$link" "$rev_f"
+				rm -rf "$hci_dir"
+			fi
+			if [ -s "$bind_f" ] && [ ! -L "$link" ]; then
+				ln -s "$SYS/bus/serial/devices/serial0-0" "$link"
+				mkdir -p "$hci_dir"
+				step=0
+				while [ "$step" -lt "$delay_steps" ]; do
+					sleep 0.1
+					step=$((step + 1))
+				done
+				if [ -d "$DBG/bluetooth" ]; then
+					mkdir -p "$DBG/bluetooth/hci0"
+					printf '%s\n' "$target_rev" > "$rev_f"
+				fi
+				exit 0
+			fi
+			sleep 0.05
+			i=$((i + 1))
+		done
+	) &
+	MOCK_PID=$!
+}
+
+# Test 1: --status unpatched and patched
+setup_env
+out=$(run_bt --status)
+assert_eq "status detects unpatched" "$(printf '%s\n' "$out" | grep '^patched=')" "patched=no"
+assert_eq "status detects serial0-0" "$(printf '%s\n' "$out" | grep '^serdev=')" "serdev=serial0-0"
+printf '173\n' > "$DBG/bluetooth/hci0/hci_revision"
+out=$(run_bt --status)
+assert_eq "status detects patched 173" "$(printf '%s\n' "$out" | grep '^patched=')" "patched=yes"
+cleanup_env
+
+# Test 2: Idempotent skip when already patched (hci_revision=173)
+setup_env
+printf '173\n' > "$DBG/bluetooth/hci0/hci_revision"
+out=$(run_bt)
+assert_eq "already patched skips unbind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/unbind")" ""
+assert_eq "already patched skips bind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/bind")" ""
+cleanup_env
+
+# Test 3: Missing firmware refuses to unbind
+setup_env
+rm -f "$FW/BCM4362A2.samsung,beyond1lte.hcd"
+rc=0
+run_bt >/dev/null 2>&1 || rc=$?
+assert_eq "missing firmware exits non-zero" "$rc" "1"
+assert_eq "missing firmware does not write unbind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/unbind")" ""
+cleanup_env
+
+# Test 4: Unpatched (0) rebinds and waits for delayed hci_revision=173
+setup_env
+start_mock_kernel 173 3
+rc=0
+out=$(run_bt) || rc=$?
+wait "$MOCK_PID" 2>/dev/null || true
+assert_eq "unpatched rebind succeeds" "$rc" "0"
+assert_eq "unbind received serial0-0" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/unbind")" "serial0-0"
+assert_eq "bind received serial0-0" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/bind")" "serial0-0"
+assert_eq "stamp file created" "$(test -f "$RUN/beyond1lte-bt-firmware.done" && echo yes || echo no)" "yes"
+cleanup_env
+
+# Test 5: --force rebinds even when already patched
+setup_env
+printf '173\n' > "$DBG/bluetooth/hci0/hci_revision"
+start_mock_kernel 173 2
+rc=0
+out=$(run_bt --force) || rc=$?
+wait "$MOCK_PID" 2>/dev/null || true
+assert_eq "force rebind succeeds" "$rc" "0"
+assert_eq "force wrote unbind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/unbind")" "serial0-0"
+assert_eq "force wrote bind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/bind")" "serial0-0"
+cleanup_env
+
+# Test 6: Timeout fails cleanly if hci_revision stays 0
+setup_env
+start_mock_kernel 0 1
+TEST_TIMEOUT=2
+rc=0
+run_bt >/dev/null 2>&1 || rc=$?
+unset TEST_TIMEOUT
+wait "$MOCK_PID" 2>/dev/null || true
+assert_eq "timeout when rev stays 0 exits 1" "$rc" "1"
+cleanup_env
+
+# Test 7: Debugfs unavailable fallback uses stamp file for idempotency
+setup_env
+rm -rf "$DBG/bluetooth"
+start_mock_kernel 0 1
+rc=0
+run_bt >/dev/null || rc=$?
+wait "$MOCK_PID" 2>/dev/null || true
+assert_eq "no-debugfs first run succeeds" "$rc" "0"
+: > "$SYS/bus/serial/drivers/hci_uart_bcm/unbind"
+: > "$SYS/bus/serial/drivers/hci_uart_bcm/bind"
+rc=0
+run_bt >/dev/null || rc=$?
+assert_eq "no-debugfs second run skips via stamp" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/unbind")" ""
+cleanup_env
+
+# Test 8: Already unbound serdev binds directly without unbind
+setup_env
+rm -f "$SYS/bus/serial/drivers/hci_uart_bcm/serial0-0" "$DBG/bluetooth/hci0/hci_revision"
+rm -rf "$SYS/bus/serial/devices/serial0-0/bluetooth/hci0"
+start_mock_kernel 173 2
+rc=0
+run_bt >/dev/null || rc=$?
+wait "$MOCK_PID" 2>/dev/null || true
+assert_eq "already unbound binds directly" "$rc" "0"
+assert_eq "already unbound does not write unbind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/unbind")" ""
+assert_eq "already unbound writes bind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/bind")" "serial0-0"
+cleanup_env
+
+printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

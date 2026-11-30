@@ -1,0 +1,271 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# beyond1lte-bt-firmware - Load BCM4375 Bluetooth patch firmware after rootfs mount.
+#
+# On Samsung Galaxy S10 (SM-G973F, beyond1lte), CONFIG_BT_HCIUART_BCM=y probes
+# serial0-0 in early boot before switch_root. Without a device-private .hcd blob
+# baked into the initramfs, btbcm falls back to unpatched ROM firmware (build 0000).
+#
+# This helper checks whether the controller is still running unpatched ROM
+# firmware (hci_revision == 0) once rootfs firmware is available, and if so
+# unbinds and rebinds the serdev device on hci_uart_bcm so btbcm downloads the
+# patch from /lib/firmware/brcm/ (for example build 0173 on SEMCO BCM4375B1).
+#
+# No firmware blobs, BD/MAC addresses or serial numbers are read or printed.
+
+set -eu
+
+PROG="beyond1lte-bt-firmware"
+BT_SYSFS_ROOT="${BT_SYSFS_ROOT:-/sys}"
+BT_DEBUGFS_ROOT="${BT_DEBUGFS_ROOT:-/sys/kernel/debug}"
+BT_FW_DIRS="${BT_FW_DIRS:-/lib/firmware/brcm:/usr/lib/firmware/brcm}"
+BT_RUN_DIR="${BT_RUN_DIR:-/run}"
+BT_SERDEV="${BT_SERDEV:-}"
+BT_TIMEOUT="${BT_TIMEOUT:-60}"
+BT_POLL_INTERVAL="${BT_POLL_INTERVAL:-1}"
+BT_UNBIND_SETTLE="${BT_UNBIND_SETTLE:-1}"
+BT_DRIVER_NAME="hci_uart_bcm"
+BT_OF_COMPAT="brcm,bcm4329-bt"
+
+FORCE=0
+STATUS_ONLY=0
+
+log() {
+	printf '%s: %s\n' "$PROG" "$*"
+}
+
+err() {
+	printf '%s: ERROR: %s\n' "$PROG" "$*" >&2
+}
+
+usage() {
+	cat <<EOF
+Usage: $PROG [--status] [--force] [--help]
+
+Load BCM Bluetooth patch firmware on beyond1lte by rebinding hci_uart_bcm
+after rootfs mount when the controller is still on unpatched ROM build 0000.
+
+Options:
+  --status  Print controller/firmware patch state and exit without changes.
+  --force   Rebind even if hci_revision is already non-zero.
+  --help    Show this help message.
+
+Environment overrides (optional):
+  BT_SERDEV         Explicit serdev device name (default: auto-detect, e.g. serial0-0)
+  BT_FW_DIRS        Colon-separated firmware search dirs (default: /lib/firmware/brcm:/usr/lib/firmware/brcm)
+  BT_TIMEOUT        Seconds to wait for patched hci_revision after bind (default: 60)
+EOF
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+find_serdev() {
+	if [ -n "$BT_SERDEV" ]; then
+		if [ -d "$BT_SYSFS_ROOT/bus/serial/devices/$BT_SERDEV" ]; then
+			printf '%s\n' "$BT_SERDEV"
+			return 0
+		fi
+		return 1
+	fi
+
+	# Prefer serial0-0 when it matches the Broadcom BT serdev node.
+	if [ -r "$BT_SYSFS_ROOT/bus/serial/devices/serial0-0/uevent" ]; then
+		if grep -qx "OF_COMPATIBLE_0=$BT_OF_COMPAT" \
+			"$BT_SYSFS_ROOT/bus/serial/devices/serial0-0/uevent" 2>/dev/null || \
+		   grep -qx "DRIVER=$BT_DRIVER_NAME" \
+			"$BT_SYSFS_ROOT/bus/serial/devices/serial0-0/uevent" 2>/dev/null; then
+			printf 'serial0-0\n'
+			return 0
+		fi
+	fi
+
+	for dev in "$BT_SYSFS_ROOT/bus/serial/devices"/*; do
+		[ -r "$dev/uevent" ] || continue
+		if grep -qx "OF_COMPATIBLE_0=$BT_OF_COMPAT" "$dev/uevent" 2>/dev/null || \
+		   grep -qx "DRIVER=$BT_DRIVER_NAME" "$dev/uevent" 2>/dev/null; then
+			basename "$dev"
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+find_firmware() {
+	old_ifs=$IFS
+	IFS=:
+	for dir in $BT_FW_DIRS; do
+		[ -d "$dir" ] || continue
+		for name in \
+			BCM4362A2.samsung,beyond1lte.hcd \
+			BCM4362A2.hcd \
+			BCM.samsung,beyond1lte.hcd \
+			BCM.hcd; do
+			if [ -f "$dir/$name" ] && [ -r "$dir/$name" ] && [ -s "$dir/$name" ]; then
+				IFS=$old_ifs
+				printf '%s\n' "$dir/$name"
+				return 0
+			fi
+		done
+	done
+	IFS=$old_ifs
+	return 1
+}
+
+find_hci() {
+	serdev=$1
+	for hci_path in "$BT_SYSFS_ROOT/bus/serial/devices/$serdev/bluetooth"/hci*; do
+		if [ -d "$hci_path" ]; then
+			basename "$hci_path"
+			return 0
+		fi
+	done
+	return 1
+}
+
+read_hci_revision() {
+	hci=$1
+	rev_file="$BT_DEBUGFS_ROOT/bluetooth/$hci/hci_revision"
+	if [ -r "$rev_file" ]; then
+		rev=$(cat "$rev_file" 2>/dev/null | tr -d '[:space:]') || return 1
+		if is_uint "$rev"; then
+			printf '%s\n' "$rev"
+			return 0
+		fi
+	fi
+	return 1
+}
+
+debugfs_bt_available() {
+	[ -d "$BT_DEBUGFS_ROOT/bluetooth" ]
+}
+
+for arg in "$@"; do
+	case "$arg" in
+		--force) FORCE=1 ;;
+		--status) STATUS_ONLY=1 ;;
+		--help|-h)
+			usage
+			exit 0
+			;;
+		*)
+			err "unknown argument: $arg"
+			usage >&2
+			exit 2
+			;;
+	esac
+done
+
+SERDEV=$(find_serdev || true)
+FW_PATH=$(find_firmware || true)
+HCI_DEV=""
+HCI_REV=""
+
+if [ -n "$SERDEV" ]; then
+	HCI_DEV=$(find_hci "$SERDEV" || true)
+	if [ -n "$HCI_DEV" ]; then
+		HCI_REV=$(read_hci_revision "$HCI_DEV" || true)
+	fi
+fi
+
+if [ "$STATUS_ONLY" -eq 1 ]; then
+	PATCHED="unknown"
+	if is_uint "$HCI_REV"; then
+		if [ "$HCI_REV" -gt 0 ]; then
+			PATCHED="yes"
+		else
+			PATCHED="no"
+		fi
+	fi
+	printf 'serdev=%s\n' "${SERDEV:-none}"
+	printf 'hci=%s\n' "${HCI_DEV:-none}"
+	printf 'firmware=%s\n' "${FW_PATH:-missing}"
+	printf 'hci_revision=%s\n' "${HCI_REV:-unavailable}"
+	printf 'patched=%s\n' "$PATCHED"
+	exit 0
+fi
+
+if [ -z "$SERDEV" ]; then
+	err "no Broadcom Bluetooth serdev device ($BT_OF_COMPAT / $BT_DRIVER_NAME) found under $BT_SYSFS_ROOT/bus/serial/devices"
+	exit 1
+fi
+
+DRIVER_DIR="$BT_SYSFS_ROOT/bus/serial/drivers/$BT_DRIVER_NAME"
+if [ ! -w "$DRIVER_DIR/bind" ] || [ ! -w "$DRIVER_DIR/unbind" ]; then
+	err "driver bind/unbind not writable under $DRIVER_DIR (run as root)"
+	exit 1
+fi
+
+if [ -z "$FW_PATH" ]; then
+	err "no Broadcom .hcd patch firmware found in $BT_FW_DIRS; refusing to unbind $SERDEV"
+	err "install device-private firmware as /lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd"
+	exit 1
+fi
+
+STAMP_FILE="$BT_RUN_DIR/$PROG.done"
+
+if [ "$FORCE" -eq 0 ]; then
+	if is_uint "$HCI_REV" && [ "$HCI_REV" -gt 0 ]; then
+		log "$HCI_DEV on $SERDEV already patched (hci_revision=$HCI_REV); skipping rebind"
+		exit 0
+	fi
+	if ! debugfs_bt_available && [ -n "$HCI_DEV" ] && [ -f "$STAMP_FILE" ]; then
+		log "$HCI_DEV on $SERDEV already rebound this boot ($STAMP_FILE present); skipping"
+		exit 0
+	fi
+fi
+
+log "rebinding $SERDEV on $BT_DRIVER_NAME using $(basename "$FW_PATH") (previous hci=${HCI_DEV:-none}, hci_revision=${HCI_REV:-unavailable})"
+
+if [ -e "$DRIVER_DIR/$SERDEV" ]; then
+	printf '%s' "$SERDEV" > "$DRIVER_DIR/unbind"
+	waited=0
+	while [ -e "$DRIVER_DIR/$SERDEV" ]; do
+		if [ "$waited" -ge 10 ]; then
+			err "timed out waiting for $SERDEV to unbind from $BT_DRIVER_NAME"
+			exit 1
+		fi
+		sleep "$BT_POLL_INTERVAL"
+		waited=$((waited + 1))
+	done
+	if [ "$BT_UNBIND_SETTLE" != "0" ]; then
+		sleep "$BT_UNBIND_SETTLE"
+	fi
+fi
+
+printf '%s' "$SERDEV" > "$DRIVER_DIR/bind"
+
+# Wait for btbcm patchram upload (~19 s over UART on beyond1lte) and controller
+# re-initialization. Note: hci_debugfs_create_common() creates hci_revision only
+# after hdev->setup() (btbcm_setup_patchram) finishes.
+elapsed=0
+new_hci=""
+new_rev=""
+while [ "$elapsed" -le "$BT_TIMEOUT" ]; do
+	new_hci=$(find_hci "$SERDEV" || true)
+	if [ -n "$new_hci" ]; then
+		if debugfs_bt_available; then
+			new_rev=$(read_hci_revision "$new_hci" || true)
+			if is_uint "$new_rev" && [ "$new_rev" -gt 0 ]; then
+				: > "$STAMP_FILE" 2>/dev/null || true
+				log "$new_hci on $SERDEV ready (hci_revision=$new_rev, firmware=$(basename "$FW_PATH"))"
+				exit 0
+			fi
+		else
+			: > "$STAMP_FILE" 2>/dev/null || true
+			log "$new_hci on $SERDEV rebound (debugfs unavailable; verify build in dmesg)"
+			exit 0
+		fi
+	fi
+	sleep "$BT_POLL_INTERVAL"
+	elapsed=$((elapsed + 1))
+done
+
+err "timed out after ${BT_TIMEOUT}s waiting for patched firmware on $SERDEV (hci=${new_hci:-none}, hci_revision=${new_rev:-unavailable})"
+exit 1
