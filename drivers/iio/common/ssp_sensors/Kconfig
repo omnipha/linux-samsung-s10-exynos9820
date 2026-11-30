@@ -24,4 +24,16 @@ config IIO_SSP_SENSORHUB
 	  To compile this driver as a module, choose M here: the
 	  module will be called sensorhub.
 
+config IIO_SSP_BCM477X
+	tristate "Broadcom BCM4773/BCM47752 SPI SSI sensor hub / GNSS transport"
+	depends on SPI
+	help
+	  Transport driver for the Broadcom BCM4773/BCM47752 GNSS receiver
+	  and Cortex-M4 sensor hub over SPI using the Broadcom SSI streaming
+	  protocol. Exposes /dev/ttyBCM and sysfs controls for standby power
+	  enable (gps-pwr-en) and handshake lines.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ssp_bcm477x.
+
 endmenu
