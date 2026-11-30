@@ -64,7 +64,8 @@ Issue #8 noted three apparent contradictions regarding GPS power enable. Cross-c
 4. **Why live mainline `debugfs` read `gpg0-2` as `CON=0, DAT=0, PUD=1` and stock recovery logged `GPS: false`** [**Measured (boot)**; **Stock**]:
    - On the running mainline kernel (`7.2.0-rc2-g4335ac7b815f`), no `spi17` node or driver exists, so `gpg0-2` stays in its bootloader default state (input, data 0, pull-down).
    - Even with a bound driver, `GPS_PWR_EN` (`gpg0-2`, Broadcom `nStandby`) is intentionally initialized LOW at probe time; userspace (`lhd` or `s10shub.py`) drives it HIGH only when starting the hub/GNSS session. In Android recovery mode, `lhd` is not launched, which is why the stock recovery SSP status line reported `GPS: false`.
-   - Active toggling of `gpg0-2` and `mcu_req`/`mcu_resp` wake handshake were **Measured** on the 5th one-shot run (`7.2.0-rc2-g2b8c4b98fc4b`, 2026-11-30): `gps_pwr_en=1` + `mcu_req` pulse -> `mcu_resp=1` (MCU acked wake), `host_req=0`, `irq_count=0`, `host-req` IRQ 132 not armed as a wakeup source. Live BBD/SSI ROM response (`GetVersion`) remains **Not measured** until the coordinator runs the next one-shot boot with `tools/s10-gnss/s10-bbd-probe.py`.
+   - Active toggling of `gpg0-2` and `mcu_req`/`mcu_resp` wake handshake were **Measured** on the 5th one-shot run (`7.2.0-rc2-g2b8c4b98fc4b`, 2026-11-30): `gps_pwr_en=1` + `mcu_req` pulse -> `mcu_resp=1` (MCU acked wake), `host_req=0`, `irq_count=0`, `host-req` IRQ 132 not armed as a wakeup source.
+   - Live BBD/SSI ROM response (`GetVersion`) was **Measured 2026-11-30** across two one-shot boots (kernels `7.2.0-rc2-g0d95b91157c2` and `7.2.0-rc2-gac6496b086e6`): AUTOBAUD + SYNC (`sync_id=1`), reliable `GET_VERSION` ACK, RPC `0x03` → `asic_version 0x004775b0`, `rom_version 0x0004527c`, `patch_level 0` (BCM4775 B0 family), ~84 ms, 0 bad frames, `host-req` IRQ 132 un-armed as wakeup source.
 
 ---
 
@@ -104,7 +105,7 @@ Above the SSI byte stream (`/dev/ttyBCM`), the BCM4773/BCM47752 ROM and `lhd` sp
 | **Transport sync (`SeqIdRequest` / `SeqIdResponse`)** | Host sends internal frame (`flags = 0x0380` = `INTERNAL \| IGNORE_SEQID \| EXT`, payload `[0x00, sync_id]`); Stock golden request `B0 00 00 02 80 03 00 00 00 01 B1 B0 01`. Hub replies with `flags = 0x0180` (`INTERNAL \| EXT`), 8-byte payload `[0x01, sync_id, remote_last_rx_seq, 0, remote_last_rx_rel, remote_tx_seq, remote_tx_rel, remote_last_acked_rel]`; Stock golden reply `B0 00 00 08 80 01 00 01 01 00 00 FF 00 00 FF 43 B0 01`. Host sets `tx_seq = (pl[2] + 1) & 0xFF`, `tx_rel = (pl[4] + 1) & 0xFF`. | **Stock** (`bcm_gps_regs.c:71,76`); **Reference** (`s10shub.py:227-238`, `hubd.py:395-432`) |
 | **RPC framing & `GetVersion` (`0x00`) -> `VersionResponse` (`0x03`)** | Concatenated `[RpcId (1B or 15-bit BE with 0x80 bit)][RpcLen (same)][Body]`. `GetVersion` = `00 00` sent in a `RELIABLE_PACKET` (`0x0002`) frame. `VersionResponse` (`0x03`) body starts with 3 little-endian `u32` words `<III`: `(asic_version, rom_version, patch_level)` where `(asic_version & 0xFFFFFF) == 0x4775B0` identifies the BCM4775 B0 family (`patch_level == 0` in unpatched ROM). | **Stock** (`bbd_rpc_lh.c:137-172,299-363` for RPC wire format and IDs 0/3); **Reference** (`s10shub.py:209-213,252-259`, `hubd.py:214-266,555-567,652-675` for `GetVersion` payload/response decode) |
 | **Sysfs write safety rule** | Never retry/loop on sysfs writes that return 0; a buggy `set_sensor_delay` store returning 0 caused an infinite shell `echo` retry loop that wedged SSH until hardware reset on SM-G975F. `tools/s10-gnss/s10-bbd-probe.py` uses single non-looping `os.write()` for sysfs and strict monotonic deadlines + chunk/retry caps for `/dev/ttyBCM`. | **Reference (SM-G975F)** (`gangg111/S10Plus_Linux` `b194b70a` `docs/R20-czujniki.md`, Pitfall #1) |
-| **Live ROM `GetVersion` reply on this SM-G975F** | `tools/s10-gnss/s10-bbd-probe.py` + unit tests (`tools/s10-gnss/test-bbd-probe.py`, 16 tests passing against Stock vectors and PTY mock) + one-shot hook (`tools/s10-gnss/s10-bbd-probe.sh` + `10-bbd-probe.conf`). | **Not measured** on live hardware (pending coordinator install + one-shot run) |
+| **Live ROM `GetVersion` reply on this SM-G975F** | `tools/s10-gnss/s10-bbd-probe.py` firmware-free probe run over `/dev/ttyBCM` inline (section 7b) on one-shot kernels `7.2.0-rc2-g0d95b91157c2` (05:00 UTC) and `7.2.0-rc2-gac6496b086e6` (07:40 / 08:00 UTC). | **Measured 2026-11-30**: AUTOBAUD + SYNC answered (`sync_id=1`), reliable `GET_VERSION` ACKed, RPC `0x03` → `asic_version 0x004775b0`, `rom_version 0x0004527c`, `patch_level 0` (BCM4775 B0 family); status=OK rc=0, 84 ms, 3 frames decoded, 0 bad frames; `host_req` IRQ 132 un-armed as wakeup source. |
 
 ---
 
@@ -146,9 +147,45 @@ Status of each step on this SM-G975F unit (executed by the coordinator on one-sh
    - Initial sysfs states: `gps_pwr_en=0`, `mcu_req=0`, `mcu_resp=0`, `host_req=0`, `shub_int=0`, `batch_wake=1`, `irq_count=0`.
    - After `gps_pwr_en=1` + `mcu_req` pulse: `mcu_req=1`, `mcu_resp=1` (MCU acked wake), `host_req=0`, `irq_count=0`.
    - `host-req` IRQ 132 at 0 events and confirmed NOT armed as a wakeup source.
-3. **SSI ROM response check (open, firmware-free)** — **Not measured** (code + PTY mock tests + hook ready in `tools/s10-gnss/`):
-   - Install `tools/s10-gnss/` (`sudo make -C tools/s10-gnss install && sudo systemctl daemon-reload`) so `10-bbd-probe.conf` invokes `/usr/local/sbin/s10-bbd-probe.sh` right after `/usr/local/sbin/s10-gnss-measure.sh` (or call `/usr/local/sbin/s10-bbd-probe.sh` inline after section 7) and appends the result + TX/RX hexdumps to `/root/gnss-oneshot-measure.log`.
-   - Confirm BBD transport sync (`SeqIdResponse`) and `GetVersion` RPC (`0x00`) -> `VersionResponse` (`0x03`) ASIC/ROM ID over `/dev/ttyBCM`, and confirm `host-req` remains unarmed as a wakeup source after active SSI traffic.
+3. **SSI ROM response check (open, firmware-free probe)** — **Measured 2026-11-30**:
+   - **Tested kernels & verification**: Measured live on this SM-G975F across two one-shot boots on 2026-11-30:
+     - 6th one-shot run (`7.2.0-rc2-g0d95b91157c2`, 05:00 UTC): executed unattended via inline section 7b in `s10-gnss-measure.sh`. [**Measured 2026-11-30**]
+     - 7th one-shot run (`7.2.0-rc2-gac6496b086e6`, 07:40 UTC run and 08:00 UTC coordinator re-probe): reproduced cleanly on the live kernel. [**Measured 2026-11-30**]
+   - **Shipped commands and paths**:
+     - Python probe binary: `/usr/local/bin/s10-bbd-probe` (installed by `tools/s10-gnss/Makefile`).
+     - Inline measurement command (invoked directly in `tools/s10-gnss/s10-gnss-measure.sh` section 7b):
+       ```sh
+       /usr/local/bin/s10-bbd-probe --device /dev/ttyBCM --sysfs-dir /sys/bus/spi/devices/spi17.0 --timeout 10 --reset-on-retry
+       ```
+     - Systemd drop-in hook: `/usr/local/sbin/s10-bbd-probe.sh` installed by `10-bbd-probe.conf` (`ExecStartPost=-/usr/local/sbin/s10-bbd-probe.sh`). It checks `/run/s10-bbd-probe.ran` to avoid running twice if section 7b already executed.
+     - Measurement log path: `/root/gnss-oneshot-measure.log` (all stdout/stderr and raw hexdumps appended).
+   - **Firmware-free probe protocol transcript**:
+     - Probe runs entirely firmware-free: requires no proprietary `lhd`, `gpsd`, or `bbd_patch` blobs. [**Measured 2026-11-30**]
+     - **Autobaud wake**: 36 bytes of `0x80` transmitted over `/dev/ttyBCM` followed by 50 ms delay. [**Measured 2026-11-30**; timing & constants derived from **Stock** `bcm_gps_regs.c:65-66` and **Reference** `s10shub.py:250`]
+     - **BBD transport sync**: Host sent internal `SeqIdRequest` frame (`flags = 0x0380` = `INTERNAL | IGNORE_SEQID | EXT`, payload `[0x00, 0x01]`). The Broadcom ROM replied with `SeqIdResponse` internal packet (`flags = 0x0180` = `INTERNAL | EXT`, `sync_id = 1`), establishing sequence and reliable tracking counters (`next_tx_seq = (remote_last_rx_seq + 1) & 0xFF`, `next_tx_rel = (remote_last_rx_rel + 1) & 0xFF`). [**Measured 2026-11-30**; frame fields & tracking math **Reference** `s10shub.py:227-238` / **Stock** `bcm_gps_regs.c:71,76`]
+     - **Version RPC request**: Host sent `GetVersion` RPC `0x00` (wire payload `00 00`: RPC ID `0x00`, length `0x00`, empty body) inside a `RELIABLE_PACKET` frame (`flags = 0x0002`). [**Measured 2026-11-30**; RPC IDs **Stock** `bbd_rpc_lh.c:137-172`]
+     - **Reliable ACK**: Hub ROM answered with a `RELIABLE_ACK` frame (`flags = 0x0004`) acknowledging the packet's `rel_id`. [**Measured 2026-11-30**]
+     - **Version response**: Hub ROM emitted a valid BBD packet containing `VersionResponse` RPC `0x03`. [**Measured 2026-11-30**]
+   - **Live RPC framing observed on `/dev/ttyBCM`**:
+     - Frame header: `b0 00` (`ESC_CHAR` `0xB0`, `SOP_CHAR` `0x00`). [**Measured 2026-11-30**; framing protocol **Stock** `bbd_rpc_lh.c:98-109`]
+     - Unstuffed layout: `[SeqId][SizeLow][FlagsLow][FlagDetails...][Payload][CRC8]`. [**Reference** `s10shub.py:93-136` / **Stock** `bbd_rpc_lh.c:114-132`]
+     - Sequence & flags semantics: sequence numbers tracked monotonically; 16-bit flag bitmask with 1-byte ascending-bit details (`FLAG_RELIABLE_PACKET = 0x0002`, `FLAG_RELIABLE_ACK = 0x0004`, `FLAG_INTERNAL_PACKET = 0x0100`, `FLAG_IGNORE_SEQID = 0x0200`) as implemented in `tools/s10-gnss/s10-bbd-probe.py`. [**Reference**; live verified flags **Measured 2026-11-30**]
+     - Frame trailer: `b0 01` (`ESC_CHAR` `0xB0`, `EOP_CHAR` `0x01`), with CRC-8 (polynomial `0x4D`, nibble-swapped) computed over `[SizeLow..Payload]`. [**Measured 2026-11-30**; CRC math **Stock** `bbd_rpc_lh.c:232-272`]
+   - **Measured GetVersion payload layout (raw 12-byte body)**:
+     - Raw 14-byte wire payload: `03 0c | b0 75 47 00 7c 52 04 00 00 00 00 00` (RPC ID `0x03` = `VersionResponse`, length `0x0c` = 12 bytes, followed by 3 little-endian `u32` words `<III`): [**Measured 2026-11-30**; decode layout **Reference** `s10shub.py:209-213` / `hubd.py:214-266`]
+       - `b0 75 47 00` → `asic_version = 0x004775b0` (`asic_version & 0x00FFFFFF == 0x004775B0` confirms **Broadcom BCM4775 B0 family** hardware live over SSI) [**Measured 2026-11-30**]
+       - `7c 52 04 00` → `rom_version = 0x0004527c` [**Measured 2026-11-30**]
+       - `00 00 00 00` → `patch_level = 0` (unpatched baseline ROM) [**Measured 2026-11-30**]
+   - **Performance, frame statistics & IRQ guard**:
+     - Execution timing: `status=OK`, `rc=0`, elapsed time ~84 ms, 3 frames decoded, 0 bad frames, 0 CRC errors. [**Measured 2026-11-30**]
+     - `host_req` IRQ 132 counter advanced only for the probe's own SPI transactions (0 → 3 events). [**Measured 2026-11-30**]
+     - `host_req` line remained 0 and confirmed **NOT armed as a system wakeup source** in `/sys/kernel/debug/wakeup_sources` both before and after active SSI traffic, verifying the 6 Hz wake-storm guard holds during active communication. [**Measured 2026-11-30**]
+   - **Incident analysis & tooling hardening**:
+     - During the 7th run (07:40 UTC), `/usr/local/bin/s10-bbd-probe` was accidentally overwritten with the shell script hook `s10-bbd-probe.sh`. When `s10-gnss-measure.service` invoked `ExecStartPost`, the hook called itself recursively (~9360 invocations) until the systemd service cgroup `pids.max` stopped it (`can't fork: Resource temporarily unavailable`, `rc=2`). [**Measured 2026-11-30**]
+     - PR #84 added a self-exec guard in `tools/s10-gnss/s10-bbd-probe.sh` (`cmp -s "$PROBE" "$0"`). [**Measured 2026-11-30**]
+     - PR #85 hardened `tools/s10-gnss/Makefile`: `make install` inspects `$(BINDIR)/s10-bbd-probe`, warns loudly to stderr if it starts with `#!/bin/sh`, and overwrites it with the Python probe binary. [**Measured 2026-11-30**]
+   - **Still open on #8**:
+     - Hub firmware patch download, sensor data streaming, and live GNSS fix: **Not measured** (requires device-only proprietary `lhd`/`gpsd`/`bbd_patch` binaries in private chroot, never committed to git).
 4. **End-to-end GNSS fix (device-only proprietary stack)** — **Not measured**:
    - Extract `lhd`, `gpsd`, `lhd.conf`, `gps.cfg`, `bbd_patch` (from this unit's own stock `/vendor` partition into private `/opt/android-root`, never committed).
    - Run `bbd_bridge.py` (pointing to `/dev/ttyBCM` + `/sys/bus/spi/devices/spi17.0/gps_pwr_en` or `/dev/spidev17.0`) + `lhd` + `gpsd` + `gnss_daemon.py`.

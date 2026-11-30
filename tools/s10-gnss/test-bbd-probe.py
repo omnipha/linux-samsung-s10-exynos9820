@@ -544,5 +544,72 @@ class TestPtyMockProbe(unittest.TestCase):
             os.unlink(log_path)
 
 
+class TestInstallAndGuard(unittest.TestCase):
+    def test_oneshot_shell_hook_refuses_to_exec_self(self):
+        hook_path = PROBE_PATH.parent / "s10-bbd-probe.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_probe = Path(tmpdir) / "s10-bbd-probe"
+            fake_probe.write_text(hook_path.read_text(encoding="utf-8"), encoding="utf-8")
+            fake_probe.chmod(0o755)
+
+            log_path = Path(tmpdir) / "measure.log"
+            env = dict(os.environ)
+            env.update(
+                {
+                    "GNSS_MEASURE_LOG": str(log_path),
+                    "GNSS_TTY_DEV": "/dev/null",
+                    "GNSS_BBD_PROBE": str(fake_probe),
+                    "GNSS_SKIP_MODPROBE": "1",
+                    "GNSS_BBD_FORCE": "1",
+                    "GNSS_BBD_RAN_MARKER": str(Path(tmpdir) / "marker"),
+                }
+            )
+            proc = subprocess.run(
+                ["/bin/sh", str(hook_path)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", proc.stdout + proc.stderr)
+            self.assertIn("is a copy of this hook, not the python probe", proc.stdout + proc.stderr)
+
+    def test_makefile_install_warns_and_overwrites_shell_script(self):
+        makefile_dir = PROBE_PATH.parent
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bindir = Path(tmpdir) / "bin"
+            bindir.mkdir(parents=True)
+            target = bindir / "s10-bbd-probe"
+            target.write_text("#!/bin/sh\necho I AM SHELL\nexit 1\n", encoding="utf-8")
+            target.chmod(0o755)
+
+            proc = subprocess.run(
+                [
+                    "make",
+                    "-C",
+                    str(makefile_dir),
+                    "install",
+                    f"DESTDIR={tmpdir}",
+                    "PREFIX=",
+                    "BINDIR=/bin",
+                    "SBINDIR=/sbin",
+                    "SYSTEMD_DROPIN_DIR=/systemd",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("WARNING:", proc.stderr)
+            self.assertIn("already exists as a shell script", proc.stderr)
+
+            content = target.read_text(encoding="utf-8")
+            self.assertTrue(content.startswith("#!/usr/bin/env python3") or "BBD" in content)
+            self.assertNotIn("I AM SHELL", content)
+
+
 if __name__ == "__main__":
     unittest.main()

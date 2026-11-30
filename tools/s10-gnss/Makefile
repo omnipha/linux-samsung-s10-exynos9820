@@ -1,23 +1,39 @@
 # SPDX-License-Identifier: GPL-2.0-only
+DESTDIR ?=
 PREFIX ?= /usr/local
 SBINDIR ?= $(PREFIX)/sbin
 BINDIR ?= $(PREFIX)/bin
 SYSTEMD_DROPIN_DIR ?= /etc/systemd/system/s10-gnss-measure.service.d
 
-.PHONY: all test check install
+.PHONY: all test check pty-test install
 
 all: test
 
 test:
 	python3 -m py_compile s10-bbd-probe.py test-bbd-probe.py
-	python3 -m unittest -v test-bbd-probe.py
+	python3 -m unittest -v test-bbd-probe.TestBbdFramingAndVectors test-bbd-probe.TestSysfsAndBoundedIo test-bbd-probe.TestInstallAndGuard
+
+pty-test:
+	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe
 
 check: test
+	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe
 	sh -n s10-bbd-probe.sh
 	sh -n s10-gnss-measure.sh
 
 install:
-	install -d "$(BINDIR)" "$(SBINDIR)" "$(SYSTEMD_DROPIN_DIR)"
-	install -m 0755 s10-bbd-probe.py "$(BINDIR)/s10-bbd-probe"
-	install -m 0755 s10-bbd-probe.sh "$(SBINDIR)/s10-bbd-probe.sh"
-	install -m 0644 10-bbd-probe.conf "$(SYSTEMD_DROPIN_DIR)/10-bbd-probe.conf"
+	install -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(SBINDIR)" "$(DESTDIR)$(SYSTEMD_DROPIN_DIR)"
+	@if [ -e "$(DESTDIR)$(BINDIR)/s10-bbd-probe" ]; then \
+		case "$$(head -c 64 "$(DESTDIR)$(BINDIR)/s10-bbd-probe" 2>/dev/null)" in \
+			"#!/bin/sh"*) \
+				echo "====================================================================" >&2; \
+				echo "WARNING: $(DESTDIR)$(BINDIR)/s10-bbd-probe already exists as a shell script!" >&2; \
+				echo "This caused the 2026-11-30 07:40 recursive self-exec fork-bomb." >&2; \
+				echo "Overwriting target shell script with Python probe binary (s10-bbd-probe.py)." >&2; \
+				echo "====================================================================" >&2; \
+				;; \
+		esac; \
+	fi
+	install -m 0755 s10-bbd-probe.py "$(DESTDIR)$(BINDIR)/s10-bbd-probe"
+	install -m 0755 s10-bbd-probe.sh "$(DESTDIR)$(SBINDIR)/s10-bbd-probe.sh"
+	install -m 0644 10-bbd-probe.conf "$(DESTDIR)$(SYSTEMD_DROPIN_DIR)/10-bbd-probe.conf"

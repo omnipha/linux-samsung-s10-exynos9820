@@ -20,10 +20,11 @@ See [Documentation/beyond2lte/gnss-bcm4773.md](../../Documentation/beyond2lte/gn
   - Transport framing delimiters (`B0 00` SOP, `B0 01` EOP), byte stuffing (`0xB0 -> B0 03`, `0x11 -> B0 04`, `0x13 -> B0 05`), XON/XOFF filtering (`0x11`, `0x13`), 16-bit flag bitmask and ascending-bit detail ordering, nibble-swapped CRC-8 (`poly 0x4D` over `SizeLow..Payload`), RPC 7/15-bit varint ID/length encoding, autobaud `0x80` wake bytes, and golden `SeqIdRequest` / `SeqIdResponse` vectors (`B0 00 00 02 80 03 00 00 00 01 B1 B0 01` / CRC `0x43`).
 - **Reference** (`butztill/s10-linux` commit `d8135b24` `userspace/sensors/s10shub.py` on SM-G973F `beyond1lte`; `gangg111/S10Plus_Linux` commit `b194b70a` `tools/phone/hubd/hubd.py` & `docs/R20-czujniki.md` on SM-G975F `beyond2lte`):
   - 36-byte `0x80` autobaud burst, `SeqIdResponse` field offsets (`next_tx_seq = pl[2] + 1`, `next_tx_rel = pl[4] + 1`, `remote_tx_seq = pl[5]`, `remote_tx_rel = pl[6]`), reliable `GetVersion` RPC `0x00` -> `VersionResponse` RPC `0x03` payload `<III` (`asic_version`, `rom_version`, `patch_level`, BCM4775 B0 family mask `0x4775B0`), and sysfs write-return-0 hang warning.
-- **Measured** (on this SM-G975F, 5th one-shot run, kernel `7.2.0-rc2-g2b8c4b98fc4b`):
+- **Measured** (on this SM-G975F across 5th, 6th, and 7th one-shot runs, kernels `7.2.0-rc2-g2b8c4b98fc4b`, `7.2.0-rc2-g0d95b91157c2`, `7.2.0-rc2-gac6496b086e6`):
   - `ldo21m` 1.8 V enabled, `bcm477x-ssi spi17.0` probes, `/dev/ttyBCM` (`10:261`) created, `gps_pwr_en=1` + `mcu_req` pulse -> `mcu_resp=1`, `host_req` IRQ 132 at 0 events and not armed as a wakeup source.
-- **Not measured** (pending coordinator one-shot run with this probe):
-  - Live BBD sync (`SeqIdResponse`) and `GetVersion` (`VersionResponse` ASIC/ROM ID) exchange over `/dev/ttyBCM` on this SM-G975F.
+  - Live BBD sync (`SeqIdResponse`, `sync_id=1`) and `GetVersion` RPC `0x00` -> `VersionResponse` RPC `0x03` raw 12-byte payload (`03 0c | b0 75 47 00 7c 52 04 00 00 00 00` -> `asic_version 0x004775b0`, `rom_version 0x0004527c`, `patch_level 0`, BCM4775 B0 family) exchange over `/dev/ttyBCM` (`status=OK rc=0 elapsed_ms=84`, 3 frames decoded, 0 bad frames); `host_req` IRQ 132 un-armed as wakeup source.
+- **Not measured** (still open on #8):
+  - Proprietary hub firmware patch download (`lhd`/`gpsd`/`bbd_patch` chain in private chroot), sensor data streaming, and GeoClue GNSS fix.
 
 ## Safety Guarantees
 
@@ -40,7 +41,7 @@ make -C tools/s10-gnss check
 
 ## Coordinator Installation (One-Shot Measurement)
 
-Option A — install probe, sibling hook, and systemd drop-in for `s10-gnss-measure.service` (leaves existing `/usr/local/sbin/s10-gnss-measure.sh` untouched):
+Option A — install probe, sibling hook, and systemd drop-in for `s10-gnss-measure.service` (Makefile checks for and overwrites any existing shell script at `$(BINDIR)/s10-bbd-probe` after warning; leaves existing `/usr/local/sbin/s10-gnss-measure.sh` untouched):
 
 ```sh
 sudo make -C tools/s10-gnss install
