@@ -232,3 +232,68 @@ Evidence items are categorized as follows:
 - Live forced reload (`beyond1lte-bt-firmware --force`): completed in 20 s; fresh `dmesg` recorded `BCM4362A2 'brcm/BCM4362A2.samsung,beyond1lte.hcd' Patch`, `BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]`, and `BCM4362A2 (000.017.017) build 0173`; `hci_revision=173`.
 - Post-reload `bluetoothctl`: controller `Powered: yes`, `bluetoothctl --timeout 8 scan on` reported `Discovery started`, 9 RSSI events, 13 devices listed (addresses omitted).
 - Post-reboot verification: not performed (standing no-reboot device-protection boundary on `mb013`); pending operator-authorized reboot test.
+
+## Audio mixer defaults, capture test, and MCLK2 investigation (#97)
+
+### Live baseline on mb013 (kernel 7.2.0-rc2-gcf43bd497a47)
+- Hardware state:
+  - Playback Card 0 (`S10`): Cirrus CS35L41 smart amps on `hsi2c38` (`0x40` Bottom, `0x41` Receiver).
+  - Capture Card 1 (`S10Mic`): Cirrus CS47L93 Madera codec on `spi2.0` (`s10-mic-uaif0`).
+- Cold-boot baseline:
+  - `Bottom Analog PCM Volume` = `0` (silent playback).
+  - `Receiver Analog PCM Volume` = `0` (silent playback).
+  - `alsa-restore.service` failed at boot with `Cannot open /var/lib/alsa/asound.state: No such file or directory`.
+  - Capture on `hw:1,0` unrouted (`AIF1TX1 Input 1` = `'None'`, `AIF1TX2 Input 1` = `'None'`) yielded 0 non-zero samples (0.00%).
+  - Kernel log recorded: `madera spi2.0: Missing MCLK2, requires 32kHz clock`.
+
+### Deliverables and verification
+- Unit tests (`Documentation/beyond1lte/test-beyond1lte-audio-default`): 20 passed, 0 failed.
+- Installed ALSA state file: `Documentation/beyond1lte/asound.state` copied to `/var/lib/alsa/asound.state` (mode 644).
+  - Configures `Bottom Analog PCM Volume` = `14` (verified owner-audible level, +14.5 dB).
+  - Configures `Receiver Analog PCM Volume` = `0` (safe earpiece level to protect ear during loudspeaker playback).
+  - Configures Card 1 capture muxes: `AIF1TX1 Input 1` -> `IN3L` (DMIC1), `AIF1TX2 Input 1` -> `IN4L` (DMIC2).
+- Installed helper and service:
+  - `Documentation/beyond1lte/beyond1lte-audio-default` installed to `/usr/local/sbin/beyond1lte-audio-default` (mode 755).
+  - `Documentation/beyond1lte/beyond1lte-audio-default.service` installed to `/etc/systemd/system/` (mode 644).
+  - `Documentation/beyond1lte/beyond1lte-audio-default.openrc` provided for OpenRC installations.
+  - Service enabled in systemd (`systemctl enable beyond1lte-audio-default.service`) and started cleanly.
+  - `systemd-analyze verify` exited 0.
+- State restoration verification:
+  - `systemctl restart alsa-restore.service` executed cleanly with exit code 0.
+  - Current levels confirmed via `/usr/local/sbin/beyond1lte-audio-default --status`:
+    - `Bottom Analog PCM`: 14
+    - `Receiver Analog PCM`: 0
+    - `AIF1TX1 Input 1`: IN3L
+    - `AIF1TX2 Input 1`: IN4L
+  - Tested playback via `aplay -D hw:0,0`: executed successfully without errors.
+
+### Capture test verification (`hw:1,0`)
+- Test command:
+  ```sh
+  arecord -D hw:1,0 -f S16_LE -r 48000 -c 2 -d 3 /tmp/capture_test_routed.wav
+  ```
+- Measured live results (Python wave/struct analysis):
+  - Parameters: Signed 16-bit Little Endian, Rate 48,000 Hz, Stereo, Duration 3.0 s.
+  - Total frames: 144,000 (288,000 samples).
+  - Total non-zero samples: **284,779 (98.88%)**.
+  - Channel 1 (top mic / DMIC1 / `IN3L`): **142,583 non-zero samples (99.02%)**, min = -504, max = 191.
+  - Channel 2 (bottom mic / DMIC2 / `IN4L`): **142,196 non-zero samples (98.75%)**, min = -523, max = 88.
+  - Total RMS amplitude: 75.10.
+  - Hardware DMA engine verified active: `/sys/bus/platform/devices/soc@0:abox-mic-card/regs` recorded `WDMA1_CTL=0x400920 STATUS=0xd00080 STR=0xe76b0000 END=0xe76c0000 PERIOD=0x1000 POINT=0xe76b0000 UAIF0_CTL=0x1000014 FMT=0x984f000 DIV=0x17f ROUTE1=0x8`.
+  - Pin pad edge transitions: `gpb0 edges: 0 1792 0 0 0 final=0x0`.
+
+### MCLK2 investigation vs DT `clocks`
+- Warning: `[ 0.875991] madera spi2.0: Missing MCLK2, requires 32kHz clock`.
+- Driver source: `drivers/mfd/madera-core.c:491` in `madera_dev_init()`.
+- Binding reference: `Documentation/devicetree/bindings/mfd/cirrus,madera.yaml` documents optional `clocks` ("mclk1", "mclk2", "mclk3"), where MCLK2 is an always-on 32kHz clock.
+- Root cause: `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts` does not specify `clocks` in `cs47l93: codec@0`. `devm_clk_bulk_get_optional()` returns 0 with `mclk[MADERA_MCLK2].clk = NULL`, prompting the driver warning.
+- Impact evaluation:
+  - `clk_prepare_enable(NULL)` safely returns 0 without error.
+  - Audio capture in `snd-soc-s10-mic.c:239-245` clocks the codec SYSCLK dynamically via FLL1 locked to `AIF1BCLK` (1.536 MHz BCLK supplied by Exynos ABOX UAIF0), independent of MCLK2.
+  - Mainline Exynos 9820 currently does not model or export an S2MPS19 PMIC 32kHz clock provider node to DT.
+  - Finding: The warning is **benign** and does not impact codec functionality, capture, or playback.
+
+### Post-reboot verification status
+- Not performed on live test unit `mb013` (standing no-reboot device-protection boundary).
+- State file `/var/lib/alsa/asound.state` and systemd unit `beyond1lte-audio-default.service` are active and armed for boot restoration.
+- Pending operator-authorized reboot test.

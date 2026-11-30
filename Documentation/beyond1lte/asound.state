@@ -1,0 +1,750 @@
+state.S10 {
+	control.1 {
+		iface MIXER
+		name 'Bottom Digital PCM Volume'
+		value 817
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 913'
+			dbmin -9999999
+			dbmax 1200
+			dbvalue.0 0
+		}
+	}
+	control.2 {
+		iface MIXER
+		name 'Bottom Analog PCM Volume'
+		value 14
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 20'
+			dbmin 50
+			dbmax 2050
+			dbvalue.0 1450
+		}
+	}
+	control.3 {
+		iface MIXER
+		name 'Bottom PCM Soft Ramp'
+		value Off
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Off
+			item.1 '.5ms'
+			item.2 '1ms'
+			item.3 '2ms'
+			item.4 '4ms'
+			item.5 '8ms'
+			item.6 '15ms'
+			item.7 '30ms'
+		}
+	}
+	control.4 {
+		iface MIXER
+		name 'Bottom HW Noise Gate Enable'
+		value 0
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 63'
+		}
+	}
+	control.5 {
+		iface MIXER
+		name 'Bottom HW Noise Gate Delay'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.6 {
+		iface MIXER
+		name 'Bottom HW Noise Gate Threshold'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.7 {
+		iface MIXER
+		name 'Bottom Aux Noise Gate CH1 Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.8 {
+		iface MIXER
+		name 'Bottom Aux Noise Gate CH1 Entry Delay'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 15'
+		}
+	}
+	control.9 {
+		iface MIXER
+		name 'Bottom Aux Noise Gate CH1 Threshold'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.10 {
+		iface MIXER
+		name 'Bottom Aux Noise Gate CH2 Entry Delay'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 15'
+		}
+	}
+	control.11 {
+		iface MIXER
+		name 'Bottom Aux Noise Gate CH2 Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.12 {
+		iface MIXER
+		name 'Bottom Aux Noise Gate CH2 Threshold'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.13 {
+		iface MIXER
+		name 'Bottom SCLK Force Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.14 {
+		iface MIXER
+		name 'Bottom LRCLK Force Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.15 {
+		iface MIXER
+		name 'Bottom Invert Class D Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.16 {
+		iface MIXER
+		name 'Bottom Amp Gain ZC Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.17 {
+		iface MIXER
+		name 'Bottom DSP1 Preload Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.18 {
+		iface MIXER
+		name 'Bottom DSP1 Firmware'
+		value Protection
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 MBC/VSS
+			item.1 MasterHiFi
+			item.2 Tx
+			item.3 'Tx Speaker'
+			item.4 Rx
+			item.5 'Rx ANC'
+			item.6 'Voice Ctrl'
+			item.7 'ASR Assist'
+			item.8 'Dbg Trace'
+			item.9 Protection
+			item.10 Calibration
+			item.11 Diagnostic
+			item.12 Misc
+		}
+	}
+	control.19 {
+		iface MIXER
+		name 'Receiver Digital PCM Volume'
+		value 817
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 913'
+			dbmin -9999999
+			dbmax 1200
+			dbvalue.0 0
+		}
+	}
+	control.20 {
+		iface MIXER
+		name 'Receiver Analog PCM Volume'
+		value 0
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 20'
+			dbmin 50
+			dbmax 2050
+			dbvalue.0 50
+		}
+	}
+	control.21 {
+		iface MIXER
+		name 'Receiver PCM Soft Ramp'
+		value Off
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Off
+			item.1 '.5ms'
+			item.2 '1ms'
+			item.3 '2ms'
+			item.4 '4ms'
+			item.5 '8ms'
+			item.6 '15ms'
+			item.7 '30ms'
+		}
+	}
+	control.22 {
+		iface MIXER
+		name 'Receiver HW Noise Gate Enable'
+		value 0
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 63'
+		}
+	}
+	control.23 {
+		iface MIXER
+		name 'Receiver HW Noise Gate Delay'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.24 {
+		iface MIXER
+		name 'Receiver HW Noise Gate Threshold'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.25 {
+		iface MIXER
+		name 'Receiver Aux Noise Gate CH1 Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.26 {
+		iface MIXER
+		name 'Receiver Aux Noise Gate CH1 Entry Delay'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 15'
+		}
+	}
+	control.27 {
+		iface MIXER
+		name 'Receiver Aux Noise Gate CH1 Threshold'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.28 {
+		iface MIXER
+		name 'Receiver Aux Noise Gate CH2 Entry Delay'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 15'
+		}
+	}
+	control.29 {
+		iface MIXER
+		name 'Receiver Aux Noise Gate CH2 Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.30 {
+		iface MIXER
+		name 'Receiver Aux Noise Gate CH2 Threshold'
+		value 3
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 7'
+		}
+	}
+	control.31 {
+		iface MIXER
+		name 'Receiver SCLK Force Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.32 {
+		iface MIXER
+		name 'Receiver LRCLK Force Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.33 {
+		iface MIXER
+		name 'Receiver Invert Class D Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.34 {
+		iface MIXER
+		name 'Receiver Amp Gain ZC Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.35 {
+		iface MIXER
+		name 'Receiver DSP1 Preload Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.36 {
+		iface MIXER
+		name 'Receiver DSP1 Firmware'
+		value Protection
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 MBC/VSS
+			item.1 MasterHiFi
+			item.2 Tx
+			item.3 'Tx Speaker'
+			item.4 Rx
+			item.5 'Rx ANC'
+			item.6 'Voice Ctrl'
+			item.7 'ASR Assist'
+			item.8 'Dbg Trace'
+			item.9 Protection
+			item.10 Calibration
+			item.11 Diagnostic
+			item.12 Misc
+		}
+	}
+	control.37 {
+		iface MIXER
+		name 'Bottom ASP TX1 Source'
+		value VMON
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.38 {
+		iface MIXER
+		name 'Bottom ASP TX2 Source'
+		value IMON
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.39 {
+		iface MIXER
+		name 'Bottom ASP TX3 Source'
+		value Zero
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.40 {
+		iface MIXER
+		name 'Bottom ASP TX4 Source'
+		value Zero
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.41 {
+		iface MIXER
+		name 'Bottom DSP RX1 Source'
+		value ASPRX1
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.42 {
+		iface MIXER
+		name 'Bottom DSP RX2 Source'
+		value ASPRX2
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.43 {
+		iface MIXER
+		name 'Bottom PCM Source'
+		value ASP
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 ASP
+			item.1 DSP
+		}
+	}
+	control.44 {
+		iface MIXER
+		name 'Bottom DRE Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.45 {
+		iface MIXER
+		name 'Receiver ASP TX1 Source'
+		value VMON
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.46 {
+		iface MIXER
+		name 'Receiver ASP TX2 Source'
+		value IMON
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.47 {
+		iface MIXER
+		name 'Receiver ASP TX3 Source'
+		value Zero
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.48 {
+		iface MIXER
+		name 'Receiver ASP TX4 Source'
+		value Zero
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.49 {
+		iface MIXER
+		name 'Receiver DSP RX1 Source'
+		value ASPRX1
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.50 {
+		iface MIXER
+		name 'Receiver DSP RX2 Source'
+		value ASPRX2
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Zero
+			item.1 ASPRX1
+			item.2 ASPRX2
+			item.3 VMON
+			item.4 IMON
+			item.5 VPMON
+			item.6 VBSTMON
+			item.7 DSPTX1
+			item.8 DSPTX2
+		}
+	}
+	control.51 {
+		iface MIXER
+		name 'Receiver PCM Source'
+		value ASP
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 ASP
+			item.1 DSP
+		}
+	}
+	control.52 {
+		iface MIXER
+		name 'Receiver DRE Switch'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+}
+state.S10Mic {
+	control.1 {
+		iface MIXER
+		name 'AIF1TX1 Input 1'
+		value IN3L
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+		}
+	}
+	control.2 {
+		iface MIXER
+		name 'AIF1TX2 Input 1'
+		value IN4L
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+		}
+	}
+	control.3 {
+		iface MIXER
+		name 'IN3L Digital Volume'
+		value 128
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 191'
+		}
+	}
+	control.4 {
+		iface MIXER
+		name 'IN4L Digital Volume'
+		value 128
+		comment {
+			access 'read write'
+			type INTEGER
+			count 1
+			range '0 - 191'
+		}
+	}
+}

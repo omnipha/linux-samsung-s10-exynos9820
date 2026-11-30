@@ -1,0 +1,235 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# beyond1lte-audio-default - Apply default ALSA mixer settings for beyond1lte.
+#
+# On Samsung Galaxy S10 (SM-G973F, beyond1lte), hardware speaker playback requires
+# non-zero analog PCM volume on the Cirrus CS35L41 amplifier. At boot, both
+# "Bottom Analog PCM" and "Receiver Analog PCM" default to 0 (silent playback).
+#
+# Playback is verified owner-audible at volume 14 on Bottom (main loudspeaker).
+# Receiver Analog PCM is kept at 0 (safe earpiece level) to prevent unwanted
+# distortion or ear damage during loudspeaker playback.
+#
+# For microphone capture on card 1 (S10Mic, CS47L93), digital microphones
+# DMIC1 (top mic, IN3L) and DMIC2 (bottom mic, IN4L) are routed to AIF1TX1
+# and AIF1TX2, enabling verified non-zero sample capture via hw:1,0.
+#
+# This helper is idempotent and can run at boot (via systemd or OpenRC)
+# or on-demand from the command line.
+
+set -eu
+
+PROG="beyond1lte-audio-default"
+AMIXER_BIN="${AMIXER_BIN:-amixer}"
+CARD_SPK="${CARD_SPK:-0}"
+CARD_MIC="${CARD_MIC:-1}"
+BOTTOM_VOL="${DEFAULT_BOTTOM_VOL:-14}"
+RECEIVER_VOL="${DEFAULT_RECEIVER_VOL:-0}"
+MIC_TX1_SRC="${DEFAULT_MIC_TX1_SRC:-IN3L}"
+MIC_TX2_SRC="${DEFAULT_MIC_TX2_SRC:-IN4L}"
+
+FORCE=0
+STATUS_ONLY=0
+
+log() {
+	printf '%s: %s\n' "$PROG" "$*"
+}
+
+err() {
+	printf '%s: ERROR: %s\n' "$PROG" "$*" >&2
+}
+
+usage() {
+	cat <<EOF
+Usage: $PROG [--status] [--force] [--help]
+
+Apply sane ALSA mixer default settings for Samsung Galaxy S10 (beyond1lte).
+
+Default settings:
+  Card $CARD_SPK (Speaker):
+    - Bottom Analog PCM Volume:   $BOTTOM_VOL
+    - Receiver Analog PCM Volume: $RECEIVER_VOL (safe default)
+  Card $CARD_MIC (Capture/CS47L93, if present):
+    - AIF1TX1 Input 1:            $MIC_TX1_SRC (DMIC1 / top mic)
+    - AIF1TX2 Input 1:            $MIC_TX2_SRC (DMIC2 / bottom mic)
+
+Options:
+  --status  Print current mixer values and exit without changes.
+  --force   Re-apply mixer values even if already set.
+  --help    Show this help message.
+
+Environment overrides (optional):
+  AMIXER_BIN            Path to amixer binary (default: amixer)
+  CARD_SPK              Speaker card name or index (default: 0)
+  CARD_MIC              Capture card name or index (default: 1)
+  DEFAULT_BOTTOM_VOL    Bottom Analog PCM volume (default: 14)
+  DEFAULT_RECEIVER_VOL  Receiver Analog PCM volume (default: 0)
+EOF
+}
+
+get_simple_volume() {
+	card="$1"
+	ctrl="$2"
+	out="$("$AMIXER_BIN" -c "$card" sget "$ctrl" 2>/dev/null || true)"
+	if [ -z "$out" ]; then
+		printf 'unknown\n'
+		return 1
+	fi
+	# Extract mono volume: "Mono: 14 [70%] [14.50dB]"
+	val="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*Mono:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+	if [ -n "$val" ]; then
+		printf '%s\n' "$val"
+		return 0
+	fi
+	printf 'unknown\n'
+	return 1
+}
+
+get_simple_enum() {
+	card="$1"
+	ctrl="$2"
+	out="$("$AMIXER_BIN" -c "$card" sget "$ctrl" 2>/dev/null || true)"
+	if [ -z "$out" ]; then
+		printf 'unknown\n'
+		return 1
+	fi
+	# Extract enum item: "Item0: 'IN3L'"
+	item="$(printf '%s\n' "$out" | sed -n "s/^[[:space:]]*Item0:[[:space:]]*'\([^']*\)'.*/\1/p" | head -n 1)"
+	if [ -n "$item" ]; then
+		printf '%s\n' "$item"
+		return 0
+	fi
+	printf 'unknown\n'
+	return 1
+}
+
+has_card() {
+	card="$1"
+	"$AMIXER_BIN" -c "$card" info >/dev/null 2>&1
+}
+
+has_control() {
+	card="$1"
+	ctrl="$2"
+	"$AMIXER_BIN" -c "$card" sget "$ctrl" >/dev/null 2>&1
+}
+
+show_status() {
+	printf '=== %s Status ===\n' "$PROG"
+	if has_card "$CARD_SPK"; then
+		b_vol="$(get_simple_volume "$CARD_SPK" 'Bottom Analog PCM')"
+		r_vol="$(get_simple_volume "$CARD_SPK" 'Receiver Analog PCM')"
+		printf 'Card %s (Playback):\n' "$CARD_SPK"
+		printf '  Bottom Analog PCM:   %s (target: %s)\n' "$b_vol" "$BOTTOM_VOL"
+		printf '  Receiver Analog PCM: %s (target: %s)\n' "$r_vol" "$RECEIVER_VOL"
+	else
+		printf 'Card %s (Playback): not detected\n' "$CARD_SPK"
+	fi
+
+	if has_card "$CARD_MIC"; then
+		tx1="$(get_simple_enum "$CARD_MIC" 'AIF1TX1 Input 1')"
+		tx2="$(get_simple_enum "$CARD_MIC" 'AIF1TX2 Input 1')"
+		printf 'Card %s (Capture):\n' "$CARD_MIC"
+		printf '  AIF1TX1 Input 1:     %s (target: %s)\n' "$tx1" "$MIC_TX1_SRC"
+		printf '  AIF1TX2 Input 1:     %s (target: %s)\n' "$tx2" "$MIC_TX2_SRC"
+	else
+		printf 'Card %s (Capture): not detected\n' "$CARD_MIC"
+	fi
+}
+
+apply_defaults() {
+	changes=0
+
+	if ! has_card "$CARD_SPK"; then
+		err "Speaker sound card (card $CARD_SPK) not found"
+		return 1
+	fi
+
+	# Configure Card 0: Speaker playback
+	if has_control "$CARD_SPK" 'Bottom Analog PCM'; then
+		cur_b="$(get_simple_volume "$CARD_SPK" 'Bottom Analog PCM')"
+		if [ "$FORCE" -eq 1 ] || [ "$cur_b" != "$BOTTOM_VOL" ]; then
+			log "Setting card $CARD_SPK 'Bottom Analog PCM' -> $BOTTOM_VOL"
+			"$AMIXER_BIN" -c "$CARD_SPK" sset 'Bottom Analog PCM' "$BOTTOM_VOL" >/dev/null
+			changes=$((changes + 1))
+		else
+			log "Card $CARD_SPK 'Bottom Analog PCM' already at $BOTTOM_VOL"
+		fi
+	else
+		err "Card $CARD_SPK control 'Bottom Analog PCM' not found"
+	fi
+
+	if has_control "$CARD_SPK" 'Receiver Analog PCM'; then
+		cur_r="$(get_simple_volume "$CARD_SPK" 'Receiver Analog PCM')"
+		if [ "$FORCE" -eq 1 ] || [ "$cur_r" != "$RECEIVER_VOL" ]; then
+			log "Setting card $CARD_SPK 'Receiver Analog PCM' -> $RECEIVER_VOL"
+			"$AMIXER_BIN" -c "$CARD_SPK" sset 'Receiver Analog PCM' "$RECEIVER_VOL" >/dev/null
+			changes=$((changes + 1))
+		else
+			log "Card $CARD_SPK 'Receiver Analog PCM' already at $RECEIVER_VOL"
+		fi
+	else
+		err "Card $CARD_SPK control 'Receiver Analog PCM' not found"
+	fi
+
+	# Configure Card 1: Capture routing if present
+	if has_card "$CARD_MIC"; then
+		if has_control "$CARD_MIC" 'AIF1TX1 Input 1'; then
+			cur_tx1="$(get_simple_enum "$CARD_MIC" 'AIF1TX1 Input 1')"
+			if [ "$FORCE" -eq 1 ] || [ "$cur_tx1" != "$MIC_TX1_SRC" ]; then
+				log "Setting card $CARD_MIC 'AIF1TX1 Input 1' -> $MIC_TX1_SRC"
+				"$AMIXER_BIN" -c "$CARD_MIC" sset 'AIF1TX1 Input 1' "$MIC_TX1_SRC" >/dev/null
+				changes=$((changes + 1))
+			else
+				log "Card $CARD_MIC 'AIF1TX1 Input 1' already at $MIC_TX1_SRC"
+			fi
+		fi
+
+		if has_control "$CARD_MIC" 'AIF1TX2 Input 1'; then
+			cur_tx2="$(get_simple_enum "$CARD_MIC" 'AIF1TX2 Input 1')"
+			if [ "$FORCE" -eq 1 ] || [ "$cur_tx2" != "$MIC_TX2_SRC" ]; then
+				log "Setting card $CARD_MIC 'AIF1TX2 Input 1' -> $MIC_TX2_SRC"
+				"$AMIXER_BIN" -c "$CARD_MIC" sset 'AIF1TX2 Input 1' "$MIC_TX2_SRC" >/dev/null
+				changes=$((changes + 1))
+			else
+				log "Card $CARD_MIC 'AIF1TX2 Input 1' already at $MIC_TX2_SRC"
+			fi
+		fi
+	else
+		log "Card $CARD_MIC (Capture) not detected; skipping capture routing"
+	fi
+
+	log "Defaults applied successfully ($changes changes made)"
+	return 0
+}
+
+# Parse command line
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--status)
+			STATUS_ONLY=1
+			shift
+			;;
+		--force)
+			FORCE=1
+			shift
+			;;
+		--help|-h)
+			usage
+			exit 0
+			;;
+		*)
+			err "Unknown argument: $1"
+			usage >&2
+			exit 1
+			;;
+	esac
+done
+
+if [ "$STATUS_ONLY" -eq 1 ]; then
+	show_status
+	exit 0
+fi
+
+apply_defaults
