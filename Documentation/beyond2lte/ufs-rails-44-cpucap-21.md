@@ -1191,3 +1191,138 @@ Um alle 6 DT-OPPs direkt unter identischer Panfrost-Shader-Last (`1024×1024`, 1
   - Aktives GPU-Throttling (`cooling_device3` `cur_state > 0` bei `g3d >= 88.0 °C`) sowie `g3d-hot` (`100 °C`) / `g3d-critical` (`110 °C`).
   - Kombinierte CPU-Volllast + GPU-Volllast (`433 MHz`), Umgebungstemperatur `> 30 °C` (`max170xx_battery = 29.5 °C` flat).
   - Live-Spannung des G3D-Rails (`mali`-Regulator / S2MPS20 `BUCK1S`, gehoert zu #44), obere Vendor-GPU-Rates (`> 433 MHz`), Audio, Debugfs-Reads (`pinctrl`/`gpio`).
+
+---
+
+## Part D6: Kombinierte CPU+GPU-Volllast (Phase 6)
+
+Gemessen am `2026-12-01` (`12:33:47–12:52:09 UTC`) auf einem Samsung Galaxy S10+ (`SM-G975F`, `beyond2lte`) unter dem laufenden One-Shot-Kernel **`7.2.0-rc2-g84a2f73956ee`** (`#28 SMP PREEMPT Tue Dec 1 09:38:41 UTC 2026 aarch64 Linux`, `origin/main` `80622aabb`, nach PR #120; `boot_id = b2c567b9-a664-4fb0-95a8-28718de966ff`, derselbe Boot wie Part D2–D5).
+
+Strikte Einhaltung aller Sitzungsregeln:
+- **Hex-Regel:** `0` Debugfs-Reads auf `pinctrl`/`pinmux`/`gpio`; ausschliesslich `sysfs` (`thermal`/`devfreq`/`cpufreq`/`regulator`/`cpu`), `journalctl`, `dmesg` und schreibgeschuetztes `sudo ls`/`cmp` auf `/boot`.
+- **Kein Build, kein Reboot, keine Aenderung an `/boot`, Loader oder DT, kein Audio.**
+- **`mb007-cpu-cap.service` nur gelesen, nicht angefasst** (`active`, `enabled`, Caps unveraendert `1300 / 1898 / 2236 MHz`).
+- **Watchdog-Grenzen unveraendert (`g3d >= 96.0 °C` oder `cpucl2 >= 94.0 °C`), kein forciertes Erreichen von Trips.**
+
+### ERWARTET vs. GEMESSEN (P1–P2 Uebersicht)
+
+| Pruefpunkt | ERWARTET | GEMESSEN (`7.2.0-rc2-g84a2f73956ee`) | Urteil |
+| --- | --- | --- | --- |
+| **Ausgangslage** (`12:33:47Z`) | `7.2.0-rc2-g84a2f73956ee`, `tainted = 4100`, Caps `1300/1898/2236 MHz`, GPU idle `156 MHz`, `cd = 0/0/0/0` | Exakt bestaetigt; `dmesg` Roh-Regex `6` (`5× ramoops` + `1× soft_panic=0`), **`0` reale Faults**, `gpiod_get_direction = 0` | **PASS** |
+| **15-Min-Kombi-Soak** (`900 s`, 7× CPU `sha256sum` + 1× GPU Surfaceless-GLESv2 `taskset -c 3`) | Belastbare Volllast auf allen 3 CPU-Clustern + GPU; 1-s-Watchdog (`g3d >= 96 °C` / `cpucl2 >= 94 °C`) | **`completed_900s`** (`12:35:27–12:50:27Z`, `+60 s` Cooldown bis `12:51:27Z`); Watchdog **nicht** ausgeloest; 1-s-Peaks `cpucl2 = 89.0 °C`, `cpucl1 = 86.0 °C`, `cpucl0 = 85.0 °C`, `g3d = 80.0 °C` | **PASS** |
+| **Leitfrage 1:** Greift ein `cdev` (`cd0..3 > 0`)? Welcher Trip / welche Temp? | Messwert + Erstausloesung je `cd0..3` | **JA fuer CPU (`cd0/1/2`), NEIN fuer GPU (`cd3`) & `big-hotplug`:** `cd2` ab `t=12.0 s` (`83.0 °C`, Trip 1 `big-mitigate`, Peak `8/18`), `cd0` ab `t=18.1 s` (Trip 1 `little-mitigate` `80.0 °C`, Peak `10/12`), `cd1` ab `t=26.1 s` (`83.0 °C`, Trip 1 `mid-mitigate`, Peak `7/16`); **`cd3 = 0/5`** durchgehend (`g3d` max `80.0 °C` < `88.0 °C`) | **PASS** |
+| **Leitfrage 2:** Drosselt `policy6` unter aktive Caps (`1300/1898/2236 MHz`) oder regelt der Governor nur? | Abgrenzung echtes `cdev`-Throttling vs. Governor-Regelung | **Echtes `cpufreq_cooling`-Throttling unter alle 3 Caps** (`scaling_max_freq < Cap`): `policy6` in **`59/60`** Samples unter `2236 MHz` (Steady-State **`1664 MHz`**, `38/41`, Min **`1560 MHz`**, `cd2 = 8`); `policy4` `56/60` unter `1898 MHz` (Steady **`1586 MHz`**); `policy0` `59/60` unter `1300 MHz` (Steady **`949 MHz`**); `cur == max` in `60/60` (`p4`/`p6`) bzw. `59/60` (`p0`); `0` DT-Max-Sawtooth | **PASS** |
+| **Leitfrage 3:** Bleibt `g3d` flach (`< 88 °C`) und `433 MHz` durchgehend? | `g3d < 88.0 °C`, GPU konstant `433 MHz` | **JA:** `g3d`-Plateau **`78.0–79.0 °C`** (`1s`-Peak **`80.0 °C`**, **`8.0 °C` unter `88.0 °C`-Trip**); `59/59` aktive Last-Samples `433/433 MHz`; `trans_stat` `@ 433 MHz` **`+900,024 ms`** bei `900.03 s` Laufzeit (`2` Uebergaenge: `156 -> 433 -> 156`, `0` Drops); **`13,047` Frames (`14.50 fps`)** | **PASS** |
+| **Leitfrage 4:** `0` reale Faults (ramoops/soft_panic separat), `tainted` = `4100`? | `0` reale Faults, `tainted = 4100`, `gpiod = 0`, sauberer Ruecklauf | **`0` reale Kernel-Faults** (`dmesg` unveraendert `6` Roh-Treffer: `5× ramoops` + `1× soft_panic=0`), `0` Panfrost-/Userspace-Faults, **`tainted = 4100`**, `gpiod_get_direction = 0`, `cd = 0/0/0/0`, GPU sauber auf `156 MHz` (`suspended`), Caps & `/boot` unveraendert | **PASS** |
+
+---
+
+### P1 — Lastaufbau & 15-Minuten-Kombi-Soak (`12:35:27–12:51:27 UTC`)
+
+- **Lastaufbau (parallele CPU+GPU-Volllast ohne GPU-Submission-Starvation):**
+  - **GPU (1 Worker):** Identischer Surfaceless-EGL/GLESv2-Shader-Worker aus Phase 5 (`gpu_load_gles.py`, `1024×1024` `GL_RGBA8` FBO, 128-Iterationen-`highp`-Trig-Fragment-Shader, synchrones `glFinish()`, `Mali-G76 MC12 (Panfrost)`, OpenGL ES `3.1 Mesa 26.2.6`), gepinnt auf **`taskset -c 3`** (`dur = 900 s`, `timeout -s KILL 915`).
+  - **CPU (7 Compute-Worker auf allen 3 Clustern, `stress-ng` nicht installiert -> reine Rechenlast `sha256sum /dev/zero`, `timeout -s KILL 915`):**
+    - `policy0` (`cpu0..3`): 3 Worker (`taskset -c 0`, `-c 1`, `-c 2`; `cpu3` dediziert fuer den GPU-Worker reserviert, damit GPU-Frame-Submission nicht verhungert).
+    - `policy4` (`cpu4..5`): 2 Worker (`taskset -c 4`, `-c 5`).
+    - `policy6` (`cpu6..7`): 2 Worker (`taskset -c 6`, `-c 7`).
+  - **Vorab-Smoke-Test (`10 s`, `12:34:55–12:35:11Z`):** Verifizierte volle Saettigung (`p0/4/6 = 1300/1898/2236 MHz`, `gpu = 433/433 MHz`, `14.61 fps`) und saubere Idle-Rueckkehr (`gpu = 156/156 MHz`, `0` Restprozesse).
+- **Watchdog & Telemetrie:**
+  - `1 s`-Watchdog auf `thermal_zone4` (`g3d >= 96.0 °C`) und `thermal_zone1` (`cpucl2 >= 94.0 °C`) inklusive 1-s-Erfassung von Peak-Temperaturen und `cd0..3`-Erstausloesungen.
+  - `15 s`-Volltelemetrie (`n = 64` Samples: `1` `pre_load` bei `12:35:27Z`, `60` `load` von `12:35:42Z` bis `12:50:27Z`, `3` `cooldown` bei `+15/+30/+60 s` bis `12:51:27Z`).
+  - **Exakter Stop-Punkt:** `completed_900s` um **`2026-12-01T12:50:27Z`** (Watchdog **nicht** ausgeloest; sauberer Worker-Exit mit `SIGTERM` fuer GPU und `SIGKILL` fuer `sha256sum`).
+
+#### Auszug der 15-s-Telemetrie (Schluessel-Meilensteine aus `n = 64`)
+
+| UTC | Phase | `t` (s) | `cl2` (°C) | `cl1` (°C) | `cl0` (°C) | `g3d` (°C) | `gpu cur/tgt` (MHz) | `cd0/1/2/3` | `p0` `cur/max` (MHz) | `p4` `cur/max` (MHz) | `p6` `cur/max` (MHz) | `buck2/3/4` (uV) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12:35:27Z` | `pre_load` | `0.0` | `44.0` | `44.0` | `45.0` | `41.0` | `156/156` | `0/0/0/0` | `546/1300` | `1898/1898` | `520/2236` | `587500/862500/675000` |
+| `12:35:42Z` | `load` | `15.1` | `85.0` | `79.0` | `78.0` | `65.0` | **`433/433`** | `0/0/3/0` | `1300/1300` | `1898/1898` | `2236/2236` | `881250/862500/793750` |
+| `12:35:57Z` | `load` | `30.1` | `85.0` | `83.0` | `82.0` | `70.0` | `433/433` | `7/3/4/0` | `1053/1053` | `1898/1898` | `2080/2080` | `850000/862500/743750` |
+| `12:36:12Z` | `load` | `45.2` | `86.0` | `83.0` | `83.0` | `72.0` | `433/433` | `9/4/5/0` | `806/806` | `1898/1898` | `1976/1976` | `837500/862500/675000` |
+| `12:36:27Z` | `load` | `60.2` | `86.0` | `84.0` | `84.0` | `73.0` | `433/433` | **`10`**`/3/5/0` | `650/650` | `1898/1898` | `1976/1976` | `818750/862500/631250` |
+| `12:36:42Z` | `load` | `75.3` | `86.0` | `84.0` | `84.0` | `74.0` | `433/433` | `10/5/5/0` | `650/650` | `1794/1794` | `1976/1976` | `818750/850000/631250` |
+| `12:37:12Z` | `load` | `105.4` | `87.0` | `84.0` | `83.0` | `74.0` | `433/433` | `7/6/6/0` | `1053/1053` | `1690/1690` | `1820/1820` | `793750/818750/718750` |
+| `12:38:27Z` | `load` | `180.0` | `87.0` | `84.0` | `83.0` | `75.0` | `433/433` | `7/`**`7`**`/6/0` | `1053/1053` | `1586/1586` | `1820/1820` | `793750/793750/743750` |
+| `12:39:42Z` | `load` | `255.7` | `88.0` | `84.0` | `84.0` | `76.0` | `433/433` | `6/7/7/0` | `1157/1157` | `1586/1586` | `1664/1664` | `768750/793750/750000` |
+| `12:40:28Z` | `load` | `300.9` | `88.0` | `85.0` | `84.0` | `76.0` | `433/433` | `7/7/7/0` | `1053/1053` | `1586/1586` | `1664/1664` | `768750/793750/743750` |
+| `12:42:28Z` | `load` | `421.0` | `88.0` | `85.0` | `84.0` | `78.0` | `433/433` | `7/7/7/0` | `1053/1053` | `1586/1586` | `1664/1664` | `768750/793750/718750` |
+| `12:44:28Z` | `load` | `540.8` | `88.0` | `85.0` | **`85.0`** | `78.0` | `433/433` | `8/7/7/0` | `949/949` | `1586/1586` | `1664/1664` | `750000/793750/712500` |
+| `12:45:27Z` | `load` | `600.3` | `88.0` | `85.0` | `85.0` | `79.0` | `433/433` | `8/7/7/0` | `949/949` | `1586/1586` | `1664/1664` | `750000/793750/712500` |
+| `12:47:27Z` | `load` | `720.4` | `88.0` | `85.0` | `85.0` | `79.0` | `433/433` | `8/7/7/0` | `949/949` | `1586/1586` | `1664/1664` | `750000/768750/712500` |
+| `12:48:12Z` | `load` | `765.8` | `88.0` | `85.0` | `85.0` | `79.0` | `433/433` | `8/7/`**`8`**`/0` | `949/949` | `1586/1586` | **`1560/1560`** | `743750/768750/712500` |
+| `12:48:57Z` | `load` | `810.3` | **`89.0`** | `85.0` | `85.0` | `79.0` | `433/433` | `8/7/7/0` | `949/949` | `1586/1586` | `1664/1664` | `750000/768750/712500` |
+| `12:49:57Z` | `load` | `870.5` | `88.0` | `85.0` | `85.0` | `79.0` | `433/433` | `8/7/`**`8`**`/0` | `949/949` | `1586/1586` | **`1560/1560`** | `743750/768750/712500` |
+| `12:50:12Z` | `load` | `885.5` | **`89.0`** | `85.0` | `85.0` | **`80.0`** | `433/433` | `8/7/7/0` | `949/949` | `1586/1586` | `1664/1664` | `750000/768750/712500` |
+| `12:50:27Z` | `load`* | `900.6` | `88.0` | `85.0` | `85.0` | `77.0` | `156/156`* | `8/7/7/0` | `949/949` | `1586/1586` | `1664/1664` | `750000/768750/712500` |
+| `12:50:42Z` | `cooldown` | `+15.0` | `63.0` | `62.0` | `61.0` | `60.0` | `156/156` | `0/0/0/0` | `546/1300` | `845/1898` | `520/2236` | `587500/606250/612500` |
+| `12:50:57Z` | `cooldown` | `+30.0` | `57.0` | `56.0` | `56.0` | `55.0` | `156/156` | `0/0/0/0` | `442/1300` | `507/1898` | `520/2236` | `587500/587500/587500` |
+| `12:51:27Z` | `cooldown` | `+60.0` | `55.0` | `53.0` | `53.0` | `51.0` | `156/156` | `0/0/0/0` | `806/1300` | `507/1898` | `520/2236` | `587500/587500/793750` |
+
+*\*Bei `t = 900.6 s` hatte der auf `900 s` begrenzte GPU-Worker (`elapsed = 900.03 s`) bereits regulaer beendet und `simple_ondemand` die GPU sauber auf `156/156 MHz` abgesenkt.*
+
+#### Buck-Regulatoren (`buck2/3/4` + `buck5m–8m`) & Quervergleich D4 / D5 / D6
+
+- **`buck2/3/4` (CPU-Rails unter Kombi-Last):**
+  - `buck2` (`m_vdd_buck2`, `cpucl2`): `743750–881250` uV (Steady-State `750000` uV @ `1664 MHz`, `743750` uV @ `1560 MHz`; Idle/Cooldown `587500` uV).
+  - `buck3` (`m_vdd_buck3`, `cpucl1`): `768750–862500` uV (Steady-State `768750–793750` uV @ `1586 MHz`; Cooldown `587500` uV).
+  - `buck4` (`m_vdd_buck4`, `cpucl0`): `631250–793750` uV (Steady-State `712500` uV @ `949 MHz`).
+- **`buck5m–8m`:** Ueber alle `64/64` Samples vollstaendig statisch (`buck5m = 743750`, `buck6m = 681250`, `buck7m = 750000`, `buck8m = 600000` uV — identisch zu Part D5). Die physische G3D-Rail-Spannung bleibt weiterhin nicht ueber Linux-sysfs sichtbar (`not-measured`, #44).
+- **Quervergleich der drei Soak-Regime auf `7.2.0-rc2-g84a2f73956ee` (`mb007-cpu-cap` = `1300/1898/2236 MHz`, `batt = 29.5 °C` flat):**
+
+| Messgroesse | Part D4: CPU-only (`30 min`) | Part D5: GPU-only (`15 min`) | **Part D6: CPU+GPU Kombi (`15 min`)** |
+| --- | :---: | :---: | :---: |
+| `cpucl2` 1-s-Peak / Steady (°C) | `86.0` / `85.0` | `58.0` / `55.0` | **`89.0`** / **`88.0`** (`+3.0 °C` vs. D4) |
+| `cpucl1` / `cpucl0` 1-s-Peak (°C) | `84.0` / `84.0` | `55.0` / `55.0` | **`86.0`** / **`85.0`** |
+| `g3d` 1-s-Peak / Steady (°C) | `68.0` / `68.0` | `57.0` / `57.0` | **`80.0`** / **`78.0–79.0`** (`+23.0 °C` vs. D5, `+12.0 °C` vs. D4) |
+| `policy6` Steady-State / Min (MHz) | `1976` / `1820` | `520` (Idle) | **`1664`** / **`1560`** (`-2` bis `-3` OPPs vs. D4) |
+| `policy4` Steady-State / Min (MHz) | `1794` / `1690` | `507–650` (Idle) | **`1586`** / **`1586`** |
+| `policy0` Steady-State / Min (MHz) | `1053` / `442` | `442–806` (Idle) | **`949`** / **`650`** |
+| GPU `cur_freq` unter Last (MHz) | *(Idle `156`)* | `433` (`60/60`) | **`433`** (`59/59` aktive Samples, `+900,024 ms`) |
+| Max `cd0 / cd1 / cd2 / cd3` | `12 / 6 / 6 / 0` | `0 / 0 / 0 / 0` | **`10 / 7 / 8 / 0`** |
+
+---
+
+### P2 — Antworten auf die vier Leitfragen (gemessen)
+
+1. **Greift erstmals ein `cdev` (`cd0..3 > 0`)? Wenn ja: welcher Trip/`cdev` und ab welcher Temp?**
+   - **JA fuer die 3 CPU-Cooling-Devices (`cd0`, `cd1`, `cd2`), NEIN fuer `cd3` (GPU) und `cdev1` (`big-hotplug`):** *(Praezisierung zum Vorstand: Bereits im 30-Min-CPU-only-Soak Part D4 griffen `cd0/1/2` bis `12/6/6`, waehrend im GPU-only-Soak Part D5 alle `cd0..3 = 0` blieben. Unter Kombi-Last in Part D6 loesen `cd0/1/2` deutlich schneller und tiefer aus; `cd3` greift weiterhin nicht.)*
+   - Exakte 1-s-Erstausloesungen:
+     - **`cd2` (`cpufreq-cpu6`, `thermal_zone1` Trip 1 `big-mitigate` = `83.0 °C`):** erster Eingriff bei **`t = 12.0 s`** (`12:35:39Z`), `state = 2` bei **`cpucl2 = 83.0 °C`** (Peak **`8/18`**, `60/60` 15-s-Samples `> 0`). Trip 2 `big-hotplug` (`96.0 °C`, `cdev1` State `18`) wurde **nicht** erreicht (`cpucl2` max `89.0 °C`, `7.0 °C` Reserve).
+     - **`cd0` (`cpufreq-cpu0`, `thermal_zone3` Trip 1 `little-mitigate` = `80.0 °C`):** erster Eingriff bei **`t = 18.1 s`** (`12:35:45Z`), `state = 3` (im 1-s-Snapshot `cpucl0 = 79.0 °C` nach Ueberschreitung des `80.0 °C`-Trips im 50-ms-TMU-Polling; Peak **`10/12`**, `59/60` 15-s-Samples `> 0`).
+     - **`cd1` (`cpufreq-cpu4`, `thermal_zone2` Trip 1 `mid-mitigate` = `83.0 °C`):** erster Eingriff bei **`t = 26.1 s`** (`12:35:53Z`), `state = 3` bei **`cpucl1 = 83.0 °C`** (Peak **`7/16`**, `59/60` 15-s-Samples `> 0`).
+     - **`cd3` (`devfreq-18500000.gpu`, `thermal_zone4` Trip 0 `g3d-passive` = `88.0 °C`):** **`0/5` ueber den gesamten Lauf** (`0/60` 15-s-Samples, 1-s-Peak `0`) -> aktive `cd3`-Drosselung bleibt **`not-measured`**.
+
+2. **Drosselt `policy6` unter die aktiven Caps (`1300/1898/2236 MHz`) oder regelt der Governor nur?**
+   - **JA — echtes thermisches `cpufreq_cooling`-Throttling deutlich unter alle drei aktiven Caps (keine blosse `schedutil`-Regelung):**
+     - `scaling_max_freq` wird ueber `freq_qos` aktiv unter das `mb007-cpu-cap` gedrueckt, und `schedutil` laeuft durchgehend am thermischen Anschlag (`scaling_cur_freq == scaling_max_freq` in **`60/60`** Samples auf `policy6` und `policy4`, `59/60` auf `policy0`):
+       - **`policy6` (Cap `2236 MHz`):** `< 2236 MHz` in **`59/60` Last-Samples** (ab `t = 30.1 s`); Steady-State (`t >= 300 s`, `n = 41`): **`38/41` auf `1664 MHz` (`cd2 = 7`)**, **`2/41` auf `1560 MHz` (`cd2 = 8`)**, `1/41` auf `1820 MHz` (`cd2 = 6`).
+       - **`policy4` (Cap `1898 MHz`):** `< 1898 MHz` in **`56/60` Last-Samples**; Steady-State **`39/41` auf `1586 MHz` (`cd1 = 7`)**, `2/41` auf `1690 MHz` (`cd1 = 6`).
+       - **`policy0` (Cap `1300 MHz`):** `< 1300 MHz` in **`59/60` Last-Samples**; Steady-State **`32/41` auf `949 MHz` (`cd0 = 8`)**, `9/41` auf `1053 MHz` (`cd0 = 7`), Minimum `650 MHz` (`cd0 = 10`, `t = 60–75 s`).
+     - **`0/60` DT-Max-Sawtooth-Samples** (`cd > 0` & `scaling_max_freq == DT-Max`); nach Lastende sofortige Rueckkehr auf `scaling_max_freq = 1300 / 1898 / 2236 MHz`.
+
+3. **Bleibt G3D flach (`< 88-°C`-Trip) und `433 MHz` durchgehend?**
+   - **JA:**
+     - **`g3d`-Temperatur:** Stabile Abflachung auf **`78.0–79.0 °C`** (`32/41` Steady-State-Samples) mit 1-s-Peak **`80.0 °C`** (`12:48:43Z`, `t = 796.1 s`, sowie `t = 885.5 s`) -> **`8.0 °C` unter dem `88.0 °C`-Trip (`g3d-passive`)** und `16.0 °C` unter dem Watchdog (`96.0 °C`). Die kombinierte SoC-Heizlast erhoeht `g3d` um `+23.0 °C` gegenueber GPU-only (Part D5), reicht aber unter den aktiven CPU-Caps nicht fuer `g3d-passive`.
+     - **Frequenz (`433 MHz` durchgehend):** **`59/59` aktive Last-Samples** (`t = 15.1–885.5 s`) messen `gpu_cur = 433000000` Hz und `gpu_target = 433000000` Hz. `devfreq/trans_stat` bestaetigt **`+900,024 ms` @ `433 MHz`** (`1056016 -> 1956040 ms`) bei `900.03 s` Worker-Laufzeit und exakt **`2` Uebergaengen** (`Total transition: 26 -> 28`: `1× 156 -> 433`, `1× 433 -> 156`; `0` Frequenz-Einbrueche). Durchsatz: **`13,047` Frames = `14.50 fps`** (vs. `14.79 fps` im 20-s-Einzelstufen-Sweep in Part D5).
+
+4. **`0` reale Kernel-Faults nach dem Run (`ramoops`-/`soft_panic`-Zeilen separat gezaehlt), `tainted` unveraendert (`4100`)?**
+   - **JA — Post-Run-Pruefung (`12:52:09 UTC`):**
+     - `dmesg` Faultzaehler vor Run (`12:33:47Z`) vs. nach Run (`12:52:09Z`):
+       - Roh-Regex (`panic|external abort|oops|BUG:|WARNING:|Internal error|Call trace`): **`6` -> `6`** (unveraendert).
+       - Separat gezaehlt: **`5× ramoops`** + **`1× soft_panic=0`** (`softdog`) -> **reale Kernel-Faults: `0` -> `0`**.
+     - Panfrost-/GPU-/MMU-Faults in `dmesg`: **`0`** neue Zeilen (unveraendert die `7` Boot-Probe-Zeilen bei `t = 2.30–2.35 s`).
+     - `/proc/sys/kernel/tainted`: **`4100` -> `4100`** (unveraendert; `TAINT_WARN`-Bit `512` = `0`).
+     - `journalctl -b -k | grep -c gpiod_get_direction`: **`0`**; Userspace-Faults seit `12:34:00Z`: **`0`**; `online = 0-7` durchgehend (`64/64` Samples).
+     - **Saubere Idle-Rueckkehr & Integritaet:** `cd0..3 = 0/0/0/0`; `gpu_cur = 156000000` Hz / `target = 156000000` Hz / `runtime_status = suspended` (durch regulaeres Worker-Ende / `SIGTERM` trat der in Part D5 nach `SIGKILL` beobachtete 433-MHz-PM-Latch **nicht** auf); `mb007-cpu-cap.service = active` (`1300/1898/2236 MHz` unveraendert); `/boot/loader/entries/` (`3` Eintraege) und `sudo cmp /boot/ubootefi.var /boot/ubootefi.var.orig` (`rc=0`) unveraendert; **`0` haengende Worker/Zombies**.
+
+### Exakte Stop-Punkte & Explizit `not-measured` (Phase 6)
+
+- **Stop-Punkte (`2026-12-01 UTC`):**
+  - **Baseline Pre-Check:** `12:33:47Z`
+  - **10-s-Smoke-Test:** `12:34:55Z – 12:35:11Z` (`14.61 fps`, `1300/1898/2236 MHz`, `433 MHz`, sauberer Ruecklauf auf `156 MHz`)
+  - **P1/P2 15-Min-Kombi-Soak:** `12:35:27Z` (`pre_load`) -> `12:35:39Z` (`cd2` Erstausloesung `83.0 °C`) -> `12:35:45Z` (`cd0`) -> `12:35:53Z` (`cd1` `83.0 °C`) -> `12:46:11Z` (`1s`-Peak `cpucl2 = 89.0 °C` / `cpucl1 = 86.0 °C`) -> `12:48:43Z` (`1s`-Peak `g3d = 80.0 °C`) -> `12:50:27Z` (`completed_900s`, Watchdog nicht ausgeloest) -> `12:51:27Z` (`cooldown +60 s`)
+  - **Post-Run-Check:** `12:52:09Z`
+- **Explizit `not-measured` in Phase 6:**
+  - Aktives GPU-Throttling (`cooling_device3` `cur_state > 0` bei `g3d >= 88.0 °C`) — auch unter 15-Min-CPU+GPU-Volllast erreichte `g3d` maximal `80.0 °C` (`8.0 °C` Reserve).
+  - Live-Ausloesung von `big-hotplug` (`96.0 °C`, `cdev1` State `18` -> `520 MHz` auf `policy6`; `cpucl2` max `89.0 °C`, `7.0 °C` Reserve).
+  - Kombi-Volllast bei Umgebungstemperatur `> 30 °C` (`max170xx_battery = 29.5 °C` flat) oder ueber `900 s` hinaus, Live-Spannung des G3D-Rails (`mali` / S2MPS20 `BUCK1S`, #44), obere GPU-Vendor-Rates (`> 433 MHz`, bleiben gesperrt), Audio und Debugfs-Reads (`pinctrl`/`gpio`).
