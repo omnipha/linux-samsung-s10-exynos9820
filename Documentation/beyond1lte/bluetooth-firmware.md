@@ -169,9 +169,63 @@ Measured:
   `Discovery started` with 9 RSSI events and 13 discovered devices (addresses
   omitted).
 
-Not performed:
+## 5. Post-reboot verification (`mb013`, 2026-12-01)
 
-- Unattended reboot verification on `mb013` (issue #96 item 3): not executed
-  because the standing device-protection boundary forbids rebooting `mb013`.
-  The service is installed and enabled on `mb013` and ready for operator-initiated
-  reboot verification.
+Environment: `mb013` (SM-G973F, `beyond1lte`), fresh operator-initiated boot
+running kernel `7.2.0-rc2-g9d36288c3cee #1 SMP PREEMPT Mon Nov 30 20:06:46 CET 2026 aarch64`,
+`systemd 262`, `/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd` present
+(176,645 bytes, mode `0644`, device-private). Installed `/usr/local/sbin/beyond1lte-bt-firmware`
+and `/etc/systemd/system/beyond1lte-bt-firmware.service` verified byte-identical
+to the repository copies via `cmp`.
+
+Measured without manual steps after boot:
+
+- Boot `dmesg` (`dmesg | grep -E 'hci_uart_bcm|Bluetooth: hci0:'`):
+  ```text
+  [    0.291733] hci_uart_bcm serial0-0: supply vbat not found, using dummy regulator
+  [    0.297372] hci_uart_bcm serial0-0: supply vddio not found, using dummy regulator
+  [    0.685283] Bluetooth: hci0: BCM: chip id 149
+  [    0.699161] Bluetooth: hci0: BCM: features 0x0f
+  [    0.723196] Bluetooth: hci0: BCM4375B1
+  [    0.732818] Bluetooth: hci0: BCM4362A2 (000.017.017) build 0000
+  [    1.686476] Bluetooth: hci0: BCM: firmware Patch file not found, tried:
+  [    1.690149] Bluetooth: hci0: BCM: 'brcm/BCM4362A2.samsung,beyond1lte.hcd'
+  [    1.696141] Bluetooth: hci0: BCM: 'brcm/BCM4362A2.hcd'
+  [    1.699123] Bluetooth: hci0: BCM: 'brcm/BCM.samsung,beyond1lte.hcd'
+  [    1.704786] Bluetooth: hci0: BCM: 'brcm/BCM.hcd'
+  [    8.610620] hci_uart_bcm serial0-0: supply vbat not found, using dummy regulator
+  [    8.610933] hci_uart_bcm serial0-0: supply vddio not found, using dummy regulator
+  [    8.973536] Bluetooth: hci0: BCM: chip id 149
+  [    8.977416] Bluetooth: hci0: BCM: features 0x0f
+  [    9.002087] Bluetooth: hci0: BCM4375B1
+  [    9.002127] Bluetooth: hci0: BCM4362A2 (000.017.017) build 0000
+  [    9.005260] Bluetooth: hci0: BCM4362A2 'brcm/BCM4362A2.samsung,beyond1lte.hcd' Patch
+  [   27.566734] Bluetooth: hci0: BCM: features 0x0f
+  [   27.590793] Bluetooth: hci0: BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]
+  [   27.590806] Bluetooth: hci0: BCM4362A2 (000.017.017) build 0173
+  ```
+- Boot service execution and ordering (`journalctl -b -u beyond1lte-bt-firmware.service`
+  and `systemctl show`):
+  - `beyond1lte-bt-firmware.service`: `ActiveState=active`, `SubState=exited`,
+    `Result=success`, `ExecMainStatus=0`; started `2026-12-01 22:59:13 CET`,
+    finished `2026-12-01 22:59:33 CET` (~20 s); logged
+    `rebinding serial0-0 on hci_uart_bcm using BCM4362A2.samsung,beyond1lte.hcd (previous hci=hci0, hci_revision=0)`
+    followed by `hci0 on serial0-0 ready (hci_revision=173, firmware=BCM4362A2.samsung,beyond1lte.hcd)`;
+    created `/run/beyond1lte-bt-firmware.done`.
+  - `sshd.service`: started and active at `2026-12-01 22:59:15 CET` (not blocked
+    by Bluetooth firmware patching).
+  - `bluetooth.service`: started `2026-12-01 22:59:33 CET` after patch loading
+    completed, `ActiveState=active`, `SubState=running` at `22:59:34 CET`.
+- Status check (`sudo /usr/local/sbin/beyond1lte-bt-firmware --status`):
+  `serdev=serial0-0`, `hci=hci0`,
+  `firmware=/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd`,
+  `hci_revision=173`, `patched=yes` (matching
+  `/sys/kernel/debug/bluetooth/hci0/hci_revision` = `173`).
+- `bluetoothctl`: controller `Powered: yes`, `PowerState: on`,
+  `Roles: central, peripheral`, `Manufacturer: 0x000f (15)`.
+  `bluetoothctl --timeout 8 scan on` exited 0, reported `Discovery started`
+  with 17 RSSI events and 40 unique devices observed on the first scan
+  (52 RSSI events and 74 `[CHG] Device` events on a second 8 s scan), and
+  `bluetoothctl devices` listed 39 nearby devices (BD addresses omitted).
+- Unit test suite (`./Documentation/beyond1lte/test-beyond1lte-bt-firmware`):
+  20 passed, 0 failed; `sh -n` and `systemd-analyze verify` exited 0.
