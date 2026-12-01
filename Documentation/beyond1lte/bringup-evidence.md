@@ -302,7 +302,18 @@ Evidence items are categorized as follows:
   - Mainline Exynos 9820 currently does not model or export an S2MPS19 PMIC 32kHz clock provider node to DT.
   - Finding: The warning is **benign** and does not impact codec functionality, capture, or playback.
 
-### Post-reboot verification status
-- Not performed on live test unit `mb013` (standing no-reboot device-protection boundary).
-- State file `/var/lib/alsa/asound.state` and systemd unit `beyond1lte-audio-default.service` are active and armed for boot restoration.
-- Pending operator-authorized reboot test.
+### Post-reboot verification on `mb013` (2026-12-01, kernel `7.2.0-rc2-g9d36288c3cee`)
+- Unattended boot restoration without manual steps:
+  - `alsa-restore.service` ran at `22:59:13 CET` (`ActiveState=active`, `SubState=exited`, `Result=success`, `ExecMainStatus=0`), followed by `beyond1lte-audio-default.service` (`22:59:13`–`22:59:14 CET`, `Result=success`, `ExecMainStatus=0`, `0 changes made` — all four target controls already restored).
+  - Live mixer state confirmed via `/usr/local/sbin/beyond1lte-audio-default --status` and `amixer -c 0 contents`: `Bottom Analog PCM Volume = 14`, `Receiver Analog PCM Volume = 0` (Digital PCM `817` / `0 dB`), `AIF1TX1 Input 1 = IN3L`, `AIF1TX2 Input 1 = IN4L`.
+  - Installed `/usr/local/sbin/beyond1lte-audio-default` and `/etc/systemd/system/beyond1lte-audio-default.service` verified byte-identical to repository copies via `cmp`; `/var/lib/alsa/asound.state` persisted by `alsa-restore.service` with the expected control values.
+- Unattended audible playback verification (simultaneous acoustic loopback, no manual mixer step):
+  - Played a 1.5 s 1000 Hz stereo sine wave (`-10.5 dBFS`, `48 kHz`, `S16_LE`) via `aplay -D hw:0,0` (exit `0`) while recording 3.0 s via `arecord -D hw:1,0` (exit `0`).
+  - Both microphones physically captured the radiated 1000 Hz tone:
+    - Ch1 (`DMIC1` / `IN3L`): Goertzel @ 1000 Hz rose from `0.07` (pre-tone lead-in) to `1723.73` during playback (adjacent 800/1200 Hz bins `0.09`/`0.10`, >84 dB narrowband SNR; RMS `1224.30`, peak `1995`) and dropped to `0.01` (RMS `18.79`, peak `43`) in post-tone tail.
+    - Ch2 (`DMIC2` / `IN4L`): Goertzel @ 1000 Hz rose from `0.15` (pre-tone lead-in) to `65.51` during playback (adjacent 800/1200 Hz bins `0.08`/`0.05`, >58 dB narrowband SNR; 1000 Hz dominant peak across 500–2000 Hz sweep by >110×; RMS `88.27`, peak `265`) and dropped to `0.02` (RMS `16.00`, peak `31`) in post-tone tail.
+- Unattended standalone capture verification (`arecord -D hw:1,0 -f S16_LE -r 48000 -c 2 -d 3`):
+  - Recorded 144,000 frames (288,000 samples), **286,137 / 288,000 non-zero samples (99.35%)**: Ch1 (`DMIC1` / `IN3L`) 142,887/144,000 (99.23%, min `-437`, max `159`, RMS `77.70`); Ch2 (`DMIC2` / `IN4L`) 143,250/144,000 (99.48%, min `-495`, max `135`, RMS `98.18`); total RMS `88.53`.
+  - Active capture DMA confirmed via `/sys/bus/platform/devices/soc@0:abox-mic-card/regs`: `WDMA1_CTL=0x400921 STATUS=0x80500078 ... UAIF0_CTL=0x1000016 FMT=0x984f000 DIV=0x17f ROUTE1=0x8`.
+- Boot `dmesg` again showed benign `[    1.105345] madera spi2.0: Missing MCLK2, requires 32kHz clock` followed by `CS47L93 silicon revision 1`, with zero kernel errors during playback or capture.
+- Validation checks: `sh -n`, `systemd-analyze verify`, and `./Documentation/beyond1lte/test-beyond1lte-audio-default` (20 passed, 0 failed) all passed. See `Documentation/beyond1lte/audio-mixer.md` Section 6 for full tables.
