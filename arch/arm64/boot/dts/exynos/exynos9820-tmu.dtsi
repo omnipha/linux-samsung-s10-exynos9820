@@ -139,8 +139,8 @@
 				map1 {
 					trip = <&big_hotplug>;
 					/* TODO: use idle injection instead of downscaling to 520MHz */
-					cooling-device = <&cpu6 18 18>,
-							 <&cpu7 18 18>;
+					cooling-device = <&cpu6 11 THERMAL_NO_LIMIT>,
+							 <&cpu7 11 THERMAL_NO_LIMIT>;
 				};
 			};
 		};
