@@ -77,6 +77,7 @@ struct drm_sysfb_device {
 	const struct drm_format_info *fb_format;
 	unsigned int fb_pitch;
 	unsigned int fb_gamma_lut_size;
+	bool fb_sw_gamma_lut;
 
 	/* hardware-framebuffer kernel address */
 	struct iosys_map fb_addr;
@@ -201,9 +202,12 @@ int drm_sysfb_connector_helper_get_modes(struct drm_connector *connector);
  * Mode config
  */
 
+int drm_sysfb_mode_config_atomic_check(struct drm_device *dev,
+				       struct drm_atomic_commit *state);
+
 #define DRM_SYSFB_MODE_CONFIG_FUNCS \
 	.fb_create = drm_gem_fb_create_with_dirty, \
-	.atomic_check = drm_atomic_helper_check, \
+	.atomic_check = drm_sysfb_mode_config_atomic_check, \
 	.atomic_commit = drm_atomic_helper_commit
 
 #endif

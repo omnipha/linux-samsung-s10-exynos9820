@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/cache.h>
 #include <linux/export.h>
+#include <linux/math.h>
 #include <linux/slab.h>
 
 #include <drm/drm_atomic.h>
@@ -191,6 +193,64 @@ static void drm_sysfb_plane_state_destroy(struct drm_sysfb_plane_state *sysfb_pl
 	kfree(sysfb_plane_state);
 }
 
+static bool drm_sysfb_sw_gamma_supported(u32 dst_format, u32 src_format)
+{
+	return (dst_format == DRM_FORMAT_XRGB8888 ||
+		dst_format == DRM_FORMAT_ARGB8888) &&
+	       (src_format == DRM_FORMAT_XRGB8888 ||
+		src_format == DRM_FORMAT_ARGB8888);
+}
+
+static void drm_sysfb_blit_xrgb8888_gamma(struct iosys_map *dst,
+					  unsigned int dst_pitch,
+					  u32 dst_format,
+					  const struct iosys_map *src,
+					  const struct drm_framebuffer *fb,
+					  const struct drm_rect *clip,
+					  struct drm_format_conv_state *state,
+					  const u8 r_lut[256],
+					  const u8 g_lut[256],
+					  const u8 b_lut[256])
+{
+	unsigned long linepixels = drm_rect_width(clip);
+	unsigned long lines = drm_rect_height(clip);
+	size_t line_bytes = linepixels * 4;
+	size_t stmp_off = round_up(line_bytes, ARCH_KMALLOC_MINALIGN);
+	u32 alpha_mask = (dst_format == DRM_FORMAT_ARGB8888) ? 0xff000000U : 0;
+	struct iosys_map dst_line = *dst;
+	struct iosys_map src_line = src[0];
+	const __le32 *sbuf32;
+	__le32 *dbuf32;
+	void *buf, *stmp;
+	unsigned long y, x;
+
+	buf = drm_format_conv_state_reserve(state, stmp_off + line_bytes, GFP_KERNEL);
+	if (!buf)
+		return;
+
+	dbuf32 = buf;
+	stmp = (u8 *)buf + stmp_off;
+	sbuf32 = stmp;
+
+	iosys_map_incr(&src_line, drm_fb_clip_offset(fb->pitches[0], fb->format, clip));
+
+	for (y = 0; y < lines; ++y) {
+		iosys_map_memcpy_from(stmp, &src_line, 0, line_bytes);
+		for (x = 0; x < linepixels; ++x) {
+			u32 pix = le32_to_cpu(sbuf32[x]);
+			u32 out = alpha_mask |
+				  ((u32)r_lut[(pix >> 16) & 0xff] << 16) |
+				  ((u32)g_lut[(pix >> 8) & 0xff] << 8) |
+				  b_lut[pix & 0xff];
+
+			dbuf32[x] = cpu_to_le32(out);
+		}
+		iosys_map_memcpy_to(&dst_line, 0, dbuf32, line_bytes);
+		iosys_map_incr(&src_line, fb->pitches[0]);
+		iosys_map_incr(&dst_line, dst_pitch);
+	}
+}
+
 static void drm_sysfb_memcpy(struct iosys_map *dst, const unsigned int *dst_pitch,
 			     const struct iosys_map *src, const struct drm_framebuffer *fb,
 			     const struct drm_rect *clip, struct drm_format_conv_state *state)
@@ -312,12 +372,21 @@ int drm_sysfb_plane_helper_atomic_check(struct drm_plane *plane,
 	new_sysfb_crtc_state = to_drm_sysfb_crtc_state(new_crtc_state);
 	new_sysfb_crtc_state->format = sysfb->fb_format;
 
-	if (new_fb->format != new_sysfb_crtc_state->format) {
+	if (sysfb->fb_sw_gamma_lut && new_crtc_state->color_mgmt_changed)
+		new_plane_state->ignore_damage_clips = true;
+
+	if (new_fb->format != new_sysfb_crtc_state->format ||
+	    (sysfb->fb_sw_gamma_lut && new_crtc_state->gamma_lut)) {
+		size_t buf_size = sysfb->fb_pitch;
 		void *buf;
 
-		/* format conversion necessary; reserve buffer */
+		if (sysfb->fb_sw_gamma_lut && new_crtc_state->gamma_lut)
+			buf_size = round_up(sysfb->fb_pitch, ARCH_KMALLOC_MINALIGN) +
+				   sysfb->fb_pitch;
+
+		/* format conversion or software gamma LUT necessary; reserve buffer */
 		buf = drm_format_conv_state_reserve(&new_shadow_plane_state->fmtcnv_state,
-						    sysfb->fb_pitch, GFP_KERNEL);
+						    buf_size, GFP_KERNEL);
 		if (!buf)
 			return -ENOMEM;
 	}
@@ -342,6 +411,8 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
 	drm_sysfb_blit_func blit_to_crtc = sysfb_plane_state->blit_to_crtc;
 	struct drm_atomic_helper_damage_iter iter;
 	struct drm_rect damage;
+	u8 r_lut[256], g_lut[256], b_lut[256];
+	bool use_sw_gamma = false;
 	int ret, idx;
 
 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
@@ -350,6 +421,21 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
 
 	if (!drm_dev_enter(dev, &idx))
 		goto out_drm_gem_fb_end_cpu_access;
+
+	if (sysfb->fb_sw_gamma_lut && crtc_state->gamma_lut &&
+	    sysfb->fb_gamma_lut_size == 256 &&
+	    crtc_state->gamma_lut->length == 256 * sizeof(struct drm_color_lut) &&
+	    drm_sysfb_sw_gamma_supported(dst_format->format, fb->format->format)) {
+		const struct drm_color_lut *lut = crtc_state->gamma_lut->data;
+		unsigned int i;
+
+		for (i = 0; i < 256; ++i) {
+			r_lut[i] = lut[i].red >> 8;
+			g_lut[i] = lut[i].green >> 8;
+			b_lut[i] = lut[i].blue >> 8;
+		}
+		use_sw_gamma = true;
+	}
 
 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
 	drm_atomic_for_each_plane_damage(&iter, &damage) {
@@ -360,8 +446,16 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
 			continue;
 
 		iosys_map_incr(&dst, drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip));
-		blit_to_crtc(&dst, &dst_pitch, shadow_plane_state->data, fb, &damage,
-			     &shadow_plane_state->fmtcnv_state);
+		if (use_sw_gamma)
+			drm_sysfb_blit_xrgb8888_gamma(&dst, dst_pitch,
+						      dst_format->format,
+						      shadow_plane_state->data,
+						      fb, &damage,
+						      &shadow_plane_state->fmtcnv_state,
+						      r_lut, g_lut, b_lut);
+		else
+			blit_to_crtc(&dst, &dst_pitch, shadow_plane_state->data,
+				     fb, &damage, &shadow_plane_state->fmtcnv_state);
 	}
 
 	drm_dev_exit(idx);
@@ -606,3 +700,29 @@ int drm_sysfb_connector_helper_get_modes(struct drm_connector *connector)
 	return drm_connector_helper_get_modes_fixed(connector, &sysfb->fb_mode);
 }
 EXPORT_SYMBOL(drm_sysfb_connector_helper_get_modes);
+
+/*
+ * Mode config
+ */
+
+int drm_sysfb_mode_config_atomic_check(struct drm_device *dev,
+				       struct drm_atomic_commit *state)
+{
+	struct drm_sysfb_device *sysfb = to_drm_sysfb_device(dev);
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *new_crtc_state;
+	int i, ret;
+
+	if (sysfb->fb_sw_gamma_lut) {
+		for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+			if (new_crtc_state->color_mgmt_changed && new_crtc_state->enable) {
+				ret = drm_atomic_add_affected_planes(state, crtc);
+				if (ret)
+					return ret;
+			}
+		}
+	}
+
+	return drm_atomic_helper_check(dev, state);
+}
+EXPORT_SYMBOL(drm_sysfb_mode_config_atomic_check);
