@@ -39,6 +39,19 @@
 		};
 	};
 
+	/*
+	 * External UFS VCC load-switch/LDO enabled via gpd0-2 (stock base DTB
+	 * /dev/sda12 fixedregulator@0 "ufs-vcc"). Stock DT does not encode
+	 * regulator-min/max-microvolt; rail voltage is not measured on hardware.
+	 */
+	ufs_vcc: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpd0 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
 	wlan_pwr: regulator-wlan {
 		compatible = "regulator-fixed";
 		regulator-name = "wlan_reg_on";
@@ -126,10 +139,14 @@
 };
 
 &ufs {
-	vdd-hba-supply = <&reg_dummy>;
-	vcc-supply = <&reg_dummy>;
-	vccq-supply = <&reg_dummy>;
-	vccq2-supply = <&reg_dummy>;
+	/*
+	 * Stock DT (/dev/sda12 base + /dev/sda13 overlay 09) binds only
+	 * vcc-supply to the gpd0-2 fixed regulator ("ufs-vcc") and leaves
+	 * vdd-hba/vccq/vccq2 unbound (always-on SoC/PMIC rails). Remove the
+	 * reg_dummy placeholders so ufshcd uses the real VCC supply and treats
+	 * the unmapped always-on rails as enabled.
+	 */
+	vcc-supply = <&ufs_vcc>;
 	limit-hs-gear = <2>;
 	status = "okay";
 };
