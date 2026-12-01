@@ -352,56 +352,48 @@
 			opp-hz = /bits/ 64 <1586000000>;
 			opp-microvolt = <793750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-1690000000 {
 			opp-hz = /bits/ 64 <1690000000>;
 			opp-microvolt = <818750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-1794000000 {
 			opp-hz = /bits/ 64 <1794000000>;
 			opp-microvolt = <850000>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-1898000000 {
 			opp-hz = /bits/ 64 <1898000000>;
 			opp-microvolt = <893750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2002000000 {
 			opp-hz = /bits/ 64 <2002000000>;
 			opp-microvolt = <918750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2106000000 {
 			opp-hz = /bits/ 64 <2106000000>;
 			opp-microvolt = <956250>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2210000000 {
 			opp-hz = /bits/ 64 <2210000000>;
 			opp-microvolt = <1006250>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2314000000 {
 			opp-hz = /bits/ 64 <2314000000>;
 			opp-microvolt = <1056250>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 	};
 
@@ -485,49 +477,42 @@
 			opp-hz = /bits/ 64 <1820000000>;
 			opp-microvolt = <793750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-1976000000 {
 			opp-hz = /bits/ 64 <1976000000>;
 			opp-microvolt = <837500>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2080000000 {
 			opp-hz = /bits/ 64 <2080000000>;
 			opp-microvolt = <868750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2236000000 {
 			opp-hz = /bits/ 64 <2236000000>;
 			opp-microvolt = <906250>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2340000000 {
 			opp-hz = /bits/ 64 <2340000000>;
 			opp-microvolt = <931250>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2470000000 {
 			opp-hz = /bits/ 64 <2470000000>;
 			opp-microvolt = <987500>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		opp-2530000000 {
 			opp-hz = /bits/ 64 <2530000000>;
 			opp-microvolt = <1018750>;
 			clock-latency-ns = <500000>;
-			status = "disabled";
 		};
 
 		/*
