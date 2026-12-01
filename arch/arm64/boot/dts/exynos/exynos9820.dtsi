@@ -1220,6 +1220,16 @@
 		pinctrl_vts: pinctrl@15580000 {
 			compatible = "samsung,exynos9820-pinctrl";
 			reg = <0x15580000 0x1000>;
+			/*
+			 * VTS resides in pd_vts (power-domain@15862a80), which
+			 * stays off without a VTS/CMU_VTS driver and has no DT
+			 * consumers (gpv0 unused). Probing this node exposes an
+			 * unpowered MMIO region that triggers a synchronous
+			 * external abort when read (e.g. via pinctrl debugfs or
+			 * gpiolib get_direction). Keep disabled until VTS power
+			 * and clock bring-up exist.
+			 */
+			status = "disabled";
 		};
 
 		cmu_apm: clock-controller@15800000 {
