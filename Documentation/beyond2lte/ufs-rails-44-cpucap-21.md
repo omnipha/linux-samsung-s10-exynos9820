@@ -277,3 +277,130 @@ Applied in `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`:
   - `0` `cpucl2` offline events (`online = 0-7` across all 101 samples).
   - `0` fatal userspace signals.
   - Original caps cleanly restored and verified (`policy0 = 1300000`, `policy4 = 1508000`, `policy6 = 1664000` kHz).
+
+---
+
+## Part C — Boot-Check `7.2.0-rc2-gd9c6ecb15c04` (One-Shot, PR #111 UFS-VCC-DT)
+
+Kernel `7.2.0-rc2-gd9c6ecb15c04` (`#26 SMP PREEMPT Tue Dec 1 06:44:38 UTC 2026`, built from
+`origin/main` `d9c6ecb15`, PR #111) booted once at `07:31:29 UTC` 2026-12-01 via
+`LoaderEntryOneShot` (`pmos-mb007.conf`), return timer `s10-gnss-return.timer` armed for
+`10:38:26 UTC`. Measurements M1/M2 and most of M3 were captured **by the Antigravity worker
+before the kernel panicked at 07:38:44 UTC**; the raw outputs survived in the worker brain
+directory and are reproduced here. Post-panic loader/return state was re-measured by the
+supervisor on the returned stable boot.
+
+### C1. Boot identity (M1) — PASS
+
+- `uname -r` = `7.2.0-rc2-gd9c6ecb15c04`, `#26 SMP PREEMPT Tue Dec 1 06:44:38 UTC 2026`, clang/LLD Alpine 21.1.8/23.1.5.
+
+### C2. UFS-VCC fix live (M2) — PASS
+
+`dmesg` delta vs. `ge97e23f1b232` (Part A1):
+
+```text
+[    0.243465] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: Unable to find vdd-hba-supply regulator, assuming enabled
+[    0.253208] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: unable to find vcc-max-microamp
+[    0.264469] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: Unable to find vccq-supply regulator, assuming enabled
+[    0.269965] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: Unable to find vccq2-supply regulator, assuming enabled
+[    0.393975] exynos-ufshc 13d60000.ufs: Power mode changed to : FAST series_B G_2 L_2
+```
+
+- `vcc-supply` is now a real bound supply: the old `Unable to find vcc-supply regulator,
+  assuming enabled` line is **gone**; only the informational `vcc-max-microamp` line remains
+  (`ufshcd_populate_vreg` logs it whenever the DT omits `%s-max-microamp`, then sets
+  `max_uA = 0`; the stock DT also encodes no microamp limits — expectation "line must vanish"
+  from the assignment was wrong, the decisive line is the `vcc-supply` one, which vanished).
+- `vdd-hba`/`vccq`/`vccq2` are intentionally unbound (stock DT keeps them unbound); their
+  `assuming enabled` lines are expected under PR #111.
+
+`/sys/kernel/debug/regulator/regulator_summary` (excerpt):
+
+```text
+ ufs-vcc                          1    1      0 unknown     0mV     0mA     0mV     0mV
+    13d60000.ufs-vcc              1                                 0mA     0mV     0mV
+ dummy_reg                        3    2      0 unknown     0mV     0mA     0mV     0mV
+    soc@0:usb@10c00000-vdd10      1                                 0mA     0mV     0mV
+    soc@0:usb@10c00000-vdd33      1                                 0mA     0mV     0mV
+```
+
+- `ufs-vcc` exists as `regulator.3` (`/regulator-ufs-vcc`, `reg-fixed-voltage`, `state=enabled`,
+  `num_users=1`) with `13d60000.ufs-vcc` as consumer — **no longer `dummy_reg`** (now only
+  2 consumers, both USB). `0 mV` is expected: stock encodes no min/max-microvolt.
+  Live rail voltage: **not-measured**.
+- devlink suppliers of `13d60000.ufs` include `regulator-ufs-vcc` and `regulator.3`.
+- GPIO claim (M2.3): `gpiochip13 gpd0: gpio-2 ( | regulator-ufs-vcc ) out hi` — **claimed**,
+  previously `(GPIO UNCLAIMED)`.
+- Storage regression (M2.4): `0` I/O errors / EXT4 errors; `Power mode changed to : FAST
+  series_B G_2 L_2`; `df -h /` = 28.4G used of 927.3G; dd 64 MiB into /tmp = 130.6 MB/s write,
+  read-back sha256 `0d53f74a…bd18c38` == write sha256 (`SHA256_MATCH=OK`).
+
+### C3. Regression sweep (M3) — partial (worker was killed mid-sweep)
+
+- panfrost: probed **successfully** on this kernel — `mali-g76 id 0x7211`, `Initialized
+  panfrost 1.6.0 … on minor 1` (with the known `error -ENODEV: _opp_set_regulators: no
+  regulator (mali) found` fallback line). In contrast, the returned **stable** kernel
+  `4335ac7b` (predates #109/#110) fails probe with `-22` (`opp_parse_microvolt … Failed to
+  add OPP, -22`, `devfreq init failed -22`) — known-old-defect, fixed on main.
+- 30× `WARNING: drivers/gpio/gpiolib.c:431 at gpiod_get_direction` while reading
+  `/sys/kernel/debug/gpio` (10 traces × ~12 repeats) — see C5.
+- wlan ping / mmcli / camera / sensors on the one-shot kernel: **not-measured** — the kernel
+  panicked (C4) before the worker reached these steps.
+
+### C4. Fatal incident: debugfs pinctrl read panics the kernel
+
+Timeline (all 2026-12-01 UTC, worker tool calls reconstructed from journal + worker brain):
+
+| Time | Event |
+|---|---|
+| 07:36:09 | worker `cat /sys/kernel/debug/gpio` → 30× `gpiod_get_direction` WARN (gpiolib.c:431), non-fatal |
+| 07:36:09 | worker `cat /sys/kernel/debug/pinctrl/10830000.pinctrl/pinmux-pins` → same-class WARN family (40 traces total), non-fatal, file read completed |
+| 07:36:42 | worker `grep -iE gpd0-2|ufs /sys/kernel/debug/pinctrl/*/pinmux-pins` (second full read) |
+| 07:38:44 | `Internal error: synchronous external abort: 0000000096000010 [#1]` in `samsung_pinconf_rw+0xd0` (readl, faulting insn `ldr w9,[x8]`, `x8=0xffffffc0821f5000`), via `samsung_pin_dbg_show` → `pinctrl_pins_show` → `seq_read_iter`, comm `grep` PID 8495, CPU 2, on the second `pinmux-pins` sweep (glob over all controllers) |
+| 07:38:54 | `Kernel panic - not syncing: synchronous external abort: Fatal exception`; `Rebooting in 10 seconds..` |
+
+- Trigger is the **read side of pinctrl debugfs** (`samsung_pinconf_rw` with `set=false`,
+  called from `samsung_pin_dbg_show`), i.e. every full/partial read of any
+  `pinmux-pins`/`pins` debugfs file re-reads CON/DAT/PUD/DRV/CON_PDN/PUD_PDN for **every pin
+  of every bank** via MMIO. On this SoC at least one 10830000 (peric1) bank access faults as
+  a synchronous external abort (SE`0x10` = sync ext. abort on load) → panic → 10 s reboot.
+  The same access succeeded ~2 minutes earlier in the same boot — the fault is
+  timing/state-dependent (clock/power-gated bank or unstable bank walk), not a fixed bad pin.
+- Impact: **no boot loss, no data loss**. After the 10 s panic reboot the device came up on
+  the stable default (`7.2.0-rc2-g4335ac7b815f`), loader untouched: 3 entries,
+  default `pmos-s10-prod-4335ac7b.conf`, `/boot/ubootefi.var == ubootefi.var.orig` (one-shot
+  self-consumed), return marker/timer disarmed on the stable kernel. The panic killed the
+  worker session (no unpushed commits existed).
+- Return boot (stable) re-measured: healthy, `0` oops/panic in journal, wlan firmware up,
+  no `ufs-vcc` regulator (stable predates PR #111), `/dev/dri` has only `card0` (panfrost
+  `-22`, known-old-defect on this old stable build), `tainted = 4` (OOT modules only).
+
+### C5. Pre-existing debugfs landmines on current main (kernel follow-up needed)
+
+Two kernel-side defects make "read debugfs to verify" dangerous on `gd9c6ecb15c04` and are
+**not** regressions of PR #111 (the DT change is UFS-supply-only; the faulting code path is
+the Samsung pinctrl driver debugfs read):
+
+1. `gpiod_get_direction` WARN spam (`gpiolib.c:431`) on `cat /sys/kernel/debug/gpio` —
+   measured on both `ge97e23f1b232` (06:18 UTC boot, grep) and `gd9c6ecb15c04` (120 journal
+   hits), non-fatal.
+2. `samsung_pinconf_rw` synchronous external abort on repeated `pinmux-pins` reads —
+   fatal (panic + reboot), measured once on `gd9c6ecb15c04` (C4). Leading hypotheses, both
+   consistent with the register dump: (a) `pin_to_reg_bank()` walks past the end of
+   `drvdata->pin_banks` for any pin number ≥ last-bank top and returns garbage
+   `pctl_base/offset` → unmapped VA read; (b) the peric1 pinctrl block clock/power is not
+   kept enabled for debugfs MMIO access and the bank gate drops between reads.
+
+Until a kernel fix lands, the worker rules are amended: **never `cat`/`grep`
+`/sys/kernel/debug/pinctrl/*/pinmux-pins` (or `*/pins`) and never `cat` `/sys/kernel/debug/gpio`
+on a one-shot kernel** — verification must use sysfs (`/sys/class/gpio`, `/sys/class/regulator`,
+devlink suppliers) or journal/pstore instead.
+
+Follow-up: issue #112 (pinctrl debugfs read panic + gpiolib WARN, one fix-set, then re-verify
+`ufs-vcc` via pinmux state).
+
+### C6. agy native probe (side observation)
+
+`taskset -c 0-5 agy.real --version` on the returned **stable** boot: exit 0, prints
+`1.5.20`, ~15 s wall (qemu runs 30–50 s). Native A55/A75 execution remains functional on
+`4335ac7b`; the autostart script's native-first probe + qemu fallback is kept unchanged.
