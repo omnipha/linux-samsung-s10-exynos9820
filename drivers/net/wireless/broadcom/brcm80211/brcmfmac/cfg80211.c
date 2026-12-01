@@ -7989,6 +7989,7 @@ static bool brmcf_use_iso3166_ccode_fallback(struct brcmf_pub *drvr)
 	case BRCM_CC_4345_CHIP_ID:
 	case BRCM_CC_4356_CHIP_ID:
 	case BRCM_CC_43602_CHIP_ID:
+	case BRCM_CC_4375_CHIP_ID:
 		return true;
 	default:
 		return false;
@@ -8274,6 +8275,33 @@ exit:
 	return err;
 }
 
+static bool brcmf_get_fw_country_alpha2(struct brcmf_if *ifp, char alpha2[2])
+{
+	struct brcmf_fil_country_le ccreq = {};
+	s32 err;
+
+	err = brcmf_fil_iovar_data_get(ifp, "country", &ccreq, sizeof(ccreq));
+	if (err) {
+		brcmf_dbg(INFO, "Country code iovar returned err = %d\n", err);
+		return false;
+	}
+
+	if (ccreq.country_abbrev[0] < 'A' || ccreq.country_abbrev[0] > 'Z' ||
+	    ccreq.country_abbrev[1] < 'A' || ccreq.country_abbrev[1] > 'Z' ||
+	    ccreq.country_abbrev[2] != '\0') {
+		brcmf_dbg(INFO,
+			  "Firmware country is not an ISO3166 alpha2 (0x%02x 0x%02x 0x%02x)\n",
+			  (u8)ccreq.country_abbrev[0],
+			  (u8)ccreq.country_abbrev[1],
+			  (u8)ccreq.country_abbrev[2]);
+		return false;
+	}
+
+	alpha2[0] = ccreq.country_abbrev[0];
+	alpha2[1] = ccreq.country_abbrev[1];
+	return true;
+}
+
 static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 					struct regulatory_request *req)
 {
@@ -8315,6 +8343,14 @@ static void brcmf_cfg80211_reg_notifier(struct wiphy *wiphy,
 		return;
 	}
 	brcmf_setup_wiphybands(cfg);
+
+	if (drvr->bus_if->chip == BRCM_CC_4375_CHIP_ID &&
+	    req->initiator != NL80211_REGDOM_SET_BY_DRIVER) {
+		err = regulatory_hint(wiphy, req->alpha2);
+		if (err)
+			bphy_err(drvr, "regulatory_hint(%c%c) failed (%d)\n",
+				 req->alpha2[0], req->alpha2[1], err);
+	}
 }
 
 static void brcmf_free_wiphy(struct wiphy *wiphy)
@@ -8352,6 +8388,8 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 	struct brcmf_cfg80211_info *cfg;
 	struct brcmf_cfg80211_vif *vif;
 	struct brcmf_if *ifp;
+	char fw_alpha2[2];
+	bool use_fw_reg_hint = false;
 	s32 err = 0;
 	s32 io_type;
 	u16 *cap = NULL;
@@ -8408,10 +8446,23 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 	if (err < 0)
 		goto priv_out;
 
-	brcmf_dbg(INFO, "Registering custom regulatory\n");
 	wiphy->reg_notifier = brcmf_cfg80211_reg_notifier;
-	wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG;
-	wiphy_apply_custom_regulatory(wiphy, &brcmf_regdom);
+	if (drvr->bus_if->chip == BRCM_CC_4375_CHIP_ID &&
+	    brcmf_get_fw_country_alpha2(ifp, fw_alpha2)) {
+		/*
+		 * Avoid clamping channel orig_mpwr to brcmf_regdom's 20 dBm
+		 * prior to wiphy_register(); issue regulatory_hint() with
+		 * the firmware's ISO-3166 alpha2 once wiphy registration
+		 * and band setup complete.
+		 */
+		brcmf_dbg(INFO, "Using firmware regulatory country %c%c\n",
+			  fw_alpha2[0], fw_alpha2[1]);
+		use_fw_reg_hint = true;
+	} else {
+		brcmf_dbg(INFO, "Registering custom regulatory\n");
+		wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG;
+		wiphy_apply_custom_regulatory(wiphy, &brcmf_regdom);
+	}
 
 	/* firmware defaults to 40MHz disabled in 2G band. We signal
 	 * cfg80211 here that we do and have it decide we can enable
@@ -8504,6 +8555,13 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 		    wiphy->wowlan->flags & WIPHY_WOWLAN_NET_DETECT)
 			wiphy->features |= NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
 #endif
+	}
+
+	if (use_fw_reg_hint) {
+		err = regulatory_hint(wiphy, fw_alpha2);
+		if (err)
+			bphy_err(drvr, "regulatory_hint(%c%c) failed (%d)\n",
+				 fw_alpha2[0], fw_alpha2[1], err);
 	}
 
 	return cfg;
