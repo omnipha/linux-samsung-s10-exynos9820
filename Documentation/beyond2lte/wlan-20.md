@@ -155,3 +155,99 @@ To move `phy#0` from `country 99: DFS-UNSET` to `country DE: DFS-ETSI` (and lift
 3. **Post-boot verification:**
    - Confirm `iw reg get` shows `phy#0: country DE: DFS-ETSI` and `iw phy phy0 info` shows ETSI `23 dBm` (ch `36–48`) / `26 dBm` (ch `100–140`).
    - Run the gated **60-min soak** (`60 s` ping + `iw` link, disconnect/AER/`brcmfmac` error counters) and optionally a LAN `iperf3` run to measure the true 5 GHz VHT80 uplink ceiling.
+
+---
+
+## 6. Production Default Kernel Boot Check (`7.2.0-rc2-g84a2f73956ee`, 2026-12-01 `22:10–22:12 UTC`)
+
+- **Date:** 2026-12-01 (`22:10:56–22:12:19 UTC`)
+- **Device:** Samsung Galaxy S10+ (`SM-G975F`, `beyond2lte`, host `mb007`)
+- **Running kernel (measured):** `7.2.0-rc2-g84a2f73956ee` (`#28 SMP PREEMPT Tue Dec  1 09:38:41 UTC 2026`, `boot_id` `e3ec319d-d071-4bf3-a5a2-0d974538e3b2`, `tainted = 4100`, uptime `3 min` at start)
+- **Repo baseline:** `origin/main` `41b8efbba` (branch `issue-20-wlan-bootcheck`)
+- **Fix status (source-verified):** PR #124 (`67ca50309`, `wifi: brcmfmac: enable ISO-3166 fallback and regulatory_hint() for BCM4375`) is merged on `main` but **not** in running kernel `84a2f73956ee` (`git merge-base --is-ancestor 67ca50309 84a2f73956ee` exited `1`). PR #30 (`b3c763bc8`) **is** in `84a2f73956ee` (`rc = 0`).
+- **Constraints honored:** Read-only diagnostic + `iperf3` run only; no build, install, or reboot; bootloader untouched (`3` entries verified, `ubootefi.var` unchanged); no audio; MACs, SSIDs, and IPs redacted.
+
+### 6.1 Summary (Measured)
+
+| Check | Expected on `84a2f73956ee` (without #124) | Measured | Status |
+| --- | --- | --- | --- |
+| `iw reg get` (`global`) | `country DE: DFS-ETSI` | `global: country DE: DFS-ETSI` | **PASS** |
+| `iw reg get` (`phy#0`) | Still `country 99: DFS-UNSET` (fix `67ca50309` not in running kernel) | `phy#0: country 99: DFS-UNSET` (4 hardcoded `brcmf_regdom` rules at `20 dBm`) | **EXPECTED (PRE-FIX)** |
+| `iw phy phy0 info` channel limits | `global DE` intersected with `20 dBm` `brcmf_regdom` clamp | 2.4 GHz ch `1–13` `20.0 dBm`, ch `14` `disabled`; 5 GHz ch `34, 36–48` `20.0 dBm`, ch `52–64` & `100–140` `20.0 dBm (radar detection)`, ch `144` `13.0 dBm (radar detection)`, ch `149–165` `13.0 dBm` | **EXPECTED (PRE-FIX)** |
+| Active connection (`wlan0`) | 5 GHz usable | **5 GHz**, ch `124` (`5620 MHz`), width `80 MHz` (`center1: 5610 MHz`, VHT80, DFS), `Power save: off`, `0` disconnects (`186 s -> 266 s`) | **PASS** |
+| `dmesg` (`brcmfmac`) | No regulatory lines (pre-#124); no #30 roam/P2P errors | `4` clean boot lines only (`0` regulatory lines, `0` roam/P2P errors, `0` runtime errors) | **PASS (PRE-FIX)** |
+| `iperf3` 15 s Downlink (`-R`) | Sustained 5 GHz throughput | **`107 Mbits/sec` receiver / `108 Mbits/sec` sender** (`192 MBytes` rx, `0` retr, 1 s peak `186 Mbits/sec`) | **PASS** |
+| `iperf3` 15 s Uplink | Sustained 5 GHz throughput | **`37.7 Mbits/sec` sender / `36.1 Mbits/sec` receiver** (`67.4 MBytes` tx, `1031` retr, WAN uplink ceiling) | **PASS** (WAN-limited) |
+| PCIe AER & interface errors | `0` AER errors, `0` RX/TX errors | `0000:00:00.0` & `0000:01:00.0`: `TOTAL_ERR_COR/NONFATAL/FATAL = 0/0/0`; `wlan0` RX/TX errors `0/0` | **PASS** |
+| Issue #20 close criteria | `phy#0 = DE` + 60-min soak | **Still open** — kernel containing `67ca50309` and 60-min soak still pending | **OPEN** |
+
+### 6.2 Regulatory State (`iw reg get` & `iw phy phy0 info`, measured)
+
+- **`iw reg get` (verbatim):**
+  ```text
+  global
+  country DE: DFS-ETSI
+  	(2400 - 2483 @ 40), (N/A, 20), (N/A)
+  	(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, AUTO-BW
+  	(5250 - 5350 @ 80), (N/A, 20), (0 ms), NO-OUTDOOR, DFS, AUTO-BW
+  	(5470 - 5725 @ 160), (N/A, 26), (0 ms), DFS
+  	(5725 - 5875 @ 80), (N/A, 13), (N/A)
+  	(5945 - 6425 @ 320), (N/A, 23), (N/A), NO-OUTDOOR
+  	(57000 - 66000 @ 2160), (N/A, 40), (N/A)
+
+  phy#0
+  country 99: DFS-UNSET
+  	(2402 - 2482 @ 40), (6, 20), (N/A)
+  	(2474 - 2494 @ 20), (6, 20), (N/A)
+  	(5140 - 5360 @ 160), (6, 20), (N/A)
+  	(5460 - 5860 @ 160), (6, 20), (N/A)
+  ```
+- **`iw phy phy0 info` (regulatory / channel summary):**
+  - Extended features: `[ CQM_RSSI_LIST ]`, `[ DFS_OFFLOAD ]`.
+  - Band 1 (2.4 GHz, HT20, 2x2 MCS 0–15): ch `1–13` (`2412–2472 MHz`) at `20.0 dBm`; ch `14` (`2484 MHz`) `disabled`.
+  - Band 2 (5 GHz, HT20/HT40 + VHT80, 2x2 MCS 0–9, short GI 80 MHz):
+    - ch `34, 36–48` (`5170–5240 MHz`): `20.0 dBm` (still clamped from ETSI `23 dBm` by `brcmf_regdom`)
+    - ch `52–64` (`5260–5320 MHz`): `20.0 dBm (radar detection)`
+    - ch `100–140` (`5500–5700 MHz`): `20.0 dBm (radar detection)` (still clamped from ETSI `26 dBm` by `brcmf_regdom`)
+    - ch `144` (`5720 MHz`): `13.0 dBm (radar detection)`
+    - ch `149–165` (`5745–5825 MHz`): `13.0 dBm`
+
+### 6.3 Connection State & `dmesg` (`brcmfmac` / `cfg80211`, measured, MAC/SSID redacted)
+
+- **Active link (`iw dev wlan0 info` / `link` / `station dump`):**
+  - Sole active interface on `phy#0`: `wlan0` (`type managed`, `Power save: off`, `txpower 31.00 dBm` firmware-reported; no `p2p-dev-wlan0`).
+  - Band / channel / width: **5 GHz**, **channel `124` (`5620 MHz`)**, **width `80 MHz` (`center1: 5610 MHz`, VHT80, DFS)**.
+  - Pre-`iperf3` (`connected time: 186 s`): signal `-74 [-80, -68] dBm` (avg `-72 [-77, -68] dBm`), RX `367.5 MBit/s`, TX `288.2 MBit/s`, `tx failed: 20`.
+  - Post-`iperf3` (`connected time: 266 s`, continuous, `0` disconnects): signal `-72 [-75, -69] dBm` (avg `-72 [-76, -68] dBm`), RX `144.1 MBit/s`, TX `272.2 MBit/s`, `tx failed: 130`; `ip -s link show wlan0`: RX `217,217,682 B` / `169,527` pkts / **`0` errors** / `286` dropped, TX `83,702,244 B` / `112,147` pkts / **`0` errors** / **`0` dropped**.
+- **`dmesg` (`cfg80211` / `brcmfmac`, complete filtered output — no MAC/SSID present):**
+  ```text
+  [    0.874740] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+  [    2.420384] brcmfmac 0000:01:00.0: enabling device (0000 -> 0002)
+  [    2.534096] brcmfmac: brcmf_fw_alloc_request: using brcm/brcmfmac4375b1-pcie for chip BCM4375/5
+  [    3.070904] brcmfmac: brcmf_c_process_txcap_blob: no txcap_blob available (err=-2)
+  [    3.083090] brcmfmac: brcmf_c_preinit_dcmds: Firmware: BCM4375/5 wl0: Jul 19 2022 10:52:21 version 18.41.117 (B1 Network/rsdb) FWID 01-1b4772fd
+  ```
+  - **`0` `brcmfmac` regulatory lines** (confirms `84a2f73956ee` predates PR #124 `67ca50309`).
+  - **`0` boot-time roam/P2P errors** (confirms PR #30 `b3c763bc8` is active in `84a2f73956ee`, unlike prior `4335ac7b815f`).
+  - **`0` new `dmesg` lines** after the `iperf3` runs.
+
+### 6.4 `iperf3` 15 s Throughput Sample (5 GHz VHT80, measured)
+
+- **Tool & target:** `iperf3 3.22.1` against public WAN server `fra.speedtest.clouvider.net:5201` (IPv6; endpoint IPs omitted).
+
+| Direction | Mode / Duration | Transfer | Bitrate (Sender) | Bitrate (Receiver) | Retransmits | 1 s Range |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Downlink** | TCP `-R`, `15.00 s` | `194 MBytes` (tx) / `192 MBytes` (rx) | **`108 Mbits/sec`** | **`107 Mbits/sec`** | **`0`** | `36.7–186 Mbits/sec` |
+| **Uplink** | TCP, `15.00 s` | `67.4 MBytes` (tx) / `64.7 MBytes` (rx) | **`37.7 Mbits/sec`** | **`36.1 Mbits/sec`** | `1031` | `10.5–59.7 Mbits/sec` (WAN uplink ceiling) |
+
+### 6.5 Post-Check Integrity (Measured)
+
+- `boot_id` unchanged: `e3ec319d-d071-4bf3-a5a2-0d974538e3b2` (no reboot).
+- PCIe AER (`0000:00:00.0` IRQ `128` and `0000:01:00.0`): `TOTAL_ERR_COR=0`, `TOTAL_ERR_NONFATAL=0`, `TOTAL_ERR_FATAL=0`; rootport totals `0/0/0` before and after `iperf3`.
+- `/boot/loader/entries/`: `3` entries untouched (`pmos-s10-prod-84a2f739.conf`, `pmos-s10-prod-4335ac7b.conf`, `safemode.conf`).
+- `sudo cmp /boot/ubootefi.var /boot/ubootefi.var.orig`: `rc = 0` (unchanged).
+
+### 6.6 Remaining Work to Close #20
+
+1. Build and boot a kernel that includes PR #124 (`67ca50309`) (alongside device-only NVRAM `ccode=DE`, never committed to repo) and verify `iw reg get` reports `phy#0: country DE: DFS-ETSI` with ETSI `23 dBm` (ch `36–48`) / `26 dBm` (ch `100–140`).
+2. Run the gated **60-min soak** on that kernel (disconnects, PCIe AER, `brcmfmac` error counters).
