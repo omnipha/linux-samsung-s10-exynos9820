@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Opt-in systemd user unit applying the beyond2lte no-suspend Phosh idle policy
+# from ~/.config/phosh/idle.conf on session startup (issue #28).
+#
+# Does NOT enable system suspend (issue #14 remains strictly disabled).
+# Install via:
+#   make -C tools/s10-phosh install-user
+#   cp tools/s10-phosh/s10-phosh-idle.conf.example ~/.config/phosh/idle.conf
+#   systemctl --user daemon-reload
+#   systemctl --user enable s10-phosh-idle.service
+
+[Unit]
+Description=Apply beyond2lte Phosh no-suspend idle-power policy
+PartOf=graphical-session.target
+After=mobi.phosh.Shell.service org.gnome.SettingsDaemon.Power.service
+ConditionPathExists=%h/.config/phosh/idle.conf
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/s10-phosh-idle apply-policy --config %h/.config/phosh/idle.conf
+
+[Install]
+WantedBy=graphical-session.target

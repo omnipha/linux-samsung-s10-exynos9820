@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: S10 Mainline Contributors <beyond2lte@local>
+Date: Tue, 1 Dec 2026 00:55:00 +0000
+Subject: [PATCH RFC UNTESTED] backlight: s6e3ha9-beyond2: wire samsung,framebuffer, zero-init state, match display_dev
+
+STAGED / UNAPPLIED / UNBUILT FOLLOW-UP PATCH (issue #28 / issue #7).
+Target base: draft PR #23 (branch `origin/issue-21-display-brightness`).
+
+DO NOT APPLY, BUILD, OR DEPLOY AUTOMATICALLY without hardware safety review
+of direct DSIM0/D-PHY MMIO writes and native DECON/DSIM coordination (#15).
+
+Addresses three concrete defects found during source inspection of draft PR #23:
+1. `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`: add the mandatory
+   `samsung,framebuffer = <&framebuffer0>;` phandle to `dsim0_aor_backlight`
+   so `s6e3ha9_beyond2_probe()` does not unconditionally fail with `-EINVAL`.
+2. `drivers/video/backlight/s6e3ha9_beyond2_bl.c`: zero-initialize
+   `struct s6e3ha9_beyond2_state state = {};` in `s6e3ha9_beyond2_probe()` so
+   partial register-read errors cannot log uninitialized stack values.
+3. `drivers/video/backlight/s6e3ha9_beyond2_bl.c`: match `display_dev` against
+   `bl->connector` and its DRM card / platform framebuffer parents (up to 2
+   levels: `card0-Unknown-1` -> `card0` -> `ca000000.framebuffer`) instead of
+   always returning `false`, so backlight core blanking notifications reach
+   `s6e3ha9_beyond2_update_status()`.
+
+Open items still required before building/testing on hardware (see
+Documentation/beyond2lte/phosh-idle-power.md):
+- Synchronization of direct DSIM0 FIFO writes with bootloader DECON/DSIM frame
+  transfers and future DPU power-domain transitions.
+- Hardware panel blanking (MIPI DCS DISPOFF 0x28 / SLPIN 0x10 and power rail
+  sequencing) belongs to native DECON/DSIM bring-up (issue #15); this AOR-only
+  driver only selects the minimum AOR entry (`0x0bc1`) at brightness=0.
+- Verify whether Phosh `PhoshBacklightSysfs` discovers a `BACKLIGHT_RAW` device
+  parented under `card0-Unknown-1` when `DisplayConfig` reports `is-builtin=false`.
+
+---
+ arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts |  1 +
+ drivers/video/backlight/s6e3ha9_beyond2_bl.c         | 15 +++++++++++++--
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts b/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts
+index 000000000000..111111111111 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts
+@@ -567,6 +567,7 @@
+ 		reg = <0x19080000 0x300>, <0x19161000 0x800>;
+ 		reg-names = "dsim", "dphy";
+ 		samsung,pmu-syscon = <&pmu_system_controller>;
++		samsung,framebuffer = <&framebuffer0>;
+ 	};
+ };
+ 
+diff --git a/drivers/video/backlight/s6e3ha9_beyond2_bl.c b/drivers/video/backlight/s6e3ha9_beyond2_bl.c
+index 000000000000..111111111111 100644
+--- a/drivers/video/backlight/s6e3ha9_beyond2_bl.c
++++ b/drivers/video/backlight/s6e3ha9_beyond2_bl.c
+@@ -370,7 +370,18 @@
+ static bool s6e3ha9_beyond2_controls_device(struct backlight_device *bd,
+ 					    struct device *display_dev)
+ {
+-	return false;
++	struct s6e3ha9_beyond2_bl *bl = bl_get_data(bd);
++	struct device *card, *fbdev;
++
++	if (!display_dev || !bl->connector)
++		return false;
++
++	if (display_dev == bl->connector)
++		return true;
++
++	card = bl->connector->parent;
++	fbdev = card ? card->parent : NULL;
++	return display_dev == card || display_dev == fbdev;
+ }
+ 
+ static int s6e3ha9_beyond2_update_status(struct backlight_device *bd)
+@@ -460,7 +471,7 @@
+ 		.brightness = 128,
+ 		.power = BACKLIGHT_POWER_ON,
+ 	};
+-	struct s6e3ha9_beyond2_state state;
++	struct s6e3ha9_beyond2_state state = {};
+ 	struct device_node *framebuffer;
+ 	struct s6e3ha9_beyond2_bl *bl;
+ 	struct resource *resource;
+-- 
+2.47.0

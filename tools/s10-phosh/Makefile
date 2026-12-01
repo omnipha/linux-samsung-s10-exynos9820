@@ -8,6 +8,7 @@ UDEV_HWDB_DIR ?= /etc/udev/hwdb.d
 
 test:
 	python3 -m unittest -v test-phosh-rotation.py
+	python3 -m unittest -v test-phosh-idle.py
 
 check: test
 	@if command -v udevadm >/dev/null 2>&1; then \
@@ -25,6 +26,8 @@ install-user:
 	install -d "$(PREFIX)/bin" "$(SYSTEMD_USER_DIR)"
 	install -m 0755 s10-phosh-rotation "$(PREFIX)/bin/s10-phosh-rotation"
 	install -m 0644 s10-phosh-rotation.service "$(SYSTEMD_USER_DIR)/s10-phosh-rotation.service"
+	install -m 0755 s10-phosh-idle "$(PREFIX)/bin/s10-phosh-idle"
+	install -m 0644 s10-phosh-idle.service "$(SYSTEMD_USER_DIR)/s10-phosh-idle.service"
 
 install-udev:
 	install -d "$(UDEV_RULES_DIR)" "$(UDEV_HWDB_DIR)"
