@@ -404,3 +404,97 @@ Follow-up: issue #112 (pinctrl debugfs read panic + gpiolib WARN, one fix-set, t
 `taskset -c 0-5 agy.real --version` on the returned **stable** boot: exit 0, prints
 `1.5.20`, ~15 s wall (qemu runs 30–50 s). Native A55/A75 execution remains functional on
 `4335ac7b`; the autostart script's native-first probe + qemu fallback is kept unchanged.
+
+---
+
+## Part C6 — Issue #112 Boot-Check on `7.2.0-rc2-g9e4be273171c` (One-Shot, PR #114 Fix-Kernel)
+
+Measured on `2026-12-01` (`09:00:19–09:03:05 UTC`) on one Samsung Galaxy S10+ (`SM-G975F`,
+`beyond2lte`) booted into one-shot fix kernel `7.2.0-rc2-g9e4be273171c` (`#27 SMP PREEMPT Tue Dec 1
+08:39:14 UTC 2026 aarch64 Linux`, `origin/main` `9e4be2731`, PR #114 squash: `pin_to_reg_bank()`
+bounds check, `samsung_pinconf_rw` / `samsung_pin_dbg_show` hardening, `.get_direction` wired on
+`samsung_gpiolib_chip`, and `pinctrl_vts` `0x15580000` disabled in `exynos9820.dtsi`).
+
+Session constraints complied with strictly: **no build, no reboot, no `/boot` or loader edits, no
+audio tests.**
+
+### M1 — `sysfs/regulator` & `/sys/class/gpio` (No Debugfs, `09:00:54 UTC`) — PASS
+
+- `/sys/class/regulator/regulator.3`:
+  - `name` = `ufs-vcc`
+  - `uevent` = `OF_NAME=regulator-ufs-vcc`, `OF_FULLNAME=/regulator-ufs-vcc`,
+    `OF_COMPATIBLE_0=regulator-fixed`, `OF_COMPATIBLE_N=1`
+  - `state` = `enabled`, `num_users` = `1`
+  - Devlink suppliers of `13d60000.ufs` include `supplier:platform:regulator-ufs-vcc` and
+    `supplier:regulator:regulator.3`.
+- `/sys/class/gpio`: lists `chip0`–`chip23` (`chip13 -> ../../devices/platform/soc@0/10830000.pinctrl/gpio/chip13`,
+  `label = gpd0`). Consumer pin claim (`gpio-2 -> regulator-ufs-vcc out hi`) is verified in M3.
+- `/sys/class/backlight/s6e3ha9-beyond2/brightness` = `78`.
+
+### M2 — Targeted `pinmux-pins` Read + >= 20 s Wait + Second Read Repro (`09:01:18–09:02:31 UTC`) — PASS
+
+- `/sys/kernel/debug/pinctrl/` lists **7 controllers**: `10430000`, `10830000`, `13030000`,
+  `13c40000`, `15850000`, `15c30000`, `18c60000.pinctrl-samsung-pinctrl`.
+  - **`15580000.pinctrl` (`pinctrl_vts`) is absent** from debugfs; `/proc/device-tree/soc@0/pinctrl@15580000/status`
+    reads `disabled`.
+- **1st read (`09:01:31 UTC`):**
+  `cat /sys/kernel/debug/pinctrl/10830000.pinctrl-samsung-pinctrl/pinmux-pins > /tmp/pinmux-1.txt`
+  -> `rc=0`, `62` lines / `3508` bytes (`pin 38 (gpd0-2): (MUX UNCLAIMED) (GPIO UNCLAIMED)`).
+- **Wait interval:** `60 s` (`09:01:31 UTC` -> `09:02:31 UTC`, exceeding the `>= 20 s` requirement).
+  Pre-2nd-read `journalctl -b -k | tail -40` at `09:02:30 UTC` showed no kernel errors (only normal
+  USB host detach at `09:00:14 UTC` and periodic `s10cp: 'irq 0x81' -> 0` heartbeats).
+- **2nd read (`09:02:31 UTC`, repro step):**
+  `cat /sys/kernel/debug/pinctrl/10830000.pinctrl-samsung-pinctrl/pinmux-pins > /tmp/pinmux-2.txt`
+  -> `rc=0`, `62` lines / `3508` bytes; `diff -u /tmp/pinmux-1.txt /tmp/pinmux-2.txt` identical
+  (`DIFF_IDENTICAL=OK`).
+- **Post-M2 `journalctl -b -k | grep -iE "panic|external abort|oops"`:** **`0` real panics, external
+  aborts, or oopses.** (Raw substring regex matches 6 benign `08:55:44 UTC` boot-init lines: 5×
+  `ramoops` containing `oops` and 1× `softdog: ... soft_panic=0` containing `panic`.)
+- **Explicit `not-measured`:** `/sys/kernel/debug/pinctrl/*/pins` (which directly exercises
+  `samsung_pin_dbg_show` -> `samsung_pinconf_rw`) was **not read** in this run per M2 scope.
+
+### M3 — GPIO Direction (`gpiod_get_direction` WARN Verification, `09:02:47 UTC`) — PASS
+
+- Single read: `cat /sys/kernel/debug/gpio > /tmp/gpio-1.txt` -> `rc=0`, `150` lines / `5646` bytes,
+  `63` gpiochips.
+- `journalctl -b -k | grep -c gpiod_get_direction` = **`0`** (down from `120` hits on
+  `7.2.0-rc2-gd9c6ecb15c04`).
+- `journalctl -b -k | grep -cE "gpiolib\.c|WARNING:"` = **`0`**.
+- Excerpt from `/tmp/gpio-1.txt` (lines 37–38) confirming the `ufs-vcc` GPIO claim:
+
+```text
+gpiochip13: 4 GPIOs, parent: platform/10830000.pinctrl, gpd0:
+ gpio-2   (                    |regulator-ufs-vcc   ) out hi 
+```
+
+### M4 — Baseline System State (`09:03:04 UTC`) — PASS (with notes)
+
+- `uname -r` = `7.2.0-rc2-g9e4be273171c` (`#27 SMP PREEMPT Tue Dec 1 08:39:14 UTC 2026`).
+- `dmesg | grep -icE "panic|external abort|oops|BUG:"`: raw count = `6` (the same 6 benign boot-init
+  substring hits: `ramoops` ×5, `soft_panic=0` ×1). Filtered real faults
+  (`panic|external abort|oops|BUG:|WARNING:|Internal error|Call trace`, excluding `ramoops` /
+  `soft_panic=0`): **`0`**.
+- `/proc/sys/kernel/tainted` = **`4100`** (`4096` `TAINT_OOT_MODULE` + `4` `TAINT_CPU_OUT_OF_SPEC`;
+  **`TAINT_WARN` bit `512` is `0`**, compared to `4612` on pre-fix kernels).
+- Camera / media nodes: `/dev/video0` (`81,0`) and `/dev/media0` (`249,0`) both present.
+- GPU / DRM: `/dev/dri/{card0,card1,renderD128}` present (`panfrost 1.6.0` initialized on minor 1).
+- USB / xHCI: `/sys/bus/xhci/devices/` does not exist (`No such file or directory`; Linux exposes
+  `xhci-hcd` as a platform driver at `/sys/bus/platform/drivers/xhci-hcd/`, module `xhci_plat_hcd`).
+  In `dmesg`, `xhci-hcd.2.auto` (`0x10c00000`) enumerated USB 3.1 host + USB Storage `05e3:0756` at
+  `t=213 s` and detached cleanly at `t=222 s`.
+- Modem (`mmcli -L`): `No modems were found` (`s10_cp_boot` loaded with periodic
+  `s10cp: 'irq 0x81' -> 0` heartbeats; ModemManager reports no modem in this boot state).
+- `/proc/cmdline`:
+  `initrd=initramfs-7.2.0-rc2-g9e4be273171c-fw console=tty0 loglevel=7 fbcon=font:TER16x32 vconsole.font=ter-u32n vconsole.font_scale=2 pmos_boot_uuid=F314-0336 pmos_root_uuid=431ab7da-21bd-4b59-bc12-9688bf5ba12a pmos_rootfsopts=defaults mb007.usb=1 mb007.muic=1 pstore.compress=none pstore.kmsg_bytes=131072 ramoops.ecc=1 slab_debug=FZPU,buffer_head`
+- Side observation in `dmesg`: two non-fatal `samsung-pinctrl` probe messages
+  (`15c30000.pinctrl: pin_config_group_set op failed for group 24` at `0.224 s`,
+  `15850000.pinctrl: pin_config_group_set op failed for group 18` at `1.048 s`), returning cleanly
+  without WARN or fault.
+
+### Exact Stop Points & Remaining `not-measured`
+
+- Stop points (`2026-12-01 UTC`): M1 `09:00:55`, M2.1 `09:01:31`, M2 wait complete `09:02:30`
+  (`60 s`), M2.2 `09:02:31`, M3 `09:02:47`, M4 `09:03:05`. Device left running on
+  `7.2.0-rc2-g9e4be273171c` (no reboot, no build, no loader changes).
+- `not-measured` in this run: `/sys/kernel/debug/pinctrl/*/pins` readback across controllers, live
+  hardware UFS rail voltages, audio, wlan/modem data-path.
