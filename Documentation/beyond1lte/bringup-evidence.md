@@ -231,7 +231,16 @@ Evidence items are categorized as follows:
 - Idempotent start when already patched (`hci_revision=173`): exited 0 in 23 ms without rebinding.
 - Live forced reload (`beyond1lte-bt-firmware --force`): completed in 20 s; fresh `dmesg` recorded `BCM4362A2 'brcm/BCM4362A2.samsung,beyond1lte.hcd' Patch`, `BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]`, and `BCM4362A2 (000.017.017) build 0173`; `hci_revision=173`.
 - Post-reload `bluetoothctl`: controller `Powered: yes`, `bluetoothctl --timeout 8 scan on` reported `Discovery started`, 9 RSSI events, 13 devices listed (addresses omitted).
-- Post-reboot verification: not performed (standing no-reboot device-protection boundary on `mb013`); pending operator-authorized reboot test.
+- Post-reboot verification on 2026-11-30: initially deferred under the standing no-reboot device-protection boundary on `mb013`; completed after operator reboot below.
+
+### Post-reboot verification on `mb013` (2026-12-01, kernel `7.2.0-rc2-g9d36288c3cee`)
+- Unattended boot execution without manual steps:
+  - Early boot (`0.29 s`–`1.70 s`) ran unpatched ROM `build 0000` (`firmware Patch file not found`) in initramfs as expected.
+  - `beyond1lte-bt-firmware.service` started at `22:59:13 CET` (`8.61 s`), rebound `serial0-0` on `hci_uart_bcm`, loaded `brcm/BCM4362A2.samsung,beyond1lte.hcd` (`Patch`), and exited `0` (`ActiveState=active`, `SubState=exited`, `Result=success`) at `22:59:33 CET` (`27.59 s`), logging `BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]` and `BCM4362A2 (000.017.017) build 0173`.
+  - Ordering confirmed: `sshd.service` became active at `22:59:15 CET` in parallel (not delayed); `bluetooth.service` started at `22:59:33 CET` after patching completed and reached `active (running)` at `22:59:34 CET`.
+- Live state: `sudo /usr/local/sbin/beyond1lte-bt-firmware --status` reported `serdev=serial0-0`, `hci=hci0`, `firmware=/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd`, `hci_revision=173`, `patched=yes`; `/sys/kernel/debug/bluetooth/hci0/hci_revision` = `173`; `/run/beyond1lte-bt-firmware.done` present.
+- `bluetoothctl`: controller `Powered: yes`, `PowerState: on`, `Roles: central, peripheral`; `bluetoothctl --timeout 8 scan on` reported `Discovery started` (17 RSSI events, 40 unique devices on first scan; 52 RSSI events on second scan) and `bluetoothctl devices` listed 39 devices (addresses omitted).
+- Installed files verified byte-identical to repository copies via `cmp`; `systemd-analyze verify`, `sh -n`, and `./Documentation/beyond1lte/test-beyond1lte-bt-firmware` (20 passed, 0 failed) all passed.
 
 ## Audio mixer defaults, capture test, and MCLK2 investigation (#97)
 
