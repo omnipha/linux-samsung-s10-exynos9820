@@ -23,6 +23,7 @@
 #include <linux/irqdomain.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/property.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -287,9 +288,32 @@ static const char * const reg_names[] = {"CON", "DAT", "PUD", "DRV", "CON_PDN",
 static void samsung_pin_dbg_show(struct pinctrl_dev *pctldev,
 				struct seq_file *s, unsigned int pin)
 {
+	struct samsung_pinctrl_drv_data *drvdata = pinctrl_dev_get_drvdata(pctldev);
 	enum pincfg_type cfg_type;
 	unsigned long config;
 	int ret;
+
+	/*
+	 * Avoid MMIO reads into a powered-off genpd (e.g. an optional SoC
+	 * subsystem pinctrl whose power domain is gated), which causes a
+	 * synchronous external abort on Exynos ARM64 SoCs.
+	 */
+	if (IS_ENABLED(CONFIG_PM_GENERIC_DOMAINS) &&
+	    drvdata->dev && drvdata->dev->pm_domain &&
+	    !dev_pm_genpd_is_on(drvdata->dev)) {
+		seq_puts(s, " (power-domain off)");
+		return;
+	}
+
+	/*
+	 * Hold pclk across all register reads for this pin so the bus clock
+	 * does not toggle per register type during debugfs traversal.
+	 */
+	ret = clk_enable(drvdata->pclk);
+	if (ret) {
+		seq_puts(s, " (clk unavailable)");
+		return;
+	}
 
 	for (cfg_type = 0; cfg_type < PINCFG_TYPE_NUM; cfg_type++) {
 		config = PINCFG_PACK(cfg_type, 0);
@@ -300,6 +324,8 @@ static void samsung_pin_dbg_show(struct pinctrl_dev *pctldev,
 		seq_printf(s, " %s(0x%lx)", reg_names[cfg_type],
 			   PINCFG_UNPACK_VALUE(config));
 	}
+
+	clk_disable(drvdata->pclk);
 }
 #endif
 
@@ -351,22 +377,27 @@ static int samsung_pinmux_get_groups(struct pinctrl_dev *pctldev,
  * given a pin number that is local to a pin controller, find out the pin bank
  * and the register base of the pin bank.
  */
-static void pin_to_reg_bank(struct samsung_pinctrl_drv_data *drvdata,
-			unsigned pin, void __iomem **reg, u32 *offset,
-			struct samsung_pin_bank **bank)
+static int pin_to_reg_bank(struct samsung_pinctrl_drv_data *drvdata,
+			   unsigned int pin, void __iomem **reg, u32 *offset,
+			   struct samsung_pin_bank **bank)
 {
 	struct samsung_pin_bank *b;
+	unsigned int i;
 
-	b = drvdata->pin_banks;
+	if (pin >= drvdata->nr_pins)
+		return -EINVAL;
 
-	while ((pin >= b->pin_base) &&
-			((b->pin_base + b->nr_pins - 1) < pin))
-		b++;
+	for (i = 0, b = drvdata->pin_banks; i < drvdata->nr_banks; i++, b++) {
+		if (pin >= b->pin_base && pin < b->pin_base + b->nr_pins) {
+			*reg = b->pctl_base + b->pctl_offset;
+			*offset = pin - b->pin_base;
+			if (bank)
+				*bank = b;
+			return 0;
+		}
+	}
 
-	*reg = b->pctl_base + b->pctl_offset;
-	*offset = pin - b->pin_base;
-	if (bank)
-		*bank = b;
+	return -EINVAL;
 }
 
 /* enable or disable a pinmux function */
@@ -387,7 +418,9 @@ static int samsung_pinmux_setup(struct pinctrl_dev *pctldev, unsigned selector,
 	func = &drvdata->pmx_functions[selector];
 	grp = &drvdata->pin_groups[group];
 
-	pin_to_reg_bank(drvdata, grp->pins[0], &reg, &pin_offset, &bank);
+	ret = pin_to_reg_bank(drvdata, grp->pins[0], &reg, &pin_offset, &bank);
+	if (ret)
+		return ret;
 	type = bank->type;
 	mask = (1 << type->fld_width[PINCFG_TYPE_FUNC]) - 1;
 	shift = pin_offset * type->fld_width[PINCFG_TYPE_FUNC];
@@ -448,7 +481,9 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
-	pin_to_reg_bank(drvdata, pin, &reg_base, &pin_offset, &bank);
+	ret = pin_to_reg_bank(drvdata, pin, &reg_base, &pin_offset, &bank);
+	if (ret)
+		return ret;
 	type = bank->type;
 
 	if (cfg_type >= PINCFG_TYPE_NUM || !type->fld_width[cfg_type])
@@ -456,6 +491,15 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 
 	width = type->fld_width[cfg_type];
 	cfg_reg = type->reg_offset[cfg_type];
+	mask = (1 << width) - 1;
+	shift = pin_offset * width;
+	if (cfg_type == PINCFG_TYPE_FUNC && shift >= 32) {
+		/* Some banks have two config registers */
+		shift -= 32;
+		cfg_reg += 4;
+	}
+	if (shift >= 32)
+		return -EINVAL;
 
 	ret = clk_enable(drvdata->pclk);
 	if (ret) {
@@ -465,8 +509,6 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 
 	raw_spin_lock_irqsave(&bank->slock, flags);
 
-	mask = (1 << width) - 1;
-	shift = pin_offset * width;
 	data = readl(reg_base + cfg_reg);
 
 	if (set) {
@@ -517,12 +559,17 @@ static int samsung_pinconf_group_set(struct pinctrl_dev *pctldev,
 	struct samsung_pinctrl_drv_data *drvdata;
 	const unsigned int *pins;
 	unsigned int cnt;
+	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
 	pins = drvdata->pin_groups[group].pins;
 
-	for (cnt = 0; cnt < drvdata->pin_groups[group].num_pins; cnt++)
-		samsung_pinconf_set(pctldev, pins[cnt], configs, num_configs);
+	for (cnt = 0; cnt < drvdata->pin_groups[group].num_pins; cnt++) {
+		ret = samsung_pinconf_set(pctldev, pins[cnt], configs,
+					  num_configs);
+		if (ret < 0)
+			return ret;
+	}
 
 	return 0;
 }
@@ -536,8 +583,7 @@ static int samsung_pinconf_group_get(struct pinctrl_dev *pctldev,
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
 	pins = drvdata->pin_groups[group].pins;
-	samsung_pinconf_get(pctldev, pins[0], config);
-	return 0;
+	return samsung_pinconf_get(pctldev, pins[0], config);
 }
 
 /* list of pinconfig callbacks for pinconfig vertical in the pinctrl code */
@@ -703,6 +749,47 @@ static int samsung_gpio_direction_output(struct gpio_chip *gc, unsigned offset,
 	clk_disable(drvdata->pclk);
 
 	return ret;
+}
+
+/* gpiolib gpio_get_direction callback function. */
+static int samsung_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
+{
+	struct samsung_pin_bank *bank = gpiochip_get_data(gc);
+	const struct samsung_pin_bank_type *type = bank->type;
+	struct samsung_pinctrl_drv_data *drvdata = bank->drvdata;
+	void __iomem *reg;
+	u32 data, mask, shift;
+	int ret;
+
+	if (!type->fld_width[PINCFG_TYPE_FUNC])
+		return -EINVAL;
+
+	reg = bank->pctl_base + bank->pctl_offset
+			+ type->reg_offset[PINCFG_TYPE_FUNC];
+
+	mask = (1 << type->fld_width[PINCFG_TYPE_FUNC]) - 1;
+	shift = offset * type->fld_width[PINCFG_TYPE_FUNC];
+	if (shift >= 32) {
+		/* Some banks have two config registers */
+		shift -= 32;
+		reg += 4;
+	}
+
+	ret = clk_enable(drvdata->pclk);
+	if (ret) {
+		dev_err(drvdata->dev, "failed to enable clock\n");
+		return ret;
+	}
+
+	data = readl(reg);
+
+	clk_disable(drvdata->pclk);
+
+	data = (data >> shift) & mask;
+	if (data == PIN_CON_FUNC_OUTPUT)
+		return GPIO_LINE_DIRECTION_OUT;
+
+	return GPIO_LINE_DIRECTION_IN;
 }
 
 /*
@@ -1071,6 +1158,7 @@ static const struct gpio_chip samsung_gpiolib_chip = {
 	.get = samsung_gpio_get,
 	.direction_input = samsung_gpio_direction_input,
 	.direction_output = samsung_gpio_direction_output,
+	.get_direction = samsung_gpio_get_direction,
 	.to_irq = samsung_gpio_to_irq,
 	.add_pin_ranges = samsung_add_pin_ranges,
 	.set_config = samsung_gpio_set_config,
