@@ -178,3 +178,58 @@ sudo rc-service beyond1lte-audio-default start
   ```
 - **Platform Clock Support**: On Samsung Exynos 9820, 32kHz sleep clocks originate from the S2MPS19 PMIC / RTC crystal. However, the mainline Exynos 9820 clock tree currently does not model or export an S2MPS19 32kHz clock provider node to DT.
 - **Conclusion**: The MCLK2 warning is **benign**. It documents the absence of a DT clock provider, but does not affect codec initialization, audio playback, or capture.
+
+---
+
+## 6. Post-Reboot Verification (`mb013`, 2026-12-01)
+
+Environment: `mb013` (SM-G973F, `beyond1lte`), fresh operator-initiated boot running kernel `7.2.0-rc2-g9d36288c3cee #1 SMP PREEMPT Mon Nov 30 20:06:46 CET 2026 aarch64`, `systemd 262`. Installed `/usr/local/sbin/beyond1lte-audio-default` and `/etc/systemd/system/beyond1lte-audio-default.service` verified byte-identical to repository copies via `cmp`; `/var/lib/alsa/asound.state` persisted across shutdown/boot by `alsa-restore.service` with the expected defaults (`Bottom Analog PCM Volume = 14`, `Receiver Analog PCM Volume = 0`, `AIF1TX1 Input 1 = IN3L`, `AIF1TX2 Input 1 = IN4L`).
+
+Measured without any manual mixer steps after boot:
+
+### Boot Service Execution and Mixer State
+- Boot `dmesg` audio probe:
+  - `cs35l41 2-0040` and `2-0041`: `Cirrus Logic CS35L41 (35a40), Revision: A0`.
+  - `s10-abox-asoc`: `S10 speaker card registered (RDMA0 -> SIFS1 -> UAIF1 -> 2 x CS35L40)` (Card 0: `S10`).
+  - `s10-mic-test`: `capture test card: CS47L93 -> UAIF0 -> NSRC0 -> WDMA1` (Card 1: `S10Mic`).
+  - `[    1.105345] madera spi2.0: Missing MCLK2, requires 32kHz clock` followed by `[    1.112907] madera spi2.0: CS47L93 silicon revision 1`.
+- Boot service ordering (`journalctl -b` & `systemctl show`):
+  - `alsa-restore.service`: `ActiveState=active`, `SubState=exited`, `Result=success`, `ExecMainStatus=0` (`2026-12-01 22:59:13 CET`).
+  - `beyond1lte-audio-default.service`: `ActiveState=active`, `SubState=exited`, `Result=success`, `ExecMainStatus=0` (`2026-12-01 22:59:13 CET`–`22:59:14 CET`); logged all four controls already at target values (`0 changes made`).
+- Live mixer status (`/usr/local/sbin/beyond1lte-audio-default --status` and `amixer -c 0 contents`):
+  - `Bottom Analog PCM Volume`: `14` (target: `14`; Digital PCM `817` / `0 dB`).
+  - `Receiver Analog PCM Volume`: `0` (target: `0`; Digital PCM `817` / `0 dB`).
+  - `AIF1TX1 Input 1`: `IN3L` (target: `IN3L`).
+  - `AIF1TX2 Input 1`: `IN4L` (target: `IN4L`).
+
+### Unattended Audible Playback Verification (Acoustic Loopback)
+To verify physical audible output from the bottom loudspeaker after reboot without manual mixer changes, a 1.5 s 1000 Hz stereo sine tone (`S16_LE`, 48,000 Hz, -10.5 dBFS / 0.30 full scale, 10 ms fade-in/out) was played via `aplay -D hw:0,0` during a simultaneous 3.0 s capture via `arecord -D hw:1,0` (0.6 s pre-tone lead-in, 1.5 s active tone, ~0.9 s post-tone tail):
+
+- `aplay -D hw:0,0` exited `0`; `arecord -D hw:1,0` exited `0`; zero new `dmesg` errors or warnings.
+- Windowed Goertzel 1000 Hz magnitude (adjacent reference bins 800 Hz / 1200 Hz) and RMS:
+
+| Window | Channel | RMS | Peak | Goertzel @ 1000 Hz | Goertzel @ 800 / 1200 Hz |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pre-tone lead-in (0.15–0.45 s) | Ch1 (`DMIC1` / `IN3L`) | 353.28* | 457 | 0.07 | 0.14 / 0.11 |
+| Pre-tone lead-in (0.15–0.45 s) | Ch2 (`DMIC2` / `IN4L`) | 343.34* | 432 | 0.15 | 0.20 / 0.13 |
+| Active 1000 Hz tone (0.85–1.85 s) | Ch1 (`DMIC1` / `IN3L`) | **1224.30** | **1995** | **1723.73** | 0.09 / 0.10 |
+| Active 1000 Hz tone (0.85–1.85 s) | Ch2 (`DMIC2` / `IN4L`) | **88.27** | **265** | **65.51** | 0.08 / 0.05 |
+| Post-tone tail (2.40–2.85 s) | Ch1 (`DMIC1` / `IN3L`) | 18.79 | 43 | 0.01 | 0.04 / 0.03 |
+| Post-tone tail (2.40–2.85 s) | Ch2 (`DMIC2` / `IN4L`) | 16.00 | 31 | 0.02 | 0.01 / 0.01 |
+
+*\*Initial lead-in broadband RMS reflects normal DMIC power-on DC settling while narrowband 1000 Hz energy remains at noise floor.*
+
+- Across a 500–2000 Hz frequency sweep (50 Hz steps) on Ch2 during playback, 1000 Hz was the dominant spectral peak (`65.51` vs next highest `0.58` at 650 Hz, >110×). Ch1 showed >84 dB narrowband 1000 Hz SNR (`1723.73` vs `0.09`/`0.10` adjacent bins) and Ch2 showed >58 dB SNR, confirming physical audible speaker output without manual mixer steps.
+
+### Unattended Standalone Capture Verification (`hw:1,0`)
+- Command: `arecord -D hw:1,0 -f S16_LE -r 48000 -c 2 -d 3` (exit `0`, no manual mixer step).
+- Results: 144,000 frames (288,000 samples), **286,137 / 288,000 non-zero samples (99.35%)**:
+  - Ch1 (`DMIC1` / `IN3L`): **142,887 / 144,000 non-zero (99.23%)**, min = `-437`, max = `159`, RMS = `77.70`.
+  - Ch2 (`DMIC2` / `IN4L`): **143,250 / 144,000 non-zero (99.48%)**, min = `-495`, max = `135`, RMS = `98.18`.
+  - Total RMS: `88.53`.
+- Active ABOX WDMA1 capture DMA confirmed via `/sys/bus/platform/devices/soc@0:abox-mic-card/regs`: `WDMA1_CTL=0x400921 STATUS=0x80500078 STR=0xe76b0000 END=0xe76c0000 PERIOD=0x1000 POINT=0xe76b0000 UAIF0_CTL=0x1000016 FMT=0x984f000 STATUS=0x0 DIV=0x17f ROUTE1=0x8 SPUM0=0x0 BANK=0x2000400 PIN=0x22220`.
+
+### Script and Unit Checks
+- `sh -n` clean on `beyond1lte-audio-default`, `beyond1lte-audio-default.openrc`, and `test-beyond1lte-audio-default`.
+- `./Documentation/beyond1lte/test-beyond1lte-audio-default`: **20 passed, 0 failed**.
+- `systemd-analyze verify /etc/systemd/system/beyond1lte-audio-default.service`: exited `0`; both `alsa-restore.service` and `beyond1lte-audio-default.service` enabled.
