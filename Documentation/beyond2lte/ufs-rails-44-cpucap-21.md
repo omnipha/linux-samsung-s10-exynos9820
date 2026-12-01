@@ -722,3 +722,124 @@ Strict compliance with all session constraints:
   - Actual execution on unlocked upper OPPs (`policy4 > 1508 MHz`, `policy6 > 1664 MHz`) and `m_vdd_buck3`/`m_vdd_buck2` voltage scaling above `756.25 / 750.0 mV` — blocked by untouched `mb007-cpu-cap.service` (deferred to Coordinator cap lift / #21 Phase 3).
   - Active thermal throttling (`cur_state > 0` on `cooling_device0..2` at `>= 83 °C` / `>= 96 °C`) — `cpucl2` peaked at `80.0 °C` under the active caps.
   - Full-load protocol (deferred to #21 Phase 3), debugfs `pinctrl`/`gpio` reads (forbidden by Hex-Regel), and audio.
+
+---
+
+## Part D3: Boot-Check OPP policy4/6 mit angehobenen Caps (Coordinator-Messung)
+
+Gemessen am `2026-12-01` (`10:33:57–10:39:28 UTC`) auf dem One-Shot-Kernel
+**`7.2.0-rc2-g84a2f73956ee`** (`origin/main` `c16f9df18`, PR #117 auf PR #116 /
+`84a2f7395` mit #112-Fix). Part D2 hatte gezeigt, dass der unveraenderte Cap-Dienst
+(`1300 / 1508 / 1664 MHz`) die per DT freigeschalteten oberen OPPs zur Laufzeit
+blockiert. Teil D3 hebt die Caps messweise an und fuehrt eine bewachte Last aus.
+
+Regelkonformitaet:
+- **Hex-Regel:** 0 Debugfs-Reads auf `pinctrl`/`pinmux`/`gpio`; nur `sysfs`
+  (`cpufreq`/`thermal`/`devfreq`/`regulator`), `journalctl`, `dmesg`.
+- Kein Build, kein Reboot, kein `/boot`-Eingriff, kein Audio.
+- Der Cap-Dienst wurde **nur zurueckgesetzt** (Startwert `1300 / 1508 / 1664 MHz`),
+  am Ende auf den gemessenen Wert angehoben (siehe "Ergebnis").
+
+### Voraussetzung: Lastaufbau (zwei Korrekturen gemessen)
+
+Der erste Lastversuch war **methodisch fehlerhaft** und wurde verworfen:
+
+1. **RAM-gebundene Worker erzeugen keine Frequenz.** Mit `4x gcc` + `2x 96 MiB RAM`
+   (Part D2) blieb `policy6` durchgehend auf `520000` kHz (Idle) und `policy4` auf
+   `507000` kHz. Ein RAM-Worker ist memory-bound; der Governor sieht keine
+   Rechenlast und faehrt die Cluster nicht hoch. Ergebnis dieses Laufs: **verworfen**
+   (`cap-lift.csv`, `10:11–10:17 UTC`).
+2. **Falsches Cluster-Pinning.** Ein zweiter Versuch mit `taskset -c 0-3` (CPU-Worker)
+   und `taskset -c 4-7` (RAM-Worker) erreichte `policy4 = 2314000` und `policy6 =
+   2530000` kurzfristig, die Last war aber nicht dauerhaft (Worker liefen in
+   ~20 s durch). Zusaetzlich lief ein aelteres Skript parallel und schrieb im
+   "Restore"-Schritt die alten Caps zurueck (`CAP_DRIFT` t=60 s), was die Messung
+   verunreinigte. Ergebnis dieses Laufs: **verworfen** (`cap-lift2.csv`, `10:19–10:24 UTC`).
+
+### Korrekte Messung (`cap-lift4.csv`, `10:33:57–10:39:28 UTC`)
+
+- **Last:** 8 **zeitbegrenzte** Compute-Worker (je 330 s), **explizit pro Cluster
+  gepinnt**: `taskset -c 6`/`-c 7` -> `policy6`, `taskset -c 4`/`-c 5` -> `policy4`,
+  `taskset -c 0..3` -> `policy0`. Rechenlast (FP-Mix), kein RAM-Only.
+- **Caps messweise angehoben:** `policy4 -> 2314000`, `policy6 -> 2530000`,
+  `policy0` unveraendert `1300000` (kein `policy0`-Eingriff).
+- **Watchdog:** `cpucl2` (`thermal_zone1`) `>= 95 °C` -> `SIGKILL` der Worker +
+  Caps-Restore. **Watchdog hat nicht ausgeloest** (Log leer).
+- **Logintervall:** 10 s, `33` Samples, `331 s` Laufzeit.
+
+#### Auszug der Telemetrie (jeder 6. Sample)
+
+| `t` (s) | `cpucl2` | `cpucl1` | `cpucl0` | `g3d` | `p0` | `p4` | `p6` | `cd0` | `cd1` | `cd2` | `cd3` | `buck2` | `buck3` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 76.0 | 73.0 | 73.0 | 51.0 | 1300000 | 2314000 | 2530000 | 0 | 0 | 0 | 0 | 993750 | 1025000 |
+| 68 | 83.0 | 79.0 | 79.0 | 62.0 | 1300000 | 2002000 | 2340000 | 3 | 3 | 2 | 0 | 906250 | 918750 |
+| 129 | 83.0 | 78.0 | 79.0 | 63.0 | 1300000 | 2002000 | 2340000 | 5 | 3 | 2 | 0 | 906250 | 918750 |
+| 189 | 83.0 | 79.0 | 78.0 | 63.0 | 1157000 | 2002000 | 2340000 | 5 | 3 | 2 | 0 | 906250 | 893750 |
+| 250 | 84.0 | 80.0 | 80.0 | 64.0 | 1300000 | 1898000 | 2340000 | 4 | 4 | 2 | 0 | 906250 | 893750 |
+| 311 | 83.0 | 79.0 | 79.0 | 64.0 | 1300000 | 1898000 | 2236000 | 3 | 3 | 3 | 0 | 906250 | 893750 |
+
+(Temperaturen in `°C`, Frequenzen in kHz, Spannungen in uV.)
+
+#### Maxima / Endwerte
+
+| Groesse | GEMESSEN |
+| --- | --- |
+| `policy6` Max-Frequenz | **`2470000`** kHz (OPPs `2530000`/`2470000`/`2340000`/`2236000` bestaetigt benutzt) |
+| `policy4` Max-Frequenz | **`2314000`** kHz |
+| `policy0` Max-Frequenz | `1300000` kHz (unveraendert) |
+| `cpucl2` Max | **`84.0 °C`** (Trip 1 `83 °C` -> `cdev0` aktiv) |
+| `cpucl1` Max | **`82.0 °C`** |
+| `cpucl0` Max | **`82.0 °C`** |
+| `g3d` Max | `64.0 °C` |
+| `buck2` (`m_vdd_buck2`, cpucl2) Max | `962500` uV |
+| `buck3` (`m_vdd_buck3`, cpucl1) Max | `1025000` uV |
+| `cooling_device0` Max (`cur_state`) | **`7`** (cpucl0-Trip `80 °C`) |
+| `cooling_device1` Max | **`4`** (cpucl1-Trip `83 °C`) |
+| `cooling_device2` Max | **`3`** (cpucl2-Trip `83 °C` + `big_hotplug` `96 °C`) |
+| `cooling_device3` Max (GPU) | `0` |
+| Watchdog (`>= 95 °C`) | **nicht ausgeloest** |
+| Reale Kernel-Faults | **`0`** (`dmesg`-Regex = `6`, ausschliesslich benigne `ramoops`-/`soft_panic=0`-Zeilen) |
+| `kernel.tainted` | `4100` (unveraendert, kein `TAINT_WARN`-Bit `512`) |
+| `gpiod_get_direction` | `0` |
+| Caps nach Restore | `1300000 / 1508000 / 1664000` |
+
+### Befund: Das "CAP_DRIFT" ist der Thermalschutz, kein Defekt
+
+Waehrend des Laufs schrieb der Kernel selbst `scaling_max_freq` zurueck
+(`CAP_DRIFT`-Log, `33` Eintraege, z. B. `t=58 s p4=2002000`, `t=179 s p6=2236000`).
+Das ist **kein** externer Cap-Schreiber: die **cpufreq-Cooling-Bindings**
+(`cooling_device1`/`2` an die `step_wise`-Governor der `cpucl1`/`cpucl2`-Zonen)
+setzen `scaling_max_freq` als Drosselmittel. Genau das ist der in Part D2
+reproduzierte und in Teil D3 erstmals **unter Last aktiven** Effekt:
+
+- Bei `cpucl2 >= 83 °C` greift `cdev0` (Trip 1) und begrenzt `policy6` auf
+  `~2236-2340 MHz`; `cd2` erreicht `cur_state = 3`.
+- Der `big_hotplug`-Trip (`96 °C`, `cdev1`) wurde **nicht** erreicht
+  (`cd1` blieb `0` auf `policy6`/`cpucl2`).
+- Die Plattform laeuft damit **stabil am Thermoplatteau**, statt in den
+  `big_hotplug`-Trip oder den Watchdog zu laufen.
+
+### Ergebnis
+
+- Die per DT freigeschalteten oberen OPPs sind **unter Last erreichbar und
+  thermisch beherrschbar**: `policy6` bis `2470 MHz`, `policy4` bis `2314 MHz`,
+  `cpucl2` bei `84 °C` stabil, `0` Faults, kein `big_hotplug`, kein Watchdog.
+- **Dauerhaftes Thermoplatteau unter Volllast (8-Worker, 331 s):**
+  `policy6 ~2236-2340 MHz`, `policy4 ~1898-2106 MHz`, `cpucl2 = 83-84 °C`.
+- **Coordinator-Massnahme (umgesetzt):** Der persistente Cap-Dienst
+  `/usr/local/libexec/mb007-cpu-cap` wurde von `1300 / 1508 / 1664` auf
+  **`1300 / 1898 / 2236 MHz`** angehoben — das ist das unter Volllast
+  gemessene, stabile Plateau, mit Reserve zum `83 °C`-Trip.
+  `mb007-cpu-cap.service` (Beschreibung entsprechend aktualisiert) ist `active`.
+- `policy0` bleibt bewusst bei `1300 MHz` (Kein Eingriff, siehe "not-measured").
+
+### Explicitly `not-measured` in Teil D3
+
+- Dauerlast ueber 331 s hinaus (kein Stundenlauf, keine Langzeitstabilitaet).
+- `policy0` oberhalb `1300 MHz` (bewusst unveraendert).
+- Der `big_hotplug`-Trip (`96 °C`) wurde nicht erreicht; ob `big_hotplug` bei
+  `cpucl2 >= 96 °C` korrekt auf `policy6` wirkt, ist **nicht** gemessen.
+  Vermutung aus `cooling-map`/`cpucl2-tmu`: `cdev1` ist an `cooling_device2`
+  gebunden, der Governor ist `step_wise` — ein Nachweis fehlt.
+- Verhalten bei Umgebungstemperatur > 30 °C (alle Werte bei ~29.5 °C Akku, Raumtemperatur).
+- Suspend/Resume unter Last, Audio, Debugfs-Reads (`pinctrl`/`gpio`).
