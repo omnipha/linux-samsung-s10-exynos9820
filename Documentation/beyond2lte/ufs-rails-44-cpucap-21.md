@@ -563,3 +563,162 @@ After the coordinator builds and boots a kernel/DTB incorporating this PR:
 1. Verify `cpuinfo_max_freq`, `scaling_available_frequencies`, `cooling_device{0..3}/max_state`, `thermal_zone{1,2}/cdev*/{lower,upper}`, and `0` thermal bind `-22` errors in `dmesg`.
 2. Verify S2MPS19 `buck3m` / `buck2m` dynamic voltage tracking up to `1056 mV` / `1019 mV` under controlled ramp.
 3. Run guarded thermal load test with `mb007-cpu-cap` lifted to exercise `83 °C` (`cdev0`) passive throttling and verify thermal stability (`0` panics, `0` OCP/brownout resets, `0` fatal signals).
+
+---
+
+## Part D2: Boot-Check OPP policy4/6
+
+Measured on `2026-12-01` (`09:47:46–09:54:31 UTC`) on one Samsung Galaxy S10+ (`SM-G975F`, `beyond2lte`) booted into one-shot kernel **`7.2.0-rc2-g84a2f73956ee`** (`#28 SMP PREEMPT Tue Dec 1 09:38:41 UTC 2026 aarch64 Linux`, `origin/main` `84a2f7395`, PR #116 squash on base `9e4be2731` with #112 fix; `boot_id = b2c567b9-a664-4fb0-95a8-28718de966ff`).
+
+Strict compliance with all session constraints:
+- **Hex-Regel:** zero debugfs reads on `pinctrl`/`pinmux`/`gpio`; sysfs (`cpufreq`/`thermal`/`devfreq`/`regulator`), `journalctl`, and `dmesg` only.
+- **No build, no reboot, no `/boot` or loader edits, no audio tests, no edits to `mb007-cpu-cap.service` or `/usr/local/libexec/mb007-cpu-cap`.**
+
+### ERWARTET vs. GEMESSEN (M1–M5 Overview)
+
+| Check | Item | ERWARTET | GEMESSEN (`7.2.0-rc2-g84a2f73956ee`) | Verdict |
+| --- | --- | --- | --- | --- |
+| **M1** | `policy0` `cpuinfo_max_freq` / `scaling_max_freq` | `1950000` kHz DT / `1300000` kHz capped | `1950000` kHz / `1300000` kHz (`13` OPPs, `schedutil`) | **PASS** |
+| **M1** | `policy4` `cpuinfo_max_freq` / `scaling_max_freq` | `2314000` kHz DT (`2314 MHz`) / `1508000` kHz if capped | `2314000` kHz / `1508000` kHz (`17` OPPs, `schedutil`) | **PASS** (DT unlock verified; capped by `mb007-cpu-cap`) |
+| **M1** | `policy6` `cpuinfo_max_freq` / `scaling_max_freq` | `2530000` kHz DT (`2530 MHz`) / `1664000` kHz if capped | `2530000` kHz / `1664000` kHz (`19` OPPs, `schedutil`) | **PASS** (DT unlock verified; capped by `mb007-cpu-cap`) |
+| **M2** | `journalctl -b -k` `binding cdev ... failed: -22` | `0` errors for `cpucl2` trip 2 (`big_hotplug`) | **`0` errors** (`0` lines for `binding cdev\|cooling`) | **PASS** |
+| **M2** | `cooling_device1` (`cpufreq-cpu4`) `max_state` | `16` (`17 - 1`) | **`16`** (`cur_state = 0`) | **PASS** |
+| **M2** | `cooling_device2` (`cpufreq-cpu6`) `max_state` | `17` (task prompt) / **`18`** (Part D1/D2 correction: `19 - 1`) | **`18`** (`cur_state = 0`; `cdev0` trip 1 & `cdev1` trip 2 bound) | **PASS** (confirms `19` OPPs & PR #116 `<18 THERMAL_NO_LIMIT>`) |
+| **M2** | `cooling_device0` / `cooling_device3` `max_state` | `12` / `5` (unchanged) | **`12`** (`cpufreq-cpu0`) / **`5`** (`devfreq-18500000.gpu`) | **PASS** |
+| **M3** | `mb007-cpu-cap.service` | Read-only check; report whether caps match new OPPs | `active` (`enabled`); still caps `1300 / 1508 / 1664` MHz | **Coordinator action needed** (caps below new DT OPPs) |
+| **M4** | `uname -r` / `tainted` / real kernel faults | `7.2.0-rc2-g84a2f73956ee` / `TAINT_WARN=0` / `0` faults | `7.2.0-rc2-g84a2f73956ee` / `4100` / **`0` real faults** (`6` benign `ramoops`/`soft_panic=0` lines) | **PASS** |
+| **M4** | `/dev/dri/` & GPU `cur_freq` | DRM nodes present; `18500000.gpu` active | `card0`, `card1`, `renderD128`; `cur_freq = 156000000` Hz (`156–433 MHz`) | **PASS** |
+| **M4** | `gpiod_get_direction` in `journalctl -b -k` | `0` (mandatory) | **`0`** | **PASS** |
+| **M5** | 5-min load sanity (`4× gcc -O1` + `2× 96 MiB RAM`, `0-7`) | Report `policy6 > 1664?`, max `cpucl2` temp, `0` faults | `policy6` max **`1664000` kHz** (`>1664` = **NO**, capped by M3); max `cpucl2` = **`80.0 °C`**; `cdev = 0/0/0/0`; **`0` faults** / `0` fatal signals | **PASS** (sanity under active caps; uncapped load is Phase 3) |
+
+---
+
+### M1 — `cpufreq` Policies (`09:47:46 UTC`)
+
+| Policy | `affected_cpus` | Governor | `cpuinfo_min_freq` (kHz) | `cpuinfo_max_freq` (kHz, DT) | `scaling_max_freq` (kHz, active) | OPP Count | `scaling_available_frequencies` (kHz) |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: | --- |
+| `policy0` | `0 1 2 3` | `schedutil` | `442000` | `1950000` | `1300000` | `13` | `442000 546000 650000 806000 949000 1053000 1157000 1300000 1456000 1586000 1742000 1846000 1950000` |
+| `policy4` | `4 5` | `schedutil` | `507000` | **`2314000`** | `1508000` | `17` | `507000 650000 754000 845000 962000 1066000 1222000 1404000 1508000 1586000 1690000 1794000 1898000 2002000 2106000 2210000 2314000` |
+| `policy6` | `6 7` | `schedutil` | `520000` | **`2530000`** | `1664000` | `19` | `520000 624000 728000 819000 936000 1040000 1144000 1248000 1378000 1456000 1560000 1664000 1820000 1976000 2080000 2236000 2340000 2470000 2530000` |
+
+- **Cap-Service evidence (not a kernel defect):** `cpuinfo_max_freq` reflects the newly unlocked DT OPP tables (`2314000` kHz on `policy4`, `2530000` kHz on `policy6`), while `scaling_max_freq` is intentionally capped at boot to `1300000 / 1508000 / 1664000` kHz by `/usr/local/libexec/mb007-cpu-cap` (`mb007-cpu-cap.service`, see M3).
+- S2MPS19 CPU buck regulators read via `/sys/class/regulator/` at idle (`09:48:13 UTC`):
+  - `regulator.33` (`m_vdd_buck2`, `cpucl2`): `enabled`, `587500` uV (`450000–1300000` uV)
+  - `regulator.34` (`m_vdd_buck3`, `cpucl1`): `enabled`, `587500` uV (`450000–1300000` uV)
+  - `regulator.35` (`m_vdd_buck4`, `cpucl0`): `enabled`, `793750` uV (`450000–1300000` uV)
+  - `regulator.3` (`ufs-vcc`): `enabled`
+
+---
+
+### M2 — Thermal Binding (`09:47:46–09:47:47 UTC`)
+
+- `journalctl -b -k | grep -iE "binding cdev|cooling" | head -20`: **0 matching lines** (old `binding cdev ... failed: -22` defect on `cpucl2` trip 2 / `big_hotplug` is **eliminated**).
+- `journalctl -b -k | grep -iE "thermal|tmu|cdev|cooling"`: only `thermal_sys: Registered thermal governor 'step_wise'` and `'power_allocator'` (`0` thermal/TMU errors in `dmesg`).
+- `/sys/class/thermal/cooling_device*`:
+  - `cooling_device0`: `type = cpufreq-cpu0`, `max_state = 12`, `cur_state = 0`
+  - `cooling_device1`: `type = cpufreq-cpu4`, `max_state = 16`, `cur_state = 0`
+  - `cooling_device2`: `type = cpufreq-cpu6`, `max_state = 18`, `cur_state = 0` (confirms Part D1/D2 correction: `19` OPPs -> `max_state = 18`, matching `<18 THERMAL_NO_LIMIT>` in `exynos9820-tmu.dtsi`; the earlier prompt estimate of `17` was off by 1)
+  - `cooling_device3`: `type = devfreq-18500000.gpu`, `max_state = 5`, `cur_state = 0`
+- `/sys/class/thermal/thermal_zone*` bindings (baseline idle temps at `09:47:46 UTC`):
+  - `thermal_zone0` (`max170xx_battery`, `29.5 °C`, `step_wise`): no cooling bindings
+  - `thermal_zone1` (`cpucl2-thermal`, `43.0 °C`, `step_wise`):
+    - `trip_point_0`: `75.0 °C` passive (hyst `2 °C`, unbound)
+    - `trip_point_1`: `83.0 °C` passive (hyst `5 °C`) -> `cdev0 -> cooling_device2` (`cpufreq-cpu6`, `0/18`)
+    - `trip_point_2`: `96.0 °C` passive (hyst `5 °C`, `big_hotplug`) -> `cdev1 -> cooling_device2` (`cpufreq-cpu6`, `0/18`)
+    - `trip_point_3`: `105.0 °C` hot; `trip_point_4`: `110.0 °C` critical
+  - `thermal_zone2` (`cpucl1-thermal`, `40.0 °C`, `step_wise`): `trip_point_1` (`83.0 °C`) -> `cdev0 -> cooling_device1` (`cpufreq-cpu4`, `0/16`)
+  - `thermal_zone3` (`cpucl0-thermal`, `40.0 °C`, `step_wise`): `trip_point_1` (`80.0 °C`) -> `cdev0 -> cooling_device0` (`cpufreq-cpu0`, `0/12`)
+  - `thermal_zone4` (`g3d-thermal`, `39.0 °C`, `step_wise`): `trip_point_0` (`88.0 °C`) -> `cdev0 -> cooling_device3` (`devfreq-18500000.gpu`, `0/5`)
+  - `thermal_zone5` (`isp-thermal`, `40.0 °C`, `step_wise`): no cooling bindings
+
+---
+
+### M3 — `mb007-cpu-cap.service` Assessment (`09:47:47 UTC`, Read-Only)
+
+- `systemctl is-active mb007-cpu-cap.service` = **`active`** (`is-enabled = enabled`).
+- `/etc/systemd/system/mb007-cpu-cap.service`: `Type=oneshot`, `RemainAfterExit=yes`, `ExecStart=/usr/local/libexec/mb007-cpu-cap`.
+- `/usr/local/libexec/mb007-cpu-cap` (read-only):
+  - `policy0 -> 1300000` kHz (`1300 MHz`, vs. DT `1950 MHz`)
+  - `policy4 -> 1508000` kHz (`1508 MHz`, vs. DT `2314 MHz`)
+  - `policy6 -> 1664000` kHz (`1664 MHz`, vs. DT `2530 MHz`)
+- **Report to Coordinator:** **The current caps do NOT match the newly unlocked DT OPP ceilings.** Because `mb007-cpu-cap.service` hard-caps `scaling_max_freq` at `1300 / 1508 / 1664 MHz`, the unlocked OPPs (`1586–2314 MHz` on `policy4`, `1820–2530 MHz` on `policy6`) cannot be entered at runtime until the **Coordinator** raises or lifts `/usr/local/libexec/mb007-cpu-cap` (e.g., stepwise in #21 Phase 3). Per assignment rules, no change was made to the cap service by this worker.
+
+---
+
+### M4 — Baseline System State (`09:47:47 UTC`)
+
+- `uname -r`: **`7.2.0-rc2-g84a2f73956ee`** (`#28 SMP PREEMPT Tue Dec 1 09:38:41 UTC 2026 aarch64 Linux`)
+- `/proc/cmdline`:
+  `initrd=initramfs-7.2.0-rc2-g84a2f73956ee-fw console=tty0 loglevel=7 fbcon=font:TER16x32 vconsole.font=ter-u32n vconsole.font_scale=2 pmos_boot_uuid=F314-0336 pmos_root_uuid=431ab7da-21bd-4b59-bc12-9688bf5ba12a pmos_rootfsopts=defaults mb007.usb=1 mb007.muic=1 pstore.compress=none pstore.kmsg_bytes=131072 ramoops.ecc=1 slab_debug=FZPU,buffer_head`
+- `/proc/sys/kernel/tainted`: **`4100`** (`4096` `TAINT_OOT_MODULE` + `4` `TAINT_CPU_OUT_OF_SPEC`; `TAINT_WARN` bit `512` = `0`)
+- `dmesg | grep -icE "panic|external abort|oops|BUG:"`:
+  - Raw substring count: **`6`** — consisting strictly of **5×** benign `ramoops` boot lines (`OF: reserved mem`, `Kernel command line`, `ramoops-1` console, `pstore`, `ramoops: using 0x200000@0xfd910000`) and **1×** `softdog: initialized ... soft_panic=0`.
+  - Real kernel faults (`panic|external abort|oops|BUG:|WARNING:|Internal error|Call trace`, excluding `ramoops`/`soft_panic=0`): **`0`**.
+- `/dev/dri/`: `card0` (`226,0`), `card1` (`226,1`), `renderD128` (`226,128`) all present.
+- `/sys/class/devfreq/18500000.gpu/cur_freq`: **`156000000`** Hz (`available_frequencies`: `156000000 200000000 260000000 325000000 377000000 433000000`).
+- `journalctl -b -k | grep -c gpiod_get_direction`: **`0`**.
+
+---
+
+### M5 — 5-Minute Load Sanity Check (`09:49:15–09:54:20 UTC`)
+
+- **Workload:** `4× gcc -O1` workers (loop-compiling a 120-function synthetic C unit in `/tmp`) + `2× 96 MiB RAM` workers (`malloc` + continuous cache-line read-modify-write across 96 MiB each), all pinned via `taskset -c 0-7`, duration `300 s`, `10 s` logging interval, `1 s` thermal watchdog (`abort >= 95.0 °C`).
+- **Caps during run:** untouched (`1300000 / 1508000 / 1664000` kHz per M3 constraint).
+- **Stop point:** `timeout_300s` at `2026-12-01T09:54:15Z` (watchdog never triggered; cooldown sample `+5 s` at `09:54:20Z`).
+
+#### 10 s Telemetry Log (`n = 32`: `1` pre-load + `30` load + `1` cooldown)
+
+| UTC | Phase | `t` (s) | `cpucl2` (°C) | `cpucl1` (°C) | `cpucl0` (°C) | `g3d` (°C) | `p0` / `p4` / `p6` (kHz) | `cd0..3` | `buck2` / `buck3` (uV) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :---: |
+| `09:49:15Z` | `pre_load` | `0` | `39.0` | `38.0` | `38.0` | `37.0` | `949000 / 507000 / 520000` | `0/0/0/0` | `587500 / 587500` |
+| `09:49:25Z` | `load` | `10` | `65.0` | `58.0` | `58.0` | `49.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:49:35Z` | `load` | `20` | `70.0` | `62.0` | `62.0` | `53.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:49:45Z` | `load` | `30` | `69.0` | `64.0` | `63.0` | `55.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:49:55Z` | `load` | `40` | `71.0` | `64.0` | `64.0` | `57.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:50:06Z` | `load` | `50` | `71.0` | `65.0` | `65.0` | `57.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:50:15Z` | `load` | `60` | `73.0` | `66.0` | `66.0` | `58.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:50:25Z` | `load` | `70` | `73.0` | `67.0` | `67.0` | `59.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:50:35Z` | `load` | `80` | `74.0` | `67.0` | `67.0` | `59.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:50:45Z` | `load` | `90` | `74.0` | `68.0` | `68.0` | `60.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:50:55Z` | `load` | `100` | `75.0` | `68.0` | `68.0` | `61.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:51:05Z` | `load` | `110` | `75.0` | `69.0` | `69.0` | `61.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:51:15Z` | `load` | `120` | `75.0` | `69.0` | `69.0` | `61.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:51:25Z` | `load` | `130` | `76.0` | `69.0` | `69.0` | `61.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:51:35Z` | `load` | `140` | `77.0` | `69.0` | `70.0` | `62.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:51:45Z` | `load` | `150` | `77.0` | `70.0` | `70.0` | `62.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:51:55Z` | `load` | `160` | `77.0` | `70.0` | `70.0` | `62.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:52:05Z` | `load` | `170` | `77.0` | `70.0` | `70.0` | `62.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:52:15Z` | `load` | `180` | `78.0` | `71.0` | `71.0` | `63.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:52:25Z` | `load` | `190` | `78.0` | `71.0` | `71.0` | `63.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:52:35Z` | `load` | `200` | `78.0` | `71.0` | `71.0` | `64.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:52:45Z` | `load` | `210` | `78.0` | `71.0` | `71.0` | `64.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:52:56Z` | `load` | `221` | `78.0` | `71.0` | `71.0` | `64.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:53:05Z` | `load` | `230` | `79.0` | `72.0` | `72.0` | `65.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:53:15Z` | `load` | `240` | `79.0` | `72.0` | `72.0` | `65.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:53:25Z` | `load` | `250` | **`80.0`** | `73.0` | `72.0` | `65.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:53:35Z` | `load` | `260` | `79.0` | `73.0` | `72.0` | `64.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:53:45Z` | `load` | `270` | `79.0` | `73.0` | `73.0` | `65.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:53:55Z` | `load` | `280` | `79.0` | `73.0` | `73.0` | `65.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:54:05Z` | `load` | `290` | `79.0` | `73.0` | `73.0` | `65.0` | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:54:15Z` | `load` | `300` | **`80.0`** | **`73.0`** | **`73.0`** | **`65.0`** | `1300000 / 1508000 / 1664000` | `0/0/0/0` | `750000 / 756250` |
+| `09:54:20Z` | `cooldown` | `+5` | `59.0` | `57.0` | `57.0` | `58.0` | `1053000 / 507000 / 520000` | `0/0/0/0` | `587500 / 587500` |
+
+- **M5 Summary:**
+  - **Reached frequency (`policy6 > 1664`?):** **NO** — `policy0 = 1300000`, `policy4 = 1508000`, `policy6 = 1664000` kHz in `30/30` load samples because `mb007-cpu-cap.service` remained active and unmodified (`scaling_max_freq = 1300 / 1508 / 1664 MHz`).
+  - **Max temperatures:** `cpucl2` = **`80.0 °C`** (`3.0 °C` below `83.0 °C` Trip 1 / `cdev0`, `16.0 °C` below `96.0 °C` Trip 2 / `big_hotplug`), `cpucl1` = **`73.0 °C`**, `cpucl0` = **`73.0 °C`**, `g3d` = **`65.0 °C`**, `max170xx_battery` = **`29.5 °C`** flat.
+  - **Cooling devices:** `cur_state = 0/0/0/0` across all `32/32` samples.
+  - **Post-M5 stability (`09:54:30 UTC`):** **`0` real kernel faults** (`dmesg` raw regex = `6` unchanged benign lines), `tainted = 4100` unchanged, `gpiod_get_direction = 0`, `0` fatal userspace signals (`SIGSEGV`/`SIGILL`/`SIGBUS`/`SIGABRT`/coredumps), `online = 0-7`, `boot_id` unchanged, caps verified untouched (`1300000 / 1508000 / 1664000`).
+
+### Exact Stop Points & Explicit `not-measured`
+
+- **Stop points (`2026-12-01 UTC`):**
+  - M1: `09:47:46Z`
+  - M2: `09:47:46Z – 09:47:47Z`
+  - M3: `09:47:47Z`
+  - M4: `09:47:47Z` (regulator/trip follow-up `09:48:13Z`)
+  - M5: `09:49:15Z` (`pre_load`) -> `09:54:15Z` (`timeout_300s`) -> `09:54:20Z` (`cooldown +5 s`)
+  - Post-M5 verification: `09:54:30Z – 09:54:31Z`
+- **Explicitly `not-measured` in Phase 2:**
+  - Actual execution on unlocked upper OPPs (`policy4 > 1508 MHz`, `policy6 > 1664 MHz`) and `m_vdd_buck3`/`m_vdd_buck2` voltage scaling above `756.25 / 750.0 mV` — blocked by untouched `mb007-cpu-cap.service` (deferred to Coordinator cap lift / #21 Phase 3).
+  - Active thermal throttling (`cur_state > 0` on `cooling_device0..2` at `>= 83 °C` / `>= 96 °C`) — `cpucl2` peaked at `80.0 °C` under the active caps.
+  - Full-load protocol (deferred to #21 Phase 3), debugfs `pinctrl`/`gpio` reads (forbidden by Hex-Regel), and audio.
