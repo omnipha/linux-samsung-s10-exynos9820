@@ -498,3 +498,68 @@ gpiochip13: 4 GPIOs, parent: platform/10830000.pinctrl, gpd0:
   `7.2.0-rc2-g9e4be273171c` (no reboot, no build, no loader changes).
 - `not-measured` in this run: `/sys/kernel/debug/pinctrl/*/pins` readback across controllers, live
   hardware UFS rail voltages, audio, wlan/modem data-path.
+
+---
+
+## Part D: DT-OPP unlock policy4/6 (Issue #21 Phase 2 — DT-Only Patch, **NOT YET BUILT / NOT MEASURED**)
+
+> **Status: DT source patch prepared on branch `issue-21-opp-unlock` (base `e0642fa27`, after #112 boot-check PASS in Part C6 / PR #115). No kernel/DTB build, no install, and no on-device boot test were performed in this session. All runtime/sysfs values below are EXPLICITLY MARKED `EXPECTED (not-measured)` until the coordinator builds and boots the new DTB.**
+
+### D1. Scope & Exact DT Changes (DT-Only, Zero Kernel/Defconfig/Beyond2lte Edits)
+
+1. **`arch/arm64/boot/dts/exynos/exynos9820.dtsi`** — removed `status = "disabled";` (leaving all `opp-microvolt` and `clock-latency-ns` values unchanged):
+   - **`cpucl1_opp_table` (`policy4`, Cortex-A75 `cpu4`/`cpu5`) — 8 OPPs unlocked** (total `9 + 8 = 17` enabled OPPs, `507–2314 MHz`):
+     - `1586000000` Hz (`1586 MHz`, `793750` uV)
+     - `1690000000` Hz (`1690 MHz`, `818750` uV)
+     - `1794000000` Hz (`1794 MHz`, `850000` uV)
+     - `1898000000` Hz (`1898 MHz`, `893750` uV)
+     - `2002000000` Hz (`2002 MHz`, `918750` uV)
+     - `2106000000` Hz (`2106 MHz`, `956250` uV)
+     - `2210000000` Hz (`2210 MHz`, `1006250` uV)
+     - `2314000000` Hz (`2314 MHz`, `1056250` uV)
+   - **`cpucl2_opp_table` (`policy6`, Mongoose-M4 `cpu6`/`cpu7`) — 7 OPPs unlocked** (total `12 + 7 = 19` enabled OPPs, `520–2530 MHz`):
+     - `1820000000` Hz (`1820 MHz`, `793750` uV)
+     - `1976000000` Hz (`1976 MHz`, `837500` uV)
+     - `2080000000` Hz (`2080 MHz`, `868750` uV)
+     - `2236000000` Hz (`2236 MHz`, `906250` uV)
+     - `2340000000` Hz (`2340 MHz`, `931250` uV)
+     - `2470000000` Hz (`2470 MHz`, `987500` uV)
+     - `2530000000` Hz (`2530 MHz`, `1018750` uV)
+   - **Untouched:** `cpucl0_opp_table` (`13` OPPs, `442–1950 MHz`, `max_state = 12`) and `gpu_opp_table` (`6` OPPs, `156–433 MHz`, `max_state = 5`; >433 MHz remains excluded per 30-min load recommendation).
+2. **`arch/arm64/boot/dts/exynos/exynos9820-tmu.dtsi`**:
+   - `cpucl2-thermal` -> `cooling-maps/map1` (`big_hotplug`, `96 °C`): updated `cooling-device` for `&cpu6` and `&cpu7` from `<11 THERMAL_NO_LIMIT>` to **`<18 THERMAL_NO_LIMIT>`** (0 remaining references to state `11` in `cpucl2-thermal`).
+   - **OPP count & `max_state` correction note:** static verification of `exynos9820.dtsi` shows `cpucl2_opp_table` had **12** previously enabled OPPs (`520–1664 MHz`, `max_state = 11`, confirmed by PR #109 `e97e23f1b`) plus **7** newly unlocked OPPs (`1820–2530 MHz`) = **19** total OPPs (`max_state = 19 - 1 = 18`, not `18` OPPs / `max_state = 17` from the `11 + 7` off-by-one estimate). State `18` maps to the lowest OPP `520 MHz` (matching the DT comment `downscaling to 520MHz`, the pre-PR-#109 value `18`, and `thermal_bind_cdev_to_trip()` bounds `lower (18) <= upper (max_state = 18)`).
+   - `cpucl1-thermal` -> `map0` (`mid_mitigate`, `83 °C`): unchanged (`<&cpu4 2 THERMAL_NO_LIMIT>`, `<&cpu5 2 THERMAL_NO_LIMIT>`).
+
+### D2. Static Verification (Repo-Only, No Build)
+
+- OPP count & `opp-microvolt` audit via Python script on `exynos9820.dtsi`:
+  - `cpucl0_opp_table`: `13` enabled, `0` disabled -> `max_state = 12` (`442–1950 MHz`, `581250–1093750` uV)
+  - `cpucl1_opp_table`: `17` enabled, `0` disabled -> `max_state = 16` (`507–2314 MHz`, `587500–1056250` uV)
+  - `cpucl2_opp_table`: `19` enabled, `0` disabled -> `max_state = 18` (`520–2530 MHz`, `587500–1018750` uV)
+  - `gpu_opp_table`: `6` enabled, `0` disabled -> `max_state = 5` (`156–433 MHz`, unchanged)
+- S2MPS19 buck rail citation (`arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts:69-129`, PR #48 `8f9b0d436`, untouched):
+  - `cpu4`/`cpu5` (`cpucl1`) -> `cpu-supply = <&buck3m>` (`m_vdd_buck3`, `450000–1300000` uV, covers `587500–1056250` uV).
+  - `cpu6`/`cpu7` (`cpucl2`) -> `cpu-supply = <&buck2m>` (`m_vdd_buck2`, `450000–1300000` uV, covers `587500–1018750` uV).
+  - `cpu0`–`cpu3` (`cpucl0`) -> `cpu-supply = <&buck4m>` (`m_vdd_buck4`, `450000–1300000` uV, covers `581250–1093750` uV).
+- TMU cooling-map check (`exynos9820-tmu.dtsi`): `0` remaining references to cooling state `11` in `cpucl2-thermal`; `cpucl1-thermal/map0` stays at state `2`.
+
+### D3. Verification Plan & **EXPECTED** Sysfs Values (**NOT MEASURED**)
+
+After the coordinator builds and boots a kernel/DTB incorporating this PR:
+
+| Sysfs Path / Check | Previous Measured (`e97e23f1b`) | **EXPECTED (not-measured)** after DT Unlock | Notes |
+| --- | ---: | ---: | --- |
+| `policy4/cpuinfo_max_freq` | `1508000` kHz | **`2314000` kHz** (`2314 MHz`) | 17 OPPs (`507–2314 MHz`) |
+| `policy4/scaling_max_freq` | `1508000` kHz | **`2314000` kHz** (`2314 MHz`) once `mb007-cpu-cap` lifted | `mb007-cpu-cap.service` still caps at boot to `1508000` kHz until lifted/updated |
+| `policy6/cpuinfo_max_freq` | `1664000` kHz | **`2530000` kHz** (`2530 MHz`) | 19 OPPs (`520–2530 MHz`) |
+| `policy6/scaling_max_freq` | `1664000` kHz | **`2530000` kHz** (`2530 MHz`) once `mb007-cpu-cap` lifted | `mb007-cpu-cap.service` still caps at boot to `1664000` kHz until lifted/updated |
+| `cooling_device1/max_state` (`cpufreq-cpu4`, `cdev1`) | `8` | **`16`** | `17 - 1 = 16`; `cpucl1-thermal/map0` binds `2..16` |
+| `cooling_device2/max_state` (`cpufreq-cpu6`, `cdev2`) | `11` | **`18`** | `19 - 1 = 18` (corrected from `17` estimate); `cpucl2-thermal/map1` (`big_hotplug`, `96 °C`) binds `18..18` (`520 MHz`) with `0` `-EINVAL` errors |
+| `cooling_device0/max_state` (`cpufreq-cpu0`) | `12` | **`12`** (unchanged) | `cpucl0_opp_table` untouched (`442–1950 MHz`) |
+| `cooling_device3/max_state` (`devfreq-18500000.gpu`) | `5` | **`5`** (unchanged) | `gpu_opp_table` untouched (`156–433 MHz`) |
+
+**Post-boot test plan (next supervisor/worker step, not executed here):**
+1. Verify `cpuinfo_max_freq`, `scaling_available_frequencies`, `cooling_device{0..3}/max_state`, `thermal_zone{1,2}/cdev*/{lower,upper}`, and `0` thermal bind `-22` errors in `dmesg`.
+2. Verify S2MPS19 `buck3m` / `buck2m` dynamic voltage tracking up to `1056 mV` / `1019 mV` under controlled ramp.
+3. Run guarded thermal load test with `mb007-cpu-cap` lifted to exercise `83 °C` (`cdev0`) passive throttling and verify thermal stability (`0` panics, `0` OCP/brownout resets, `0` fatal signals).
