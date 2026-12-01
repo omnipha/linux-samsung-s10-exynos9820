@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+!patches/
+!patches/*.patch

@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Opt-in GSettings schema override template for Samsung Galaxy S10+ (beyond2lte)
+# Phosh idle-power policy without system suspend (issue #28; issue #14 untouched).
+#
+# NOTE:
+# - On Nura edge, /usr/share/glib-2.0/schemas/99_nura_no_lockscreen.gschema.override
+#   currently sets idle-delay=0 as the system schema default (and runs with
+#   priority 99). User dconf entries (`dconf dump /`) override ALL schema defaults.
+# - Do NOT install this file automatically onto a running device without
+#   coordinator verification. If deploying as a system default, install with
+#   higher lexical priority than 99_nura_no_lockscreen (or apply per-user via
+#   `s10-phosh-idle apply-policy`) and run:
+#       sudo glib-compile-schemas /usr/share/glib-2.0/schemas
+#
+# Behavior:
+# - Idle dimming (idle-dim=true, idle-brightness=30) engages automatically as
+#   soon as a kernel /sys/class/backlight device is exposed (issue #7). Under
+#   current simpledrm with empty /sys/class/backlight, gsd-power logs
+#   "No backlight" harmlessly and proceeds to blanking.
+# - Idle blanking (idle-delay=120) triggers Phosh -> zwlr_output_power_v1 OFF
+#   -> Phoc DRM CRTC disable -> simpledrm black framebuffer clear (stopping OLED
+#   pixel emission). True panel power-down requires native DECON/DSIM (issue #15).
+# - System suspend remains strictly DISABLED (issue #14 scope boundary).
+# - Display + touch restore: press KEY_POWER (gpio-keys /dev/input/event2,
+#   gpa2-4 wakeup key) or set org.gnome.Mutter.DisplayConfig.PowerSaveMode=0;
+#   Phoc re-enables the output and s6sy761 (/dev/input/event1) resumes touch
+#   delivery immediately.
+
+[org.gnome.desktop.session]
+idle-delay=120
+
+[org.gnome.desktop.screensaver]
+idle-activation-enabled=true
+lock-enabled=false
+
+[sm.puri.phosh.lockscreen]
+require-unlock=false
+
+[org.gnome.settings-daemon.plugins.power]
+idle-dim=true
+idle-brightness=30
+power-button-action='nothing'
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+power-saver-profile-on-low-battery=true
+
+[sm.puri.phosh]
+enable-suspend=false

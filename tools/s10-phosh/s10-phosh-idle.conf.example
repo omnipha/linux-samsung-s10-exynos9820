@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Optional user configuration for `s10-phosh-idle apply-policy`
+# Install to: ~/.config/phosh/idle.conf
+#
+# Idle timeout in seconds before Phosh/gsd-power blanks the display (0 disables).
+# gsd-power attempts dimming at 4/5 of idle_delay once /sys/class/backlight exists.
+idle_delay=120
+
+# Dimming target percentage (0..100) used by gsd-power once backlight exists (#7).
+idle_brightness=30
+
+# Request power-profiles-daemon power-saver profile (placeholder driver on current kernel).
+power_saver=false
