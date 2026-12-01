@@ -843,3 +843,170 @@ reproduzierte und in Teil D3 erstmals **unter Last aktiven** Effekt:
   gebunden, der Governor ist `step_wise` — ein Nachweis fehlt.
 - Verhalten bei Umgebungstemperatur > 30 °C (alle Werte bei ~29.5 °C Akku, Raumtemperatur).
 - Suspend/Resume unter Last, Audio, Debugfs-Reads (`pinctrl`/`gpio`).
+
+---
+
+## Part D4: Langzeit-Soak mit angehobenen Caps
+
+Gemessen am `2026-12-01` (`10:46:07–11:20:28 UTC`) auf einem Samsung Galaxy S10+ (`SM-G975F`, `beyond2lte`) unter dem laufenden One-Shot-Kernel **`7.2.0-rc2-g84a2f73956ee`** (`#28 SMP PREEMPT Tue Dec 1 09:38:41 UTC 2026 aarch64 Linux`, `origin/main` `d924a4a78`, PR #117 + #118; `boot_id = b2c567b9-a664-4fb0-95a8-28718de966ff`, derselbe Boot wie Part D2/D3).
+
+Strikte Einhaltung aller Sitzungsregeln:
+- **Hex-Regel:** `0` Debugfs-Reads auf `pinctrl`/`pinmux`/`gpio`; ausschliesslich `sysfs` (`cpufreq`/`thermal`/`regulator`/`cpu`), `/proc/device-tree`, `journalctl`, `dmesg` und schreibgeschuetztes `sudo cmp`/`ls` auf `/boot`.
+- **Kein Build, kein Reboot, kein Eingriff in `/boot` oder Loader, kein Audio.**
+- **`/usr/local/libexec/mb007-cpu-cap` und `mb007-cpu-cap.service` nur gelesen** (unveraendert).
+- **Keine kuenstliche Ueberhitzung**, kein forciertes Ausloesen des `96 °C`-Trips (`big_hotplug`).
+
+### ERWARTET vs. GEMESSEN (P1–P4 Uebersicht)
+
+| Phase | Pruefpunkt | ERWARTET | GEMESSEN (`7.2.0-rc2-g84a2f73956ee`) | Urteil |
+| --- | --- | --- | --- | --- |
+| **P1** | `uname -r` / `tainted` | `7.2.0-rc2-g84a2f73956ee` / `4100` | `7.2.0-rc2-g84a2f73956ee` / `4100` | **PASS** |
+| **P1** | Aktive Caps (`policy0/4/6`) & Dienst | `1300000 / 1898000 / 2236000` kHz; `active` | `1300000 / 1898000 / 2236000` kHz (`schedutil`); `mb007-cpu-cap.service = active` (`enabled`) | **PASS** |
+| **P1** | Skript klemmt gegen OPP-Max (`<= DT-Max`, kein `2530000`) | `want <= max(scaling_available_frequencies)` | Skript iteriert `scaling_available_frequencies` (`1950000 / 2314000 / 2530000`) und klemmt `[ "$want" -gt "$max" ]`; `policy6 = 2236000` (nicht `2530000`) | **PASS** |
+| **P2** | 30-Min-Compute-Soak (6 Worker: 2× `6+7`, 2× `4+5`, 2× `0-3`) | `1800 s` stabil, Watchdog-Abbruch bei `cpucl2 >= 94 °C` | **`1800 s` vollstaendig abgeschlossen** (`120` Last-Samples, `15 s` Takt); Watchdog **nicht** ausgeloest; 1s-Peak `cpucl2 = 86.0 °C` (`8.0 °C` unter `94 °C`) | **PASS** |
+| **P2** | Governor-Oszillation (`cd > 0` & `scaling_max == DT-Max` / Sawtooth) | Frage beantworten | **`0/120` Samples** mit `cd > 0` & `scaling_max == DT-Max`; kein DT-Max-Sawtooth; `policy6` stabil auf `1976 MHz` (`93/101` Steady-State) | **PASS** (Details unten) |
+| **P3** | `big_hotplug`-Mechanismus (`96 °C`, `cdev1`) | Registrierung pruefen (Hotplug-Notifier vs. `cdev1 -> policy6`); wenn nicht nachweisbar: **BLOCKER** melden | **BLOCKER (kein CPU-Hotplug-Notifier):** `0` Thermal-Hotplug-Eintraege; DT `big-hotplug` bindet stattdessen `cdev1 -> cooling_device2` (`cpufreq-cpu6`, State `18..18` = `520 MHz`-Floor-Clamp auf `policy6`). Ausloesung bei `96 °C` = **`not-measured`** | **BLOCKER** (echtes Hotplug) / **PASS** (`cpufreq`-Bindung nachgewiesen) |
+| **P4** | Reale Kernel-Faults / `tainted` / `gpiod_get_direction` | `0` Faults / `4100` / `0` | **`0` reale Faults** (`6` benigne `ramoops`/`soft_panic=0`-Zeilen) / `4100` / **`0`** | **PASS** |
+| **P4** | Cooling-States, Boot-Bestandsaufnahme, Prozesse | `cd = 0/0/0/0`; Loader unveraendert; `0` P2-Zombies/Worker | `cd = 0/0/0/0`; `3` Entries in `/boot/loader/entries/`, `ubootefi.var == ubootefi.var.orig` (`cmp` rc=0); **`0` P2-Worker/Zombies** (19 vorbestehende Zombies aus frueheren `openclaw`-Laeufen unberuehrt) | **PASS** |
+
+---
+
+### P1 — Ausgangslage + Persistenz der Caps (`10:46:07 UTC`)
+
+- `uname -r`: **`7.2.0-rc2-g84a2f73956ee`**, `/proc/sys/kernel/tainted`: **`4100`**, `boot_id`: `b2c567b9-a664-4fb0-95a8-28718de966ff`.
+- `systemctl is-active mb007-cpu-cap.service`: **`active`** (`enabled`, `Description=mb007 CPU frequency cap (1300/1898/2236 MHz, measured plateau #21 Phase 3)`).
+- Policy-Baseline (`10:46:07 UTC`):
+
+| Policy | Governor | `scaling_cur_freq` (kHz) | `scaling_max_freq` (kHz, aktiv) | Max `scaling_available_frequencies` (kHz, DT) | Cap `<=` OPP-Max? |
+| --- | :---: | ---: | ---: | ---: | :---: |
+| `policy0` | `schedutil` | `1300000` | **`1300000`** | `1950000` (13 OPPs) | **Ja** (`1300 <= 1950`) |
+| `policy4` | `schedutil` | `1898000` | **`1898000`** | `2314000` (17 OPPs) | **Ja** (`1898 <= 2314`) |
+| `policy6` | `schedutil` | `520000` | **`2236000`** | `2530000` (19 OPPs) | **Ja** (`2236 <= 2530`, nicht `2530`) |
+
+- **Pruefung `/usr/local/libexec/mb007-cpu-cap` (nur gelesen):** Das Skript liest `scaling_available_frequencies` je Policy, ermittelt das tatsaechliche Maximum (`Fallback: cpuinfo_max_freq`), klemmt `[ "$want" -gt "$max" ] && want=$max` und schreibt nur bei Abweichung (`1300000 / 1898000 / 2236000`). Auf Kernels mit kleinerer OPP-Tabelle (z. B. Stable `4335ac7b`) klemmt es automatisch zurueck; `policy6` wird **nicht** auf `2530000` angehoben.
+- Ausgangs-Temperaturen & -Regulatoren (`10:46:07 UTC`): `cpucl2 = 47.0 °C`, `cpucl1 = 45.0 °C`, `cpucl0 = 47.0 °C`, `g3d = 42.0 °C`, `max170xx_battery = 29.5 °C`; `cd0..3 = 0/0/0/0` (`max_state = 12/16/18/5`); `m_vdd_buck2` (`regulator.33`) = `587500` uV, `m_vdd_buck3` (`regulator.34`) = `862500` uV, `m_vdd_buck4` (`regulator.35`) = `793750` uV.
+
+---
+
+### P2 — 30-Minuten-Soak mit Rechenlast (`10:48:03–11:18:33 UTC`)
+
+- **Lastaufbau (reine Rechenlast, nicht RAM-gebunden):** 6 zeitbegrenzte `sha256sum /dev/zero`-Worker (`timeout -s KILL 1815` + Elternprozess-`SIGKILL` auf Prozessgruppe):
+  - 2 Worker auf `cpus 6+7`: `taskset -c 6`, `taskset -c 7` (`policy6`)
+  - 2 Worker auf `cpus 4+5`: `taskset -c 4`, `taskset -c 5` (`policy4`)
+  - 2 Worker auf `cpus 0-3`: `taskset -c 0,1`, `taskset -c 2,3` (`policy0`)
+- **Telemetrie & Watchdog:**
+  - Logintervall: **`15 s`**, `123` Samples gesamt (`1` `pre_load` bei `10:48:03Z`, `120` `load` von `10:48:18Z` bis `11:18:03Z`, `2` `cooldown` bei `+15 s` `11:18:18Z` und `+30 s` `11:18:33Z`).
+  - Thermal-Watchdog: `1 s`-Abfrage auf `thermal_zone1` (`cpucl2`), harter Abbruch bei `>= 94.0 °C`.
+  - **Exakter Stop-Punkt:** `completed_1800s` um **`2026-12-01T11:18:03Z`** (Watchdog **nicht** ausgeloest; absoluter 1s-Peak `cpucl2 = 86.0 °C` um `10:56:25Z`).
+
+#### Auszug der 15 s-Telemetrie (Schluessel-Meilensteine aus `n = 123`)
+
+| UTC | Phase | `t` (s) | `cpucl2` (°C) | `cpucl1` (°C) | `cpucl0` (°C) | `g3d` (°C) | `p0` `cur/max` (kHz) | `p4` `cur/max` (kHz) | `p6` `cur/max` (kHz) | `cd0/1/2/3` | `buck2/buck3` (uV) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :---: | :---: | :---: |
+| `10:48:03Z` | `pre_load` | `0` | `48.0` | `48.0` | `50.0` | `44.0` | `650000/1300000` | `1898000/1898000` | `520000/2236000` | `0/0/0/0` | `587500/862500` |
+| `10:48:18Z` | `load` | `15` | `78.0` | `73.0` | `73.0` | `55.0` | `1300000/1300000` | `1898000/1898000` | `2236000/2236000` | `0/0/0/0` | `881250/862500` |
+| `10:48:33Z` | `load` | `30` | `83.0` | `78.0` | `78.0` | `60.0` | `1300000/1300000` | `1898000/1898000` | `2236000/2236000` | `0/0/3/0` | `881250/862500` |
+| `10:48:48Z` | `load` | `45` | `84.0` | `79.0` | `79.0` | `62.0` | `1300000/1300000` | `1898000/1898000` | `2080000/2080000` | `0/0/4/0` | `868750/862500` |
+| `10:49:03Z` | `load` | `60` | `84.0` | `79.0` | `79.0` | `62.0` | `1300000/1300000` | `1898000/1898000` | `2080000/2080000` | `3/0/4/0` | `850000/862500` |
+| `10:50:03Z` | `load` | `120` | `85.0` | `80.0` | `80.0` | `63.0` | `1300000/1300000` | `1898000/1898000` | `1976000/1976000` | `4/0/5/0` | `837500/862500` |
+| `10:52:03Z` | `load` | `240` | `85.0` | `81.0` | `81.0` | `65.0` | `1157000/1157000` | `1898000/1898000` | `1976000/1976000` | `6/0/5/0` | `837500/862500` |
+| `10:54:03Z` | `load` | `360` | `85.0` | `82.0` | `82.0` | `65.0` | `1157000/1157000` | `1898000/1898000` | `1976000/1976000` | `6/0/5/0` | `818750/862500` |
+| `10:55:03Z` | `load` | `420` | `85.0` | `82.0` | `83.0` | `65.0` | `1053000/1053000` | `1898000/1898000` | `1976000/1976000` | `7/4/5/0` | `818750/862500` |
+| `10:56:03Z` | `load` | `480` | `85.0` | `83.0` | `83.0` | `65.0` | `1053000/1053000` | `1898000/1898000` | `1976000/1976000` | `7/3/5/0` | `818750/862500` |
+| `10:58:03Z` | `load` | `600` | `85.0` | `83.0` | `83.0` | `66.0` | `1053000/1053000` | `1898000/1898000` | `1976000/1976000` | `7/4/5/0` | `818750/862500` |
+| `11:00:03Z` | `load` | `720` | `85.0` | `83.0` | `82.0` | `66.0` | `1053000/1053000` | `1794000/1794000` | `1976000/1976000` | `7/5/5/0` | `818750/850000` |
+| `11:01:03Z` | `load` | `780` | **`86.0`** | `83.0` | `83.0` | `66.0` | `1053000/1053000` | `1794000/1794000` | `1976000/1976000` | `7/5/5/0` | `818750/850000` |
+| `11:03:03Z` | `load` | `900` | `85.0` | `83.0` | `83.0` | `67.0` | `1053000/1053000` | `1794000/1794000` | `1976000/1976000` | `7/5/5/0` | `818750/850000` |
+| `11:06:03Z` | `load` | `1080` | **`86.0`** | `83.0` | **`84.0`** | `67.0` | `949000/949000` | `1898000/1898000` | `1976000/1976000` | `8/4/5/0` | `818750/862500` |
+| `11:08:03Z` | `load` | `1200` | `85.0` | `83.0` | `83.0` | **`68.0`** | `546000/546000` | `1794000/1794000` | `1976000/1976000` | `11/5/5/0` | `818750/850000` |
+| `11:09:48Z` | `load` | `1305` | `85.0` | `83.0` | **`84.0`** | `68.0` | `442000/442000` | `1898000/1898000` | `1976000/1976000` | **`12`**`/4/5/0` | `818750/862500` |
+| `11:10:03Z` | `load` | `1320` | `85.0` | `81.0` | `82.0` | `68.0` | `650000/650000` | `1690000/1690000` | `1976000/1976000` | `10/`**`6`**`/5/0` | `818750/818750` |
+| `11:13:03Z` | `load` | `1500` | `85.0` | `82.0` | `82.0` | `68.0` | `806000/806000` | `1794000/1794000` | `1976000/1976000` | `9/5/5/0` | `818750/831250` |
+| `11:16:03Z` | `load` | `1680` | `85.0` | `82.0` | `83.0` | `68.0` | `546000/546000` | `1794000/1794000` | `1976000/1976000` | `11/5/5/0` | `818750/831250` |
+| `11:18:03Z` | `load` | `1800` | `85.0` | `82.0` | `82.0` | `68.0` | `806000/806000` | `1794000/1794000` | `1976000/1976000` | `9/5/5/0` | `818750/831250` |
+| `11:18:18Z` | `cooldown` | `+15` | `61.0` | `61.0` | `62.0` | `57.0` | `806000/1300000` | `1898000/1898000` | `520000/2236000` | `0/0/0/0` | `587500/862500` |
+| `11:18:33Z` | `cooldown` | `+30` | `55.0` | `54.0` | `54.0` | `53.0` | `442000/1300000` | `507000/1898000` | `520000/2236000` | `0/0/0/0` | `587500/587500` |
+
+#### P2 Messwerte-Zusammenfassung (alle `120` Last-Samples, `1800 s`)
+
+| Messgroesse | GEMESSEN |
+| --- | --- |
+| Max Temperaturen (`cpucl2` / `cpucl1` / `cpucl0` / `g3d` / `batt`) | **`86.0 °C`** / **`84.0 °C`** / **`84.0 °C`** / **`68.0 °C`** / `29.5 °C` (flat); Steady-State (`t >= 300 s`, `n=101`): `cpucl2 = 85.0 °C` (`92/101`) / `86.0 °C` (`9/101`) |
+| `policy0` Frequenz-Bandbreite (`cur` & `max`) | `442000 – 1300000` kHz (8 OPPs genutzt; Schwerpunkt `1053000` kHz `40/120`, `546000` kHz `19/120`) |
+| `policy4` Frequenz-Bandbreite (`cur` & `max`) | `1690000 – 1898000` kHz (3 OPPs genutzt: `1898000` `53/120`, `1794000` `61/120`, `1690000` `6/120`) |
+| `policy6` Frequenz-Bandbreite (`cur` & `max`) | `1820000 – 2236000` kHz (4 OPPs genutzt: `2236000` `2/120`, `2080000` `4/120`, **`1976000` `106/120`**, `1820000` `8/120`) |
+| Max `cur_state` (`cd0` / `cd1` / `cd2` / `cd3`) | **`12`** (of `12`) / **`6`** (of `16`) / **`6`** (of `18`) / **`0`** (of `5`) |
+| Buck-Spannungen unter Last (`buck2` / `buck3` / `buck4`) | `buck2` (`cpucl2`): `793750 – 881250` uV (Steady `818750` uV, `95/120`); `buck3` (`cpucl1`): `818750 – 862500` uV; `buck4` (`cpucl0`): `581250 – 793750` uV |
+| Dauer der Throttle-Phase (`cur_state > 0`) | Gesamt (mind. ein `cdev > 0`): **`119/120` Samples (`~1785 s`, `t = 30–1800 s`)**. Pro cdev: `cd2` `119/120` (`~1785 s`, `< cap`: `118/120` ab `t = 45 s`), `cd0` `117/120` (`~1755 s`, `< cap`: `100/120` ab `t = 225 s`), `cd1` `95/120` (`~1425 s`, `< cap`: `66/120` ab `t = 675 s`), `cd3` `0/120` (`0 s`) |
+| `online`-CPUs ueber alle `123` Samples | **`0-7`** durchgehend (`0` Offline-Events) |
+
+#### Antwort auf die Governor-Oszillations-Frage
+
+> **Oszilliert der Governor (Frequenz-Sawtooth zwischen gedrosselter und ungedrosselter Stufe, `cooling_device cur_state > 0` UND `scaling_max_freq == DT-Max` im selben Sample)?**
+
+**NEIN — kein DT-Max-Sawtooth und kein fehlerhaftes Entdrosseln:**
+1. **`cur_state > 0` UND `scaling_max_freq == DT-Max` im selben Sample: `0/120`** auf allen drei Policies (`policy0` DT-Max `1950000`, `policy4` DT-Max `2314000`, `policy6` DT-Max `2530000`). Die `freq_qos`-Schnittmenge `min(user_cap, cpufreq_cooling)` greift lueckenlos.
+2. **Kein Rueckfall auf `cur_state == 0` waehrend der Last:** Sobald der jeweilige Trip erreicht wurde, blieb `cur_state > 0` durchgehend bis Lastende aktiv (`cd2` ab `t = 30 s`, `cd0` ab `t = 60 s`, `cd1` ab `t = 390 s` — jeweils genau `1` `cd == 0 <-> cd > 0`-Uebergang im gesamten 30-Min-Lauf). Samples mit `cd > 0` UND `scaling_max_freq == User-Cap` (`cd0`: `17`, `cd1`: `29`, `cd2`: `1`) treten ausschliesslich bei niedrigen Cooling-States auf, deren OPP-Schwelle noch oberhalb des aktiven `mb007-cpu-cap` liegt (`cd2 <= 3` >= `2236 MHz`, `cd1 <= 4` >= `1898 MHz`, `cd0 <= 5` >= `1300 MHz`).
+3. **Verhalten pro Cluster im thermischen Plateau (`t = 300–1800 s`, `n = 101`):**
+   - **`policy6` (`cpucl2`, `cd2`):** nahezu flach — `93/101` Steady-State-Samples konstant auf `1976000` kHz (`cd2 = 5`), nur `8/101` einen einzelnen OPP-Schritt auf `1820000` kHz (`cd2 = 6`); `0` Spruege `>= 2` OPPs, kein Sawtooth.
+   - **`policy4` (`cpucl1`, `cd1`):** ruhiges 1-Stufen-Band (`1794000` kHz `60/101`, `1898000` kHz `35/101`, `1690000` kHz `6/101`; nur `2` Spruege `>= 2` OPPs bei `t = 1320 s` und `1590 s`).
+   - **`policy0` (`cpucl0`, `cd0`):** ab `t = 1080 s` (Gehaeuse-Durchwaermung, `g3d = 67–68 °C`, `cpucl0 = 83–84 °C` ueber dem `80 °C`-Trip) regelt `step_wise` aktiv ueber mehrere A55-Stufen (`546000–1053000` kHz, kurzzeitig bis `442000` kHz / `cd0 = 12` in `4` Samples; `6` Spruege `>= 2` OPPs zwischen 15 s-Samples, z. B. `t = 1110 s` `949 -> 1300` und `t = 1125 s` `1300 -> 806` kHz). Auch hier faellt `cd0` nie auf `0` und `scaling_max_freq` nie ueber den `1300 MHz`-Cap — es handelt sich um normale `step_wise`-Regelung am `80 °C`-Trip, nicht um einen DT-Max-Sawtooth.
+4. **`schedutil`-Tracking:** `scaling_cur_freq == scaling_max_freq` in `120/120` Samples auf `policy0` und `policy6` sowie `119/120` auf `policy4` (`1` transienter Sample bei `t = 1260 s`: `cur = 1794000`, `max = 1898000` unmittelbar beim Wechsel `cd1: 5 -> 4`).
+
+---
+
+### P3 — `big_hotplug`-Nachweis (`11:19:06–11:19:31 UTC`)
+
+Befund nach stabilem P2-Abschluss (strikt ohne kuenstliche Ueberhitzung / ohne erzwungenen Trip):
+
+1. **Sysfs- und Kernel-Log-Bestandsaufnahme (`11:19:06 UTC`):**
+   - `/sys/devices/system/cpu/cpu6/`: `online` (`-rw-r--r--`), `hotplug/` (`state = 238`), `cpufreq -> ../cpufreq/policy6`, `of_node -> .../cpus/cpu@100`, `supplier:regulator:regulator.33`.
+   - `/sys/devices/system/cpu/cpu6/online` = **`1`**, `cpu7/online` = **`1`**.
+   - `/sys/devices/system/cpu/cpufreq/policy6/affected_cpus` = **`6 7`** (`related_cpus = 6 7`).
+   - `/sys/devices/system/cpu/online` = **`0-7`**, `possible` = **`0-7`**, `present` = **`0-7`**, `offline` = *(leer)*.
+   - `journalctl -b -k | grep -iE "hotplug|big_hotplug|cpu6" | head -20`: liefert ausschliesslich regulaere Boot-Zeilen fuer `CPU6` (`Detected VIPT I-cache on CPU6`, 6× `CPU features: SANITY CHECK`, `CPU6: Booted secondary processor 0x0000000100 [0x531f0030]`, `cpu cpu6: EM: created perf domain`) — **`0` Treffer fuer `hotplug` oder `big_hotplug`**.
+   - `/proc/config.gz`: `CONFIG_HOTPLUG_CPU=y` ist generisch aktiviert (`CONFIG_THERMAL_GOV_STEP_WISE=y`, `CONFIG_CPU_THERMAL=y`, `CONFIG_CPU_FREQ_THERMAL=y`, `CONFIG_EXYNOS_ACPM_THERMAL=y`), jedoch existiert in `/sys/devices/system/cpu/hotplug/states` **kein** Thermal-/TMU-Hotplug-Notifier (nur Standard-States wie `197: soc/exynos-pmu:online`, `203: cpufreq:online`, `238: online`), und `drivers/thermal/samsung/{acpm-tmu.c,exynos_tmu.c}` enthalten **0** Referenzen auf `hotplug`/`cpu_down`/`remove_cpu`/`offline`.
+2. **Tatsaechlich registrierte Bindung fuer Trip 2 (`96 °C`, `big-hotplug`) im laufenden Kernel (`11:19:06–11:19:31 UTC`):**
+   - `/sys/class/thermal/thermal_zone1/` (`cpucl2-thermal`, Governor `step_wise`):
+     - `trip_point_2_temp = 96000` (`96.0 °C`), `trip_point_2_hyst = 5000`, `trip_point_2_type = passive`
+     - `cdev1_trip_point = 2`
+     - `cdev1 -> ../cooling_device2` (`type = cpufreq-cpu6`, `max_state = 18`, `cur_state = 0`)
+   - Live-DT `/proc/device-tree/thermal-zones/cpucl2-thermal/cooling-maps/map1` (Quelle `arch/arm64/boot/dts/exynos/exynos9820-tmu.dtsi:113-144`):
+     - `trip = 0x92` (`big-hotplug`, `96000` mC, `hyst 5000`, `passive`)
+     - `cooling-device = <&cpu6 18 0xffffffff>, <&cpu7 18 0xffffffff>` (DT-Kommentar: `/* TODO: use idle injection instead of downscaling to 520MHz */`).
+3. **Bewertung & BLOCKER-Meldung:**
+   - **BLOCKER (echter CPU-Hotplug-Mechanismus nicht vorhanden):** Trotz des DT-Namens `big_hotplug` ist im laufenden Kernel **kein** thermischer CPU-Hotplug-Mechanismus registriert, der `cpu6`/`cpu7` bei `96 °C` offline schaltet.
+   - **Nachgewiesene Wirkung von `cdev1` auf `policy6` bei `96 °C` (aus Live-Bindung):** `cdev1` ist korrekt und fehlerfrei an `cooling_device2` (`cpufreq-cpu6`, `affected_cpus = 6 7`, `max_state = 18`) gebunden. Beim Erreichen von `96 °C` wuerde `step_wise` ueber `map1` (`lower = 18`, `upper = 18`) `cooling_device2` direkt auf State `18` setzen — d. h. **`policy6` (`cpu6+cpu7`) auf die niedrigste OPP `520000` kHz klemmen**, nicht die Kerne offline nehmen.
+   - **Exakter Stop-Punkt:** `2026-12-01T11:19:31Z` (nach Abschluss der Read-Only-Pruefung von sysfs, `journalctl`, `/proc/device-tree` und Hotplug-States). **Kein Ueberhitzungstest durchgefuehrt.** Die tatsaechliche Ausloesung bei `96 °C` bleibt explizit **`not-measured`** (P2-Maximum war `86.0 °C`, `10.0 °C` unter Trip 2).
+
+---
+
+### P4 — Stabilitaet nach dem Soak (`11:19:57–11:20:28 UTC`)
+
+- **Kernel-Faults (`dmesg`):**
+  - `dmesg | grep -icE "panic|external abort|oops|BUG:|WARNING:|Internal error"` = **`6`** (Rohzaehlung, ausschliesslich die 6 benignen Boot-Zeilen: 5× `ramoops` + 1× `softdog: ... soft_panic=0`).
+  - **Reale Kernel-Faults** (exkl. `ramoops`/`soft_panic=`): **`0`**.
+- **Taint & GPIO-Warnungen:**
+  - `/proc/sys/kernel/tainted` = **`4100`** (unveraendert: `4096` OOT + `4` CPU out-of-spec; `TAINT_WARN`-Bit `512` = `0`).
+  - `journalctl -b -k | grep -c gpiod_get_direction` = **`0`**.
+  - Userspace-Faults waehrend des Soaks (`journalctl -b --since "2026-12-01 10:48:00"` auf `segfault|SIGSEGV|SIGILL|SIGBUS|SIGABRT|coredump|oom-killer`): **`0`**.
+- **Cooling-States & Caps nach Soak:**
+  - `cooling_device0..3/cur_state` = **`0 / 0 / 0 / 0`** (`max_state = 12 / 16 / 18 / 5`).
+  - `scaling_max_freq` sauber auf persistentem Cap: `policy0 = 1300000`, `policy4 = 1898000`, `policy6 = 2236000` kHz; `mb007-cpu-cap.service = active`.
+- **Boot-/Loader-Bestandsaufnahme (nur gelesen, kein Eingriff):**
+  - `/boot/loader/entries/`: unveraendert 3 Eintraege (`pmos-mb007.conf`, `pmos-s10-prod-4335ac7b.conf`, `safemode.conf`).
+  - `/boot/ubootefi.var` (`1232` B) vs. `/boot/ubootefi.var.orig` (`1232` B): `sudo cmp` -> **`rc=0` (identisch)**.
+- **Prozesse (`ps`):**
+  - **`0` haengende Worker oder Zombies aus P2** (`p2_soak.py` / `sha256sum` vollstaendig beendet und ge-reaped).
+  - Hinweis Bestandsaufnahme: `19` vorbestehende Zombie-Prozesse (`[burn]`, `[sleep]`, `[sudo]`, `[pkill]`, `[sh]`, `[xargs]`) unter aelteren `openclaw` `service-child-group-anchor.js`-Elternprozessen (PIDs `15084–25889`, vor Sitzungsbeginn entstanden) wurden nicht angetastet.
+
+### Exakte Stop-Punkte & Explizit `not-measured` (Phase 4)
+
+- **Stop-Punkte (`2026-12-01 UTC`):**
+  - **P1:** `10:46:07Z` (Baseline + Cap-Persistenz + Skript-Audit PASS)
+  - **P2:** `10:48:03Z` (`pre_load`) -> `11:18:03Z` (`completed_1800s`, 1s-Peak `86.0 °C` um `10:56:25Z`, Watchdog nicht ausgeloest) -> `11:18:33Z` (`cooldown +30 s`)
+  - **P3:** `11:19:06Z` (sysfs/`journalctl`) -> `11:19:31Z` (Live-DT/Hotplug-States; **BLOCKER** fuer echtes CPU-Hotplug dokumentiert, kein Ueberhitzungstest)
+  - **P4:** `11:19:57Z – 11:20:28Z` (Post-Soak-Stabilitaet, Boot-Read-Only-Check, Prozess-Audit PASS)
+- **Explizit `not-measured` in Phase 4:**
+  - Live-Ausloesung des `96 °C`-Trips (`big-hotplug` / `cdev1` State `18` -> `520 MHz` auf `policy6`), da `cpucl2` bei `86.0 °C` stabil blieb und kein Ueberhitzungstest zulaessig ist.
+  - Umgebungstemperatur > 30 °C (`max170xx_battery` durchgehend `29.5 °C`), parallele GPU-Volllast (`g3d` blieb bei `<= 68.0 °C`, `cd3 = 0`), Suspend/Resume unter Last, Audio, Debugfs-Reads (`pinctrl`/`gpio`).
