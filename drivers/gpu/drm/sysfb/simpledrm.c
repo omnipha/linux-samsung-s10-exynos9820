@@ -15,6 +15,7 @@
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_state_helper.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_device.h>
@@ -36,6 +37,8 @@
 #define DRIVER_DESC	"DRM driver for simple-framebuffer platform devices"
 #define DRIVER_MAJOR	1
 #define DRIVER_MINOR	0
+
+#define SIMPLEDRM_GAMMA_LUT_SIZE	256
 
 /*
  * Helpers for simplefb
@@ -682,6 +685,11 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	sysfb->fb_mode = drm_sysfb_mode(width, height, width_mm, height_mm);
 	sysfb->fb_format = format;
 	sysfb->fb_pitch = stride;
+	if (format->format == DRM_FORMAT_XRGB8888 ||
+	    format->format == DRM_FORMAT_ARGB8888) {
+		sysfb->fb_gamma_lut_size = SIMPLEDRM_GAMMA_LUT_SIZE;
+		sysfb->fb_sw_gamma_lut = true;
+	}
 
 	drm_dbg(dev, "display mode={" DRM_MODE_FMT "}\n", DRM_MODE_ARG(&sysfb->fb_mode));
 	drm_dbg(dev, "framebuffer format=%p4cc, size=%dx%d, stride=%d byte\n",
@@ -784,6 +792,12 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	if (ret)
 		return ERR_PTR(ret);
 	drm_crtc_helper_add(crtc, &simpledrm_crtc_helper_funcs);
+	if (sysfb->fb_gamma_lut_size) {
+		ret = drm_mode_crtc_set_gamma_size(crtc, sysfb->fb_gamma_lut_size);
+		if (!ret)
+			drm_crtc_enable_color_mgmt(crtc, 0, false,
+						   sysfb->fb_gamma_lut_size);
+	}
 
 	/* Encoder */
 
