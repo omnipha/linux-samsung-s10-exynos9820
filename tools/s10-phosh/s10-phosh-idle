@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""
+s10-phosh-idle - Phosh/Phoc idle-power inspection, no-suspend policy helper,
+and coordinator DPMS blank/wake verifier for Samsung Galaxy S10+ (beyond2lte).
+
+Designed for issue #28 without kernel changes:
+  - Strictly read-only `status` command inspecting GSettings, dconf drift,
+    org.gnome.Mutter.DisplayConfig (PowerSaveMode, Backlight, is-builtin),
+    org.gnome.ScreenSaver, DRM sysfs (dpms/enabled), fb0/blank, /sys/class/backlight,
+    power-profiles-daemon, and wakeup input devices (s6sy761 + gpio-keys).
+  - Opt-in `apply-policy` command configuring Phosh/gsd-power idle timeouts
+    while hard-enforcing the issue #14 scope boundary (no system suspend:
+    sleep-inactive-*-type='nothing', power-button-action='nothing',
+    sm.puri.phosh enable-suspend=false).
+  - Opt-in `blank`, `wake`, and self-recovering `cycle` commands driving
+    Phosh/Phoc DPMS via org.gnome.Mutter.DisplayConfig.PowerSaveMode
+    (zwlr_output_power_v1 -> DRM CRTC disable/enable) because wlr-dpms/wlopm
+    are not installed in the base image.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+PREFERRED_INTERNAL_OUTPUTS = ("DSI-1", "Unknown-1")
+
+# org.gnome.Mutter.DisplayConfig PowerSaveMode enum (MetaPowerSave)
+POWER_SAVE_ON = 0
+POWER_SAVE_STANDBY = 1
+POWER_SAVE_SUSPEND = 2
+POWER_SAVE_OFF = 3
+POWER_SAVE_UNKNOWN = -1
+
+DEFAULT_IDLE_DELAY_SEC = 120
+DEFAULT_IDLE_BRIGHTNESS = 30
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "phosh" / "idle.conf"
+
+# Issue #14 hard boundary: never enable system suspend as part of issue #28.
+NO_SUSPEND_GUARD_SETTINGS: Tuple[Tuple[str, str, str], ...] = (
+    ("org.gnome.settings-daemon.plugins.power", "sleep-inactive-ac-type", "'nothing'"),
+    ("org.gnome.settings-daemon.plugins.power", "sleep-inactive-battery-type", "'nothing'"),
+    ("org.gnome.settings-daemon.plugins.power", "power-button-action", "'nothing'"),
+    ("sm.puri.phosh", "enable-suspend", "false"),
+)
+
+INSPECTED_GSETTINGS: Tuple[Tuple[str, str], ...] = (
+    ("org.gnome.desktop.session", "idle-delay"),
+    ("org.gnome.desktop.screensaver", "idle-activation-enabled"),
+    ("org.gnome.desktop.screensaver", "lock-enabled"),
+    ("org.gnome.settings-daemon.plugins.power", "idle-dim"),
+    ("org.gnome.settings-daemon.plugins.power", "idle-brightness"),
+    ("org.gnome.settings-daemon.plugins.power", "sleep-inactive-ac-type"),
+    ("org.gnome.settings-daemon.plugins.power", "sleep-inactive-battery-type"),
+    ("org.gnome.settings-daemon.plugins.power", "power-button-action"),
+    ("org.gnome.settings-daemon.plugins.power", "power-saver-profile-on-low-battery"),
+    ("sm.puri.phosh", "enable-suspend"),
+    ("sm.puri.phosh.lockscreen", "require-unlock"),
+)
+
+# Expected defaults from /usr/share/glib-2.0/schemas/99_nura_no_lockscreen.gschema.override
+NURA_SCHEMA_DEFAULTS: Dict[str, str] = {
+    "org.gnome.desktop.session idle-delay": "uint32 0",
+    "org.gnome.desktop.screensaver lock-enabled": "false",
+    "sm.puri.phosh.lockscreen require-unlock": "false",
+    "org.gnome.settings-daemon.plugins.power power-button-action": "'nothing'",
+    "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type": "'nothing'",
+    "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type": "'nothing'",
+}
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def default_session_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Return environment with XDG_RUNTIME_DIR, WAYLAND_DISPLAY, and DBUS_SESSION_BUS_ADDRESS."""
+    env = dict(os.environ if base_env is None else base_env)
+    uid = os.getuid()
+    runtime_dir = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("WAYLAND_DISPLAY", "wayland-0")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime_dir}/bus")
+    return env
+
+
+def run_cmd(
+    argv: Sequence[str],
+    env: Optional[Dict[str, str]] = None,
+    check: bool = False,
+    timeout: float = 10.0,
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        list(argv),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=check,
+        timeout=timeout,
+    )
+
+
+def parse_wlr_randr(text: str) -> List[Dict[str, Any]]:
+    """Parse `wlr-randr` text output into a list of output dictionaries."""
+    outputs: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            continue
+        if not raw_line[0].isspace():
+            parts = raw_line.split(" ", 1)
+            name = parts[0].strip()
+            desc = parts[1].strip().strip('"') if len(parts) > 1 else ""
+            current = {
+                "name": name,
+                "description": desc,
+                "enabled": False,
+                "transform": None,
+                "scale": None,
+                "physical_size": None,
+                "current_mode": None,
+            }
+            outputs.append(current)
+            continue
+
+        if current is None:
+            continue
+
+        line = raw_line.strip()
+        if line.startswith("Enabled:"):
+            current["enabled"] = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Transform:"):
+            current["transform"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Scale:"):
+            try:
+                current["scale"] = float(line.split(":", 1)[1].strip())
+            except ValueError:
+                current["scale"] = None
+        elif line.startswith("Physical size:"):
+            current["physical_size"] = line.split(":", 1)[1].strip()
+        elif "(current)" in line or ", current)" in line:
+            current["current_mode"] = line
+
+    return outputs
+
+
+def select_internal_output(outputs: Sequence[Dict[str, Any]], requested: Optional[str] = None) -> Optional[str]:
+    """Select preferred internal connector (DSI-1 over Unknown-1), surviving issue #15 rename."""
+    names = [str(o.get("name", "")) for o in outputs if o.get("name")]
+    if requested:
+        return requested if requested in names or not names else requested
+    for pref in PREFERRED_INTERNAL_OUTPUTS:
+        if pref in names:
+            return pref
+    return names[0] if names else None
+
+
+def parse_busctl_property_int(text: str) -> Optional[int]:
+    """Parse `busctl get-property` integer output such as `i 3`."""
+    m = re.match(r"^\s*[iyunqtx]\s+(-?\d+)\s*$", text.strip())
+    return int(m.group(1)) if m else None
+
+
+def parse_busctl_bool(text: str) -> Optional[bool]:
+    """Parse `busctl call` boolean output such as `b true`."""
+    m = re.match(r"^\s*b\s+(true|false)\s*$", text.strip())
+    if not m:
+        return None
+    return m.group(1) == "true"
+
+
+def parse_dconf_dump(text: str) -> Dict[str, str]:
+    """Parse `dconf dump /` output into `section/key -> value` map."""
+    section = ""
+    entries: Dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip("/")
+            continue
+        if "=" in line and section:
+            key, val = line.split("=", 1)
+            entries[f"{section}/{key.strip()}"] = val.strip()
+    return entries
+
+
+def parse_gsettings_uint(value: Optional[str]) -> Optional[int]:
+    if not value:
+        return None
+    m = re.search(r"(?:^|\s)(\d+)\s*$", value.strip())
+    return int(m.group(1)) if m else None
+
+
+def parse_udev_properties(text: str) -> Dict[str, str]:
+    props: Dict[str, str] = {}
+    for raw_line in text.splitlines():
+        if "=" in raw_line:
+            k, v = raw_line.split("=", 1)
+            props[k.strip()] = v.strip()
+    return props
+
+
+def read_text_file(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def inspect_drm_sysfs(sysfs_root: Path = Path("/sys")) -> Dict[str, Any]:
+    """Read-only inspection of DRM connectors, fb0, and /sys/class/backlight."""
+    connectors: Dict[str, Dict[str, Optional[str]]] = {}
+    drm_dir = sysfs_root / "class" / "drm"
+    if drm_dir.is_dir():
+        for entry in sorted(drm_dir.iterdir()):
+            if "-" not in entry.name or not entry.name.startswith("card"):
+                continue
+            conn_name = entry.name.split("-", 1)[1]
+            connectors[conn_name] = {
+                "sysfs_name": entry.name,
+                "status": read_text_file(entry / "status"),
+                "enabled": read_text_file(entry / "enabled"),
+                "dpms": read_text_file(entry / "dpms"),
+                "modes": read_text_file(entry / "modes"),
+            }
+
+    backlight_dir = sysfs_root / "class" / "backlight"
+    backlights: List[Dict[str, Optional[str]]] = []
+    if backlight_dir.is_dir():
+        for entry in sorted(backlight_dir.iterdir()):
+            backlights.append(
+                {
+                    "name": entry.name,
+                    "type": read_text_file(entry / "type"),
+                    "brightness": read_text_file(entry / "brightness"),
+                    "actual_brightness": read_text_file(entry / "actual_brightness"),
+                    "max_brightness": read_text_file(entry / "max_brightness"),
+                    "bl_power": read_text_file(entry / "bl_power"),
+                }
+            )
+
+    fb0_dir = sysfs_root / "class" / "graphics" / "fb0"
+    fb0 = {
+        "name": read_text_file(fb0_dir / "name"),
+        "blank": read_text_file(fb0_dir / "blank"),
+    }
+
+    return {
+        "connectors": connectors,
+        "backlights": backlights,
+        "fb0": fb0,
+    }
+
+
+def inspect_input_wake_devices(
+    proc_input_path: Path = Path("/proc/bus/input/devices"),
+    runner: Runner = run_cmd,
+) -> Dict[str, Any]:
+    """Read-only inspection of touchscreen (s6sy761) and power-key (gpio-keys) wakeup readiness."""
+    touch: Optional[Dict[str, Any]] = None
+    gpio_keys: Optional[Dict[str, Any]] = None
+
+    text = read_text_file(proc_input_path)
+    if text:
+        blocks = text.split("\n\n")
+        for block in blocks:
+            name_m = re.search(r'^N:\s*Name="([^"]+)"', block, re.MULTILINE)
+            handlers_m = re.search(r"^H:\s*Handlers=(.+)$", block, re.MULTILINE)
+            if not name_m or not handlers_m:
+                continue
+            name = name_m.group(1)
+            handlers = handlers_m.group(1).split()
+            ev = next((h for h in handlers if h.startswith("event")), None)
+            devnode = f"/dev/input/{ev}" if ev else None
+            if name == "s6sy761":
+                touch = {"name": name, "devnode": devnode, "handlers": handlers}
+            elif name == "gpio-keys":
+                gpio_keys = {"name": name, "devnode": devnode, "handlers": handlers}
+
+    if gpio_keys and gpio_keys.get("devnode"):
+        try:
+            cp = runner(["udevadm", "info", "-q", "property", "-n", gpio_keys["devnode"]])
+            if cp.returncode == 0:
+                props = parse_udev_properties(cp.stdout)
+                wakeup_overrides = {
+                    k: v for k, v in sorted(props.items()) if k.startswith("GM_WAKEUP_KEY_")
+                }
+                # gmobile defaults all keys to wakeup=1 unless GM_WAKEUP_KEY_DEFAULT=0 or GM_WAKEUP_KEY_116=0
+                default_wake = props.get("GM_WAKEUP_KEY_DEFAULT", "1") != "0"
+                key_power_wake = props.get("GM_WAKEUP_KEY_116", "1" if default_wake else "0") != "0"
+                gpio_keys["wakeup_overrides"] = wakeup_overrides
+                gpio_keys["key_power_is_wakeup"] = key_power_wake
+                gpio_keys["power_switch_tag"] = "power-switch" in props.get("TAGS", "")
+        except OSError:
+            pass
+
+    return {"touchscreen": touch, "gpio_keys": gpio_keys}
+
+
+def check_no_suspend_guard(gsettings_map: Dict[str, str]) -> Tuple[bool, List[str]]:
+    """Verify issue #14 scope boundary: system suspend must remain disabled."""
+    violations: List[str] = []
+    for schema, key, expected in NO_SUSPEND_GUARD_SETTINGS:
+        full_key = f"{schema} {key}"
+        actual = gsettings_map.get(full_key)
+        if actual != expected:
+            violations.append(f"{full_key}={actual!r} (expected {expected!r})")
+    return (len(violations) == 0, violations)
+
+
+def detect_dconf_drift(gsettings_map: Dict[str, str], dconf_map: Dict[str, str]) -> List[str]:
+    """Identify user dconf entries that diverge from Nura schema defaults."""
+    drifts: List[str] = []
+    for full_key, expected in NURA_SCHEMA_DEFAULTS.items():
+        actual = gsettings_map.get(full_key)
+        if actual is not None and actual != expected:
+            drifts.append(f"{full_key}: effective={actual} vs schema-default={expected}")
+    if "org/gnome/desktop/session/idle-delay" in dconf_map:
+        val = dconf_map["org/gnome/desktop/session/idle-delay"]
+        if val != "uint32 0":
+            drifts.append(f"dconf user override: org/gnome/desktop/session/idle-delay={val}")
+    return drifts
+
+
+def compute_capabilities(
+    sysfs_info: Dict[str, Any],
+    power_save_mode: Optional[int],
+    gsettings_map: Dict[str, str],
+) -> Dict[str, Any]:
+    """Summarize what idle-power stages are supported on the current kernel/userspace."""
+    connectors = sysfs_info.get("connectors", {})
+    backlights = sysfs_info.get("backlights", [])
+    has_backlight = len(backlights) > 0
+    has_native_dsi = any(name.startswith("DSI-") for name in connectors)
+    has_simpledrm = (sysfs_info.get("fb0", {}).get("name") == "simpledrmdrmfb") or (
+        "Unknown-1" in connectors and not has_native_dsi
+    )
+    suspend_guard_ok, suspend_violations = check_no_suspend_guard(gsettings_map)
+    idle_delay_sec = parse_gsettings_uint(gsettings_map.get("org.gnome.desktop.session idle-delay"))
+
+    return {
+        "userspace_dpms_blank_available": power_save_mode is not None,
+        "software_black_blank_only": has_simpledrm and not has_native_dsi,
+        "hardware_backlight_dim_available": has_backlight,
+        "hardware_panel_poweroff_available": has_native_dsi,
+        "idle_timer_enabled": (idle_delay_sec is not None and idle_delay_sec > 0),
+        "idle_delay_seconds": idle_delay_sec,
+        "suspend_disabled_guard_ok": suspend_guard_ok,
+        "suspend_guard_violations": suspend_violations,
+        "blocked_on": {
+            "dimming": None if has_backlight else "issue #7 (no /sys/class/backlight device)",
+            "panel_power_off": None if has_native_dsi else "issue #15 (simpledrm only zeroes framebuffer RAM)",
+            "system_suspend": "issue #14 (explicitly out of scope; kept disabled)",
+        },
+    }
+
+
+def read_status(
+    env: Optional[Dict[str, str]] = None,
+    sysfs_root: Path = Path("/sys"),
+    proc_input_path: Path = Path("/proc/bus/input/devices"),
+    runner: Runner = run_cmd,
+) -> Dict[str, Any]:
+    """Collect full read-only idle-power status without modifying any setting."""
+    senv = default_session_env(env)
+
+    gsettings_map: Dict[str, str] = {}
+    for schema, key in INSPECTED_GSETTINGS:
+        try:
+            cp = runner(["gsettings", "get", schema, key], env=senv)
+            if cp.returncode == 0:
+                gsettings_map[f"{schema} {key}"] = cp.stdout.strip()
+        except OSError:
+            pass
+
+    dconf_map: Dict[str, str] = {}
+    try:
+        cp = runner(["dconf", "dump", "/"], env=senv)
+        if cp.returncode == 0:
+            dconf_map = parse_dconf_dump(cp.stdout)
+    except OSError:
+        pass
+
+    power_save_mode: Optional[int] = None
+    try:
+        cp = runner(
+            [
+                "busctl",
+                "--user",
+                "get-property",
+                "org.gnome.Mutter.DisplayConfig",
+                "/org/gnome/Mutter/DisplayConfig",
+                "org.gnome.Mutter.DisplayConfig",
+                "PowerSaveMode",
+            ],
+            env=senv,
+        )
+        if cp.returncode == 0:
+            power_save_mode = parse_busctl_property_int(cp.stdout)
+    except OSError:
+        pass
+
+    screensaver_active: Optional[bool] = None
+    try:
+        cp = runner(
+            [
+                "busctl",
+                "--user",
+                "call",
+                "org.gnome.ScreenSaver",
+                "/org/gnome/ScreenSaver",
+                "org.gnome.ScreenSaver",
+                "GetActive",
+            ],
+            env=senv,
+        )
+        if cp.returncode == 0:
+            screensaver_active = parse_busctl_bool(cp.stdout)
+    except OSError:
+        pass
+
+    wlr_outputs: List[Dict[str, Any]] = []
+    try:
+        cp = runner(["wlr-randr"], env=senv)
+        if cp.returncode == 0:
+            wlr_outputs = parse_wlr_randr(cp.stdout)
+    except OSError:
+        pass
+
+    power_profile: Optional[str] = None
+    try:
+        cp = runner(["powerprofilesctl", "get"], env=senv)
+        if cp.returncode == 0:
+            power_profile = cp.stdout.strip()
+    except OSError:
+        pass
+
+    sysfs_info = inspect_drm_sysfs(sysfs_root=sysfs_root)
+    input_info = inspect_input_wake_devices(proc_input_path=proc_input_path, runner=runner)
+    drifts = detect_dconf_drift(gsettings_map, dconf_map)
+    capabilities = compute_capabilities(sysfs_info, power_save_mode, gsettings_map)
+
+    return {
+        "gsettings": gsettings_map,
+        "dconf_drift": drifts,
+        "dbus": {
+            "power_save_mode": power_save_mode,
+            "screensaver_active": screensaver_active,
+            "power_profile": power_profile,
+        },
+        "wlr_randr": wlr_outputs,
+        "selected_output": select_internal_output(wlr_outputs),
+        "sysfs": sysfs_info,
+        "input_wake": input_info,
+        "capabilities": capabilities,
+    }
+
+
+def build_policy_commands(
+    idle_delay: int = DEFAULT_IDLE_DELAY_SEC,
+    idle_brightness: int = DEFAULT_IDLE_BRIGHTNESS,
+    enable_power_saver: bool = False,
+) -> List[List[str]]:
+    """Build exact gsettings / powerprofilesctl commands enforcing no-suspend guard."""
+    if idle_delay < 0:
+        raise ValueError("idle_delay must be >= 0")
+    if not (0 <= idle_brightness <= 100):
+        raise ValueError("idle_brightness must be between 0 and 100")
+
+    idle_enabled = "true" if idle_delay > 0 else "false"
+    cmds: List[List[str]] = [
+        ["gsettings", "set", "org.gnome.desktop.session", "idle-delay", str(idle_delay)],
+        ["gsettings", "set", "org.gnome.desktop.screensaver", "idle-activation-enabled", idle_enabled],
+        ["gsettings", "set", "org.gnome.desktop.screensaver", "lock-enabled", "false"],
+        ["gsettings", "set", "sm.puri.phosh.lockscreen", "require-unlock", "false"],
+        ["gsettings", "set", "org.gnome.settings-daemon.plugins.power", "idle-dim", "true"],
+        ["gsettings", "set", "org.gnome.settings-daemon.plugins.power", "idle-brightness", str(idle_brightness)],
+        ["gsettings", "set", "org.gnome.settings-daemon.plugins.power", "power-saver-profile-on-low-battery", "true"],
+    ]
+
+    # Always enforce issue #14 scope boundary (no system suspend).
+    for schema, key, value in NO_SUSPEND_GUARD_SETTINGS:
+        cmds.append(["gsettings", "set", schema, key, value])
+
+    if enable_power_saver:
+        cmds.append(["powerprofilesctl", "set", "power-saver"])
+
+    return cmds
+
+
+def set_power_save_mode(
+    mode: int,
+    env: Optional[Dict[str, str]] = None,
+    dry_run: bool = False,
+    runner: Runner = run_cmd,
+) -> List[List[str]]:
+    """Set Phosh/Mutter DisplayConfig PowerSaveMode (0=ON, 3=OFF) via D-Bus."""
+    if mode not in (POWER_SAVE_ON, POWER_SAVE_STANDBY, POWER_SAVE_SUSPEND, POWER_SAVE_OFF):
+        raise ValueError(f"Unsupported PowerSaveMode: {mode}")
+
+    senv = default_session_env(env)
+    cmds: List[List[str]] = [
+        [
+            "busctl",
+            "--user",
+            "set-property",
+            "org.gnome.Mutter.DisplayConfig",
+            "/org/gnome/Mutter/DisplayConfig",
+            "org.gnome.Mutter.DisplayConfig",
+            "PowerSaveMode",
+            "i",
+            str(mode),
+        ]
+    ]
+    if mode == POWER_SAVE_ON:
+        cmds.append(
+            [
+                "busctl",
+                "--user",
+                "call",
+                "org.gnome.ScreenSaver",
+                "/org/gnome/ScreenSaver",
+                "org.gnome.ScreenSaver",
+                "SetActive",
+                "b",
+                "false",
+            ]
+        )
+
+    if not dry_run:
+        for cmd in cmds:
+            cp = runner(cmd, env=senv)
+            if cp.returncode != 0:
+                raise RuntimeError(f"Command failed ({cp.returncode}): {' '.join(cmd)}: {cp.stderr.strip()}")
+
+    return cmds
+
+
+def run_blank_wake_cycle(
+    duration_sec: float = 5.0,
+    env: Optional[Dict[str, str]] = None,
+    dry_run: bool = False,
+    sysfs_root: Path = Path("/sys"),
+    proc_input_path: Path = Path("/proc/bus/input/devices"),
+    runner: Runner = run_cmd,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> Dict[str, Any]:
+    """
+    Self-recovering coordinator test: blank via PowerSaveMode=3, verify DPMS Off,
+    wait `duration_sec`, and ALWAYS restore PowerSaveMode=0 in a `finally` block.
+    """
+    if duration_sec < 0:
+        raise ValueError("duration_sec must be >= 0")
+
+    before = read_status(env=env, sysfs_root=sysfs_root, proc_input_path=proc_input_path, runner=runner)
+    blank_cmds: List[List[str]] = []
+    wake_cmds: List[List[str]] = []
+    during: Optional[Dict[str, Any]] = None
+    after: Optional[Dict[str, Any]] = None
+
+    try:
+        blank_cmds = set_power_save_mode(POWER_SAVE_OFF, env=env, dry_run=dry_run, runner=runner)
+        if not dry_run and duration_sec > 0:
+            sleeper(min(1.0, duration_sec))
+        during = read_status(env=env, sysfs_root=sysfs_root, proc_input_path=proc_input_path, runner=runner)
+        if not dry_run and duration_sec > 1.0:
+            sleeper(duration_sec - 1.0)
+    finally:
+        # Always attempt wake so the panel never stays dark on error or interrupt.
+        wake_cmds = set_power_save_mode(POWER_SAVE_ON, env=env, dry_run=dry_run, runner=runner)
+        if not dry_run:
+            sleeper(0.5)
+        after = read_status(env=env, sysfs_root=sysfs_root, proc_input_path=proc_input_path, runner=runner)
+
+    return {
+        "dry_run": dry_run,
+        "duration_sec": duration_sec,
+        "blank_commands": blank_cmds,
+        "wake_commands": wake_cmds,
+        "before": before,
+        "during": during,
+        "after": after,
+    }
+
+
+def load_idle_config(path: Path = DEFAULT_CONFIG_PATH) -> Dict[str, str]:
+    """Load simple key=value config file (~/.config/phosh/idle.conf)."""
+    cfg: Dict[str, str] = {}
+    text = read_text_file(path)
+    if not text:
+        return cfg
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        cfg[k.strip()] = v.strip()
+    return cfg
+
+
+def format_status_human(status: Dict[str, Any]) -> str:
+    caps = status["capabilities"]
+    dbus = status["dbus"]
+    sysfs = status["sysfs"]
+    lines = [
+        "=== Phosh Idle Power Status (read-only) ===",
+        f"Selected output        : {status['selected_output'] or 'none'}",
+        f"DisplayConfig PowerSave: {dbus['power_save_mode']} (0=ON, 3=OFF)",
+        f"ScreenSaver Active     : {dbus['screensaver_active']}",
+        f"Power Profile          : {dbus['power_profile']}",
+        f"fb0                    : name={sysfs['fb0']['name']} blank={sysfs['fb0']['blank']}",
+        f"Backlight devices      : {len(sysfs['backlights'])}",
+    ]
+    for conn, info in sysfs["connectors"].items():
+        lines.append(
+            f"DRM connector {conn:<10}: status={info['status']} enabled={info['enabled']} dpms={info['dpms']}"
+        )
+    touch = status["input_wake"].get("touchscreen")
+    keys = status["input_wake"].get("gpio_keys")
+    if touch:
+        lines.append(f"Touchscreen            : {touch['name']} ({touch['devnode']})")
+    if keys:
+        lines.append(
+            f"Wake keys              : {keys['name']} ({keys['devnode']}) KEY_POWER_wakeup={keys.get('key_power_is_wakeup')}"
+        )
+    lines.append(f"Idle delay (s)         : {caps['idle_delay_seconds']} (enabled={caps['idle_timer_enabled']})")
+    lines.append(f"Suspend-off guard (#14): {'OK' if caps['suspend_disabled_guard_ok'] else 'VIOLATION'}")
+    for v in caps["suspend_guard_violations"]:
+        lines.append(f"  ! {v}")
+    if status["dconf_drift"]:
+        lines.append("dconf drift vs schema  :")
+        for d in status["dconf_drift"]:
+            lines.append(f"  - {d}")
+    lines.append("Capabilities           :")
+    lines.append(f"  - Userspace DPMS blank : {caps['userspace_dpms_blank_available']}")
+    lines.append(f"  - Software black only  : {caps['software_black_blank_only']}")
+    lines.append(f"  - Hardware dimming     : {caps['hardware_backlight_dim_available']} ({caps['blocked_on']['dimming'] or 'ready'})")
+    lines.append(f"  - Hardware panel off   : {caps['hardware_panel_poweroff_available']} ({caps['blocked_on']['panel_power_off'] or 'ready'})")
+    return "\n".join(lines)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="s10-phosh-idle",
+        description="Inspect and manage Phosh/Phoc idle power on beyond2lte (no-suspend, issue #28).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Read-only inspection of Phosh/Phoc idle & DRM power state")
+    p_status.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_apply = sub.add_parser("apply-policy", help="Apply no-suspend Phosh idle policy via gsettings")
+    p_apply.add_argument("--idle-delay", type=int, default=None, help="Idle delay in seconds (0 disables idle blanking)")
+    p_apply.add_argument("--idle-brightness", type=int, default=None, help="Dim brightness percentage (0..100)")
+    p_apply.add_argument("--power-saver", action="store_true", help="Also request power-profiles-daemon power-saver")
+    p_apply.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="Optional idle.conf file")
+    p_apply.add_argument("--dry-run", action="store_true", help="Print commands without executing")
+
+    p_blank = sub.add_parser("blank", help="Turn display off via DisplayConfig PowerSaveMode=3")
+    p_blank.add_argument("--dry-run", action="store_true", help="Print commands without executing")
+
+    p_wake = sub.add_parser("wake", help="Restore display via DisplayConfig PowerSaveMode=0")
+    p_wake.add_argument("--dry-run", action="store_true", help="Print commands without executing")
+
+    p_cycle = sub.add_parser("cycle", help="Self-recovering DPMS Off -> wait -> DPMS On test")
+    p_cycle.add_argument("--duration", type=float, default=5.0, help="Seconds to stay blanked before waking")
+    p_cycle.add_argument("--dry-run", action="store_true", help="Print commands without executing")
+    p_cycle.add_argument("--json", action="store_true", help="Output JSON")
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "status":
+        st = read_status()
+        if args.json:
+            print(json.dumps(st, indent=2, sort_keys=True))
+        else:
+            print(format_status_human(st))
+        return 0
+
+    if args.command == "apply-policy":
+        cfg = load_idle_config(args.config)
+        idle_delay = args.idle_delay if args.idle_delay is not None else int(cfg.get("idle_delay", DEFAULT_IDLE_DELAY_SEC))
+        idle_brightness = (
+            args.idle_brightness
+            if args.idle_brightness is not None
+            else int(cfg.get("idle_brightness", DEFAULT_IDLE_BRIGHTNESS))
+        )
+        enable_power_saver = args.power_saver or cfg.get("power_saver", "false").lower() in ("1", "true", "yes")
+        cmds = build_policy_commands(
+            idle_delay=idle_delay,
+            idle_brightness=idle_brightness,
+            enable_power_saver=enable_power_saver,
+        )
+        senv = default_session_env()
+        for cmd in cmds:
+            if args.dry_run:
+                print(" ".join(cmd))
+            else:
+                cp = run_cmd(cmd, env=senv)
+                if cp.returncode != 0:
+                    print(f"ERROR: {' '.join(cmd)}: {cp.stderr.strip()}", file=sys.stderr)
+                    return cp.returncode
+        return 0
+
+    if args.command == "blank":
+        cmds = set_power_save_mode(POWER_SAVE_OFF, dry_run=args.dry_run)
+        if args.dry_run:
+            for cmd in cmds:
+                print(" ".join(cmd))
+        return 0
+
+    if args.command == "wake":
+        cmds = set_power_save_mode(POWER_SAVE_ON, dry_run=args.dry_run)
+        if args.dry_run:
+            for cmd in cmds:
+                print(" ".join(cmd))
+        return 0
+
+    if args.command == "cycle":
+        res = run_blank_wake_cycle(duration_sec=args.duration, dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        else:
+            print("Blank commands:", [" ".join(c) for c in res["blank_commands"]])
+            print("Wake commands :", [" ".join(c) for c in res["wake_commands"]])
+            if res["after"]:
+                print(format_status_human(res["after"]))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
