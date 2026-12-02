@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Periodic unattended Bluetooth recovery health check timer on beyond2lte
+
+[Timer]
+OnBootSec=12min
+OnUnitActiveSec=10min
+Unit=beyond2lte-bt-health.service
+
+[Install]
+WantedBy=timers.target
