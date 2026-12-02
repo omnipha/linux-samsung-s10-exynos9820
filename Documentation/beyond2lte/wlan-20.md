@@ -572,3 +572,48 @@ tools and the beyond1lte DTS only), so no sixth soak adds information.
 24 h observation on `84a2f739` restarts after the return reboot (one-shot
 uptime does not count toward it) — verdict is **not** claimed before it
 completes.
+
+## 12. Sixth Confirmation Soak on `7.2.0-rc2-g4b1096ac3a6a` (2026-12-02, Measured)
+
+One-shot kernel `7.2.0-rc2-g4b1096ac3a6a` (origin/main `4b1096ac3a`, PR #153,
+ultra-wide camera Part 3 + S5K2L4 binding fix; contains PR #124 via `5d2f7ac6e`),
+booted `12:35:11 UTC` as `LoaderEntryOneShot=pmos-mb007.conf`; production
+default `84a2f739` untouched. Soak window `12:35:30–13:35:30 UTC` (61 samples,
+3600 s, interval 60 s). Raw data (device-local): `/home/user/soak-20/`
+(`summary.txt`, `soak.csv` preserved).
+
+### 12.1 Regulatory Pre/Post-Check
+
+- `iw reg get` pre-soak and post-soak: `global` and `phy#0` both
+  `country DE: DFS-ETSI` with the full 5150–6425 MHz ETSI power table —
+  sixth live confirmation of PR #124.
+
+### 12.2 60-Minute Soak
+
+- **Association:** 61/61 samples associated, `connected_time` monotonically
+  rising, the entire run on 5 GHz ch 124 (`5620 MHz`, VHT80), signal
+  -72…-69 dBm; RX bitrate up to 612 MBit/s, TX up to 408 MBit/s. **Zero
+  disconnect events, zero reassociations.**
+- **Ping:** gateway 60/61 and WAN 60/61 samples OK; the two lost samples are
+  different, non-adjacent seconds (`12:42:30Z` gateway timeout, `12:59:30Z`
+  WAN timeout), association flag stayed 1, no brcmfmac/driver event at those
+  timestamps — 1.6 % single-sample WAN/gateway loss in each case, zero
+  client- or driver-initiated drops.
+- **Cleanest run so far:** dmesg delta 592 lines contains **zero**
+  brcmfmac/cfg80211/PCIe/AER lines; brcmfmac line count unchanged 5→5; PCIe
+  AER rootport + endpoint totals **0** in all 61 samples and post-soak;
+  the single brcmfmac pktid warning from §11 did **not** recur.
+- **Counters:** `wlan0` RX errors delta **0**, TX errors delta **0**, RX
+  drops +3527, station `tx failed` +480 (no throughput impact), `tainted`
+  unchanged `4612`, same `boot_id`, `ubootefi.var` unchanged.
+- **Throughput after soak:** iperf3 downlink TCP `-R` 15 s =
+  **136 Mbit/s** (Clouvider Frankfurt, 2 retransmits); uplink refused again
+  (remote endpoint), uplink ceiling remains 44–46 MBit/s per §7–§10.
+
+### 12.3 Conclusion
+
+PR #124 + DE/5 GHz + 60-min soak are now measured on **six** kernels
+(§7–§12). Soak #6 is the cleanest (no brcmfmac lines, no reassociation).
+#20 stays open only for the owner decision on the production default; the
+24 h observation verdict on `84a2f739` is **not** claimed before it completes
+(earliest `2026-12-02 14:40 UTC`).
