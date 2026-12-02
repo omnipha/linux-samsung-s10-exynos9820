@@ -1,0 +1,95 @@
+{
+  "name" : "$device",
+  "parent-name" : "default",
+  "profiles" : [
+    {
+      "name" : "quiet",
+      "feedbacks" : [
+        {
+          "event-name" : "alarm-clock-elapsed",
+          "type"       : "VibraPeriodic",
+          "magnitude"  : 0.75,
+          "duration"   : 1000
+        },
+        {
+          "event-name" : "bell-terminal",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.5 ],
+          "durations"  : [ 80 ]
+        },
+        {
+          "event-name" : "button-pressed",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.25 ],
+          "durations"  : [ 15 ]
+        },
+        {
+          "event-name" : "button-released",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.25 ],
+          "durations"  : [ 12 ]
+        },
+        {
+          "event-name" : "key-pressed",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.25 ],
+          "durations"  : [ 15 ]
+        },
+        {
+          "event-name" : "key-released",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.25 ],
+          "durations"  : [ 12 ]
+        },
+        {
+          "event-name" : "message-new-cellbroadcast",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 1.0, 0.0 ],
+          "durations"  : [ 200, 200 ]
+        },
+        {
+          "event-name" : "message-new-instant",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.5 ],
+          "durations"  : [ 150 ]
+        },
+        {
+          "event-name" : "message-sent-instant",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.25 ],
+          "durations"  : [ 40 ]
+        },
+        {
+          "event-name" : "notification-new-generic",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.5, 0.0, 0.5 ],
+          "durations"  : [ 50, 200, 50 ]
+        },
+        {
+          "event-name" : "phone-incoming-call",
+          "type"       : "VibraPeriodic",
+          "magnitude"  : 0.75,
+          "duration"   : 1000
+        },
+        {
+          "event-name" : "theme-demo",
+          "type"       : "VibraPeriodic",
+          "magnitude"  : 0.75,
+          "duration"   : 1000
+        },
+        {
+          "event-name" : "timeout-completed",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.5 ],
+          "durations"  : [ 100 ]
+        },
+        {
+          "event-name" : "window-close",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.25 ],
+          "durations"  : [ 25 ]
+        }
+      ]
+    }
+  ]
+}
