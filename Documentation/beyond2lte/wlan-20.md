@@ -462,3 +462,60 @@ Regulatory fix (PR #124) + DE/5 GHz verification + 60-min soak with
 (§7 `g936fcda04c5f`, §8 `g9655a1cd8375`, §9 `g38b0e16cdc9c`). All WLAN work
 items of #20 are complete; the issue stays open pending the owner's decision
 on the production default.
+
+---
+
+## 10. Confirmation Soak on `7.2.0-rc2-g4b3dd2b0a7e9` (2026-12-02, Measured)
+
+One-shot kernel `7.2.0-rc2-g4b3dd2b0a7e9` built from origin/main `4b3dd2b0a`
+(contains PR #124 regulatory fix and everything through #13/#142/#143), booted
+as `LoaderEntryOneShot=pmos-mb007.conf` at `06:59 UTC`; `beyond2lte-bt-setup`
+failed at boot (see bluetooth-19.md §9) and was recovered live. Production
+default `84a2f739` remained untouched. Soak window
+`07:00:12–08:00:13 UTC` (61 samples, 3601 s, interval 60 s).
+Raw data (device-local): `/home/user/soak-20/` (`summary-g4b3dd2b0a7e9.txt`;
+the CSV was lost to a supervisor-side overwrite after the run — all numbers
+below were read from the 61 live samples before that).
+
+### 10.1 Regulatory Pre-Check
+
+- `iw reg get` pre-soak and post-soak: `global` and `phy#0` both
+  `country DE: DFS-ETSI`, full 5150–6425 MHz ETSI power table — PR #124
+  verified live on this kernel for the fourth time.
+
+### 10.2 60-Minute Soak
+
+- **Association:** 61/61 samples connected on 5 GHz ch 124 (`5620 MHz`,
+  VHT80, DFS), `connected_time` monotonic 13 s -> 1465 s except AP-initiated
+  band-steers.
+- **AP band-steers, not client disconnects:** 4 `connected_time` resets
+  (`07:19`, `07:21`, `07:32`, `07:37 UTC`), each immediately re-associated;
+  at two of them the AP steered to its 2.4 GHz cell (`2472 MHz`, 2–3 samples,
+  -65…-67 dBm) and back to 5 GHz ch 124. **WAN ping 61/61 OK, LAN gateway
+  61/61 OK — 0 % loss, no simultaneous outage, 0 true drop events** (same
+  band-steer pattern as §8, AP-side, no brcmfmac error).
+- **Signal:** -73 to -70 dBm on 5 GHz (post-soak -69 dBm); RX bitrate
+  408–432 MBit/s, TX 288–360 MBit/s (2472 MHz samples: 137–206 MBit/s RX).
+- **Counters:** `wlan0` RX errors **0**, RX drops 0, TX errors **0**, TX
+  drops 0, station `tx failed` max +51 over the whole run (no retransmit
+  storm); PCIe AER rootport + endpoint **0/0/0** across all 61 samples and
+  post-soak; `dmesg` delta 529 lines, **0 brcmfmac/cfg80211/AER/pcieport
+  lines** (total stays at the 5 boot lines), 0 warnings, 0 oopses,
+  `tainted` unchanged `4612`, same `boot_id` (no reboot).
+- **Throughput after soak (iperf3, 5 GHz ch 124 attached):** downlink TCP
+  `-R` 10 s = **303 Mbits/sec receiver** (324 sender, Leaseweb Amsterdam
+  endpoint; the usual Clouvider Frankfurt endpoint was saturated server-side
+  — "server is busy" across ~5 retries), uplink 15 s = **45.6 Mbits/sec
+  sender** (44.0 receiver), consistent with §7–§9 WAN ceiling.
+- **Post-run integrity:** loader 4 files on disk = the 3 permanent entries
+  plus `safemode.conf`, untouched; `ubootefi.var == .orig` (`cmp rc=0`);
+  production default entry not modified; `s10-gnss-return.timer` armed
+  (next 10:00:48 UTC, marker present) for the return reboot.
+
+### 10.3 Issue #20 Status
+
+PR #124 + DE/5 GHz verification + 60-min soak are now measured on **four**
+kernels (§7 `g936fcda04c5f`, §8 `g9655a1cd8375`, §9 `g38b0e16cdc9c`,
+§10 `g4b3dd2b0a7e9`). #20 remains open only for the owner decision on the
+production default; the 24 h observation verdict on `84a2f739` is due
+`2026-12-02 14:40 UTC` and is not yet claimed.
