@@ -1,0 +1,86 @@
+#!/bin/sh
+# Prepared manual/on-boot capture helper for the rear ultra-wide S5K3P9 sensor on beyond2lte.
+#
+# Loads the camera modules, verifies that s5k3p9 and CSIS1
+# (17040000.camera-csis) bound cleanly, and captures one raw 2304x1728 frame
+# to /root/s5k3p9-frame.raw while logging statistics and SHA-256 to
+# /root/s5k3p9-capture.log.  Does not modify bootloader state.
+#
+# SPDX-License-Identifier: GPL-2.0
+
+LOG=${S5K3P9_LOG:-/root/s5k3p9-capture.log}
+BIN=${S5K3P9_BIN:-/usr/local/bin/s5k3p9-capture}
+
+exec >>"$LOG" 2>&1
+
+echo "=== $(date -u '+%F %T') s5k3p9 capture start ==="
+uname -r
+
+for m in mux-gpio s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-cis-clock s5k-cis exynos9820-csis; do
+    echo "--- modprobe $m"
+    modprobe "$m"
+    echo "    rc=$?"
+done
+
+# s5k-cis loads samsung/s10/s5k3p9.s5k with request_firmware_direct(): if the
+# initramfs did not bundle the table, reload s5k-cis once rootfs /lib/firmware
+# is mounted.
+has_s5k3p9() {
+    grep -q '^s5k3p9 ' /sys/class/video4linux/v4l-subdev*/name 2>/dev/null
+}
+
+if ! has_s5k3p9; then
+    sleep 2
+    if ! has_s5k3p9; then
+        echo "--- s5k3p9 subdev missing, reloading s5k-cis"
+        modprobe -r s5k-cis
+        echo "    remove rc=$?"
+        modprobe s5k-cis
+        echo "    reload rc=$?"
+    fi
+fi
+
+echo "--- video4linux nodes"
+for n in /sys/class/video4linux/*; do
+    [ -e "$n/name" ] || continue
+    dev=$(basename "$(readlink -f "$n/device" 2>/dev/null)" 2>/dev/null)
+    echo "    $(basename "$n"): $(cat "$n/name") [dev=$dev]"
+done
+
+echo "--- dmesg camera lines"
+dmesg | grep -iE "s5k|csis|s2mpb|isppre|camera|cis3" | tail -50
+
+if [ ! -x "$BIN" ]; then
+    echo "FAIL: $BIN missing"
+    exit 1
+fi
+
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    if has_s5k3p9; then
+        break
+    fi
+    echo "--- waiting for s5k3p9 subdev ($i)"
+    sleep 2
+done
+
+# 2304x1728 fits in 60 MiB CMA (4 x 7.59 MiB + 7.59 MiB scratch = ~38.0 MiB).
+# For 2304x1728: frame_length=1832, exposure range [7, 1824],
+# analogue gain [32, 512].
+export S5K3P9_SKIP=${S5K3P9_SKIP:-3}
+export S5K3P9_EXPOSURE=${S5K3P9_EXPOSURE:-1824}
+export S5K3P9_GAIN=${S5K3P9_GAIN:-512}
+
+"$BIN" --check-only
+check_rc=$?
+echo "=== check-only rc=$check_rc ==="
+if [ $check_rc -ne 0 ]; then
+    exit $check_rc
+fi
+
+"$BIN" /root/s5k3p9-frame.raw 2304 1728 4
+rc=$?
+echo "=== capture rc=$rc ==="
+
+dmesg | grep -iE "s5k|csis|s2mpb|isppre|camera|cis3" | tail -40
+echo "=== $(date -u '+%F %T') s5k3p9 capture end ==="
+exit $rc
