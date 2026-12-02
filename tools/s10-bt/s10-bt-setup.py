@@ -88,7 +88,30 @@ DEFAULT_FW_NAMES = (
 BT_DRIVER_NAME = "hci_uart_bcm"
 BT_OF_COMPAT = "brcm,bcm4329-bt"
 
+DEFAULT_APPLY_ATTEMPTS = 3
+DEFAULT_FALLBACK_APPLY_ATTEMPTS = 2
+DEFAULT_ATTEMPT_TIMEOUT = 45.0
+DEFAULT_POLL_INTERVAL = 0.25
+# Keep total setup runtime strictly below beyond2lte-bt-setup.service
+# TimeoutStartSec=600 (60 s safety headroom).
+DEFAULT_SETUP_BUDGET = 540.0
+FALLBACK_RESERVE_SECONDS = 120.0
+MIN_FALLBACK_BUDGET = 15.0
+
 BDADDR_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+class MgmtIndexUnavailableError(TimeoutError):
+    """Raised when an HCI MGMT index remains unavailable (HCI_SETUP/HCI_CONFIG, status 0x11)."""
+
+
+class BdaddrApplyError(RuntimeError):
+    """Raised when apply_public_bdaddr exhausts all attempts."""
+
+    def __init__(self, message: str, last_exc=None, mgmt_unavailable: bool = False):
+        super().__init__(message)
+        self.last_exc = last_exc
+        self.mgmt_unavailable = mgmt_unavailable
 
 
 def log(msg: str) -> None:
@@ -366,16 +389,25 @@ class MgmtClient:
         return status
 
 
+def _effective_timeout(base_timeout: float, deadline) -> float:
+    if deadline is None:
+        return base_timeout
+    return max(0.0, min(base_timeout, deadline - time.monotonic()))
+
+
 def wait_read_info(mgmt, index: int, timeout: float = 8.0, poll_interval: float = 0.25) -> dict:
     """Wait until MGMT_OP_READ_INFO succeeds (tolerating transient HCI_SETUP/HCI_CONFIG)."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + max(0.0, timeout)
     while True:
         info = mgmt.read_info(index, allow_transient=True)
         if info is not None:
             return info
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"hci{index} remained unavailable on MGMT (HCI_SETUP/HCI_CONFIG)")
-        time.sleep(poll_interval)
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise MgmtIndexUnavailableError(
+                f"hci{index} remained unavailable on MGMT (HCI_SETUP/HCI_CONFIG)"
+            )
+        time.sleep(min(poll_interval, rem))
 
 
 def apply_public_bdaddr(
@@ -383,10 +415,11 @@ def apply_public_bdaddr(
     index: int,
     target_le: bytes,
     settle_timeout: float = 10.0,
-    poll_interval: float = 0.25,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
     restore_power: bool = True,
-    attempts: int = 3,
-    attempt_timeout: float = 45.0,
+    attempts: int = DEFAULT_APPLY_ATTEMPTS,
+    attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
+    deadline=None,
 ) -> dict:
     """Ensure hci<index> uses target_le via MGMT_OP_SET_PUBLIC_ADDRESS (0x0039).
 
@@ -399,7 +432,12 @@ def apply_public_bdaddr(
     Returns a non-identifying result dict (never contains raw BD_ADDR).
     """
     last_exc = None
+    attempts_run = 0
     for attempt in range(1, attempts + 1):
+        if deadline is not None and attempt > 1 and time.monotonic() >= deadline:
+            log(f"BD_ADDR retry budget exhausted on hci{index} before attempt {attempt}/{attempts}")
+            break
+        attempts_run = attempt
         try:
             return _apply_public_bdaddr_once(
                 mgmt,
@@ -409,15 +447,34 @@ def apply_public_bdaddr(
                 poll_interval=poll_interval,
                 restore_power=restore_power,
                 attempt_timeout=attempt_timeout,
+                deadline=deadline,
             )
         except Exception as exc:  # noqa: BLE001 - retried below
             last_exc = exc
-            log(
-                f"BD_ADDR attempt {attempt}/{attempts} on hci{index} failed: {exc}; "
-                "waiting for controller power cycle"
-            )
-            time.sleep(attempt_timeout)
-    raise RuntimeError(f"BD_ADDR not applied after {attempts} attempts: {last_exc}")
+            if attempt < attempts:
+                sleep_for = attempt_timeout
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= attempt_timeout:
+                        log(
+                            f"BD_ADDR attempt {attempt}/{attempts} on hci{index} failed: {exc}; "
+                            "retry budget exhausted"
+                        )
+                        break
+                    sleep_for = attempt_timeout
+                log(
+                    f"BD_ADDR attempt {attempt}/{attempts} on hci{index} failed: {exc}; "
+                    "waiting for controller power cycle"
+                )
+                time.sleep(sleep_for)
+            else:
+                log(f"BD_ADDR attempt {attempt}/{attempts} on hci{index} failed: {exc}")
+    mgmt_unavailable = isinstance(last_exc, (MgmtIndexUnavailableError, TimeoutError))
+    raise BdaddrApplyError(
+        f"BD_ADDR not applied after {attempts_run} attempts: {last_exc}",
+        last_exc=last_exc,
+        mgmt_unavailable=mgmt_unavailable,
+    ) from last_exc
 
 
 def _apply_public_bdaddr_once(
@@ -425,11 +482,17 @@ def _apply_public_bdaddr_once(
     index: int,
     target_le: bytes,
     settle_timeout: float = 10.0,
-    poll_interval: float = 0.25,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
     restore_power: bool = True,
-    attempt_timeout: float = 45.0,
+    attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
+    deadline=None,
 ) -> dict:
-    before = wait_read_info(mgmt, index, timeout=attempt_timeout, poll_interval=poll_interval)
+    before = wait_read_info(
+        mgmt,
+        index,
+        timeout=_effective_timeout(attempt_timeout, deadline),
+        poll_interval=poll_interval,
+    )
     was_powered = before["powered"]
     before_cls = classify_bdaddr_le(before["bdaddr_le"])
 
@@ -446,40 +509,63 @@ def _apply_public_bdaddr_once(
 
     if was_powered:
         st = mgmt.set_powered(index, False)
+        if st == MGMT_STATUS_INVALID_INDEX:
+            raise MgmtIndexUnavailableError(f"MGMT_OP_SET_POWERED(0) failed (status=0x{st:02x})")
         if st != 0:
             raise RuntimeError(f"MGMT_OP_SET_POWERED(0) failed (status=0x{st:02x})")
         time.sleep(poll_interval)
 
     st = mgmt.set_public_address(index, target_le)
+    if st == MGMT_STATUS_INVALID_INDEX:
+        raise MgmtIndexUnavailableError(f"MGMT_OP_SET_PUBLIC_ADDRESS failed (status=0x{st:02x})")
     if st != 0:
         raise RuntimeError(f"MGMT_OP_SET_PUBLIC_ADDRESS failed (status=0x{st:02x})")
 
     # Kernel sets HCI_CONFIG and queues hdev->power_on -> btbcm_set_bdaddr (0xFC01)
     # and re-reads HCI_OP_READ_BD_ADDR. Poll past transient INVALID_INDEX until
     # readback succeeds and reflects target_le.
-    deadline = time.monotonic() + attempt_timeout
+    readback_deadline = time.monotonic() + _effective_timeout(attempt_timeout, deadline)
     after = None
-    while time.monotonic() < deadline:
+    while True:
         info = mgmt.read_info(index, allow_transient=True)
         if info is not None:
             after = info
             if info["bdaddr_le"] == target_le:
                 break
-        time.sleep(poll_interval)
+        rem = readback_deadline - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(poll_interval, rem))
 
-    if after is None or after["bdaddr_le"] != target_le:
+    if after is None:
+        raise MgmtIndexUnavailableError(
+            "controller BD_ADDR did not update to target after SET_PUBLIC_ADDRESS (MGMT unavailable)"
+        )
+    if after["bdaddr_le"] != target_le:
         raise RuntimeError("controller BD_ADDR did not update to target after SET_PUBLIC_ADDRESS")
 
     if restore_power and was_powered and not after["powered"]:
         st = mgmt.set_powered(index, True)
+        if st == MGMT_STATUS_INVALID_INDEX:
+            raise MgmtIndexUnavailableError(
+                f"MGMT_OP_SET_POWERED(1) restore failed (status=0x{st:02x})"
+            )
         if st != 0:
             raise RuntimeError(f"MGMT_OP_SET_POWERED(1) restore failed (status=0x{st:02x})")
-        after = wait_read_info(mgmt, index, timeout=attempt_timeout, poll_interval=poll_interval)
+        after = wait_read_info(
+            mgmt,
+            index,
+            timeout=_effective_timeout(attempt_timeout, deadline),
+            poll_interval=poll_interval,
+        )
     elif not was_powered and after["powered"]:
         # Wait briefly for kernel HCI_AUTO_OFF when controller started powered off
-        auto_deadline = time.monotonic() + 2.0
-        while after["powered"] and time.monotonic() < auto_deadline:
-            time.sleep(poll_interval)
+        auto_deadline = time.monotonic() + _effective_timeout(2.0, deadline)
+        while after["powered"]:
+            rem = auto_deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(poll_interval, rem))
             info = mgmt.read_info(index, allow_transient=True)
             if info is not None:
                 after = info
@@ -681,7 +767,99 @@ def main(argv=None) -> int:
                 lock_fd.close()
 
 
+def _apply_bdaddr_with_client(
+    hci: str,
+    target_le: bytes,
+    attempts: int = DEFAULT_APPLY_ATTEMPTS,
+    attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
+    deadline=None,
+) -> dict:
+    idx = hci_index_from_name(hci)
+    with MgmtClient() as mgmt:
+        return apply_public_bdaddr(
+            mgmt,
+            idx,
+            target_le,
+            poll_interval=poll_interval,
+            attempts=attempts,
+            attempt_timeout=attempt_timeout,
+            deadline=deadline,
+        )
+
+
+def _fallback_rebind_and_apply(
+    args,
+    serdev: str,
+    fw_path: str,
+    hci: str,
+    target_le: bytes,
+    cause: Exception,
+    setup_deadline: float,
+):
+    """Last-resort serdev unbind/rebind + patchram reload when MGMT stays unavailable.
+
+    Invoked at most once as an explicit Step 3 from _run_setup() (never
+    recursively), keeping the service caller path unambiguous and bounded
+    within beyond2lte-bt-setup.service's TimeoutStartSec=600 budget.
+    """
+    if args.no_rebind:
+        raise RuntimeError(
+            f"MGMT index unavailable on {hci} and serdev rebind fallback disabled (--no-rebind): {cause}"
+        ) from cause
+    if not fw_path:
+        raise RuntimeError(
+            f"MGMT index unavailable on {hci} and no Broadcom .hcd firmware found in {args.fw_dirs}; "
+            f"refusing fallback unbind of {serdev}"
+        ) from cause
+
+    rem = setup_deadline - time.monotonic()
+    if rem < MIN_FALLBACK_BUDGET:
+        raise TimeoutError(
+            f"setup timeout budget exhausted ({rem:.1f}s remaining) before fallback serdev rebind"
+        ) from cause
+
+    # Reserve room for unbind settle + at least one post-rebind BD_ADDR attempt.
+    rebind_reserve = DEFAULT_ATTEMPT_TIMEOUT + 11.0
+    if rem - rebind_reserve >= MIN_FALLBACK_BUDGET:
+        rebind_timeout = min(args.timeout, int(rem - rebind_reserve))
+    else:
+        rebind_timeout = min(args.timeout, max(10, int(rem * 0.5)))
+    rebind_timeout = max(1, rebind_timeout)
+
+    log(
+        f"{hci} MGMT index remained unavailable after retries ({cause}); "
+        f"falling back to serdev rebind on {serdev} using {os.path.basename(fw_path)} "
+        f"(timeout={rebind_timeout}s)"
+    )
+    new_hci, new_rev = rebind_serdev(
+        serdev,
+        sysfs_root=args.sysfs_root,
+        debugfs_root=args.debugfs_root,
+        timeout=rebind_timeout,
+    )
+    log(
+        f"fallback rebind ready: {new_hci} on {serdev} "
+        f"(hci_revision={new_rev if new_rev is not None else 'unavailable'})"
+    )
+
+    if time.monotonic() >= setup_deadline:
+        raise TimeoutError("setup timeout budget exhausted after fallback serdev rebind")
+
+    res = _apply_bdaddr_with_client(
+        new_hci,
+        target_le,
+        attempts=DEFAULT_FALLBACK_APPLY_ATTEMPTS,
+        attempt_timeout=DEFAULT_ATTEMPT_TIMEOUT,
+        poll_interval=DEFAULT_POLL_INTERVAL,
+        deadline=setup_deadline,
+    )
+    return new_hci, res
+
+
 def _run_setup(args, serdev, fw_path, hci, rev, target_le, bdaddr_file_state) -> int:
+    setup_deadline = time.monotonic() + DEFAULT_SETUP_BUDGET
+
     # Refresh state after acquiring lock (a prior run may have finished patching).
     hci = find_hci(serdev, args.sysfs_root)
     rev = read_hci_revision(hci, args.debugfs_root) if hci else None
@@ -730,10 +908,38 @@ def _run_setup(args, serdev, fw_path, hci, rev, target_le, bdaddr_file_state) ->
             err(f"invalid BD_ADDR file {args.bdaddr_file}: {bdaddr_file_state}")
         return 1
 
+    can_fallback_rebind = (not args.no_rebind) and bool(fw_path)
+    step2_deadline = (
+        setup_deadline - FALLBACK_RESERVE_SECONDS if can_fallback_rebind else setup_deadline
+    )
+
     try:
-        idx = hci_index_from_name(hci)
-        with MgmtClient() as mgmt:
-            res = apply_public_bdaddr(mgmt, idx, target_le)
+        res = _apply_bdaddr_with_client(
+            hci,
+            target_le,
+            attempts=DEFAULT_APPLY_ATTEMPTS,
+            attempt_timeout=DEFAULT_ATTEMPT_TIMEOUT,
+            poll_interval=DEFAULT_POLL_INTERVAL,
+            deadline=step2_deadline,
+        )
+    except BdaddrApplyError as exc:
+        if not exc.mgmt_unavailable:
+            err(f"failed to apply public BD_ADDR on {hci}: {exc}")
+            return 1
+        # Step 3: One-shot serdev rebind fallback when MGMT index stays unavailable
+        try:
+            hci, res = _fallback_rebind_and_apply(
+                args,
+                serdev,
+                fw_path,
+                hci,
+                target_le,
+                cause=exc.last_exc or exc,
+                setup_deadline=setup_deadline,
+            )
+        except Exception as fb_exc:
+            err(f"failed to apply public BD_ADDR on {hci} after fallback rebind: {fb_exc}")
+            return 1
     except Exception as exc:
         err(f"failed to apply public BD_ADDR on {hci}: {exc}")
         return 1

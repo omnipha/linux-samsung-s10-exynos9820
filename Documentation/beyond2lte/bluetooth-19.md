@@ -311,3 +311,73 @@ itself.
   the 600 s timeout; if the MGMT-unavailable state recurs across boots, the
   helper needs a `--force-rebind` fallback instead of only MGMT power
   cycling (candidate for the next #19 package).
+
+---
+
+## 8. Phase 2: `serdev` Rebind Fallback for Stuck MGMT Index (2026-12-02)
+
+### 8.1 Root cause & measured recovery chain (`mb007`, `7.2.0-rc2-g38b0e16cdc9c`)
+- **Observed failure (measured, 04:25 UTC boot):** even with
+  `TimeoutStartSec=600` (PR #137, installed on `mb007`), `hci0` remained stuck
+  in `HCI_SETUP/HCI_CONFIG` (MGMT status `0x11` / `MGMT_STATUS_INVALID_INDEX`)
+  through all 3 retry attempts of `apply_public_bdaddr()`. Waiting across the
+  45 s retry pauses / internal MGMT power-cycle path in
+  `_apply_public_bdaddr_once()` did not clear the wedged `hci0` MGMT index on
+  that boot.
+- **Measured recovery chain:**
+  1. `sudo /usr/local/sbin/s10-bt-setup --force-rebind` (full `serial0-0`
+     `hci_uart_bcm` unbind/rebind + `.hcd` patchram reload) recovered `hci0`
+     and programmed the public BD_ADDR on the **first attempt**:
+     `read=yes changed=yes before_eq_after=no matches_target=yes
+     class=bcm4375b1-default->valid-unicast-global`, exit `0`.
+  2. Immediately afterwards, `systemctl start beyond2lte-bt-setup.service`
+     completed `active (exited)` with status `0` (`read=yes changed=no
+     before_eq_after=yes matches_target=yes
+     class=valid-unicast-global->valid-unicast-global`).
+  3. Subsequent `systemctl restart beyond2lte-bt-setup.service` on the
+     already-patched, responsive `serdev` without rebind completed idempotently
+     in `134 ms`.
+
+### 8.2 Helper fix (`tools/s10-bt/s10-bt-setup.py`)
+Added a one-shot, non-recursive `serdev` rebind fallback as an explicit
+**Step 3** (`_fallback_rebind_and_apply()`) in `_run_setup()`:
+- **Zero behavior change on the normal path:** Step 1 (initial patchram check /
+  rebind when `hci_revision == 0`) and Step 2 (first attempt + up to 3 retries
+  of `apply_public_bdaddr()`) remain unchanged when the controller responds on
+  MGMT.
+- **Targeted trigger:** `wait_read_info()` and `_apply_public_bdaddr_once()`
+  distinguish persistent MGMT index unavailability (`MgmtIndexUnavailableError`
+  for status `0x11` / readback `None`, or MGMT socket `TimeoutError`) from hard
+  command rejections (e.g. `status=0x03`). Only persistent unavailability after
+  Step 2 exhausts its attempts enters Step 3.
+- **Unambiguous service caller path (no recursion):** Step 3 runs at most once
+  as a linear stage inside `_run_setup()` (never recursing into `_run_setup()`
+  or re-execing under the `flock`). It opens a fresh `MgmtClient` socket after
+  `rebind_serdev()` and resolves the post-rebind `hciX` name/index. `--status`
+  and `--init-bdaddr-from-efs` never reach `_run_setup()`; `--no-rebind` and
+  missing `.hcd` firmware refuse the fallback unbind cleanly.
+- **Unit timeout budget (`TimeoutStartSec=600`):**
+  - Removed the redundant 45 s sleep after the final failed attempt in
+    `apply_public_bdaddr()` (reducing 3-attempt MGMT-unavailable wait from
+    `270 s` to `225 s`).
+  - Bounded `_run_setup()` by a `540 s` deadline (`DEFAULT_SETUP_BUDGET`, 60 s
+    headroom below `TimeoutStartSec=600`), reserving `120 s`
+    (`FALLBACK_RESERVE_SECONDS`) so Step 2 never starves Step 3.
+  - Simulated timings: ~`40 s` normal cold boot (~`134 ms` warm restart),
+    ~`286 s` for the 04:25 UTC stuck-MGMT boot + fallback recovery, and
+    strictly `<= 540 s` (< `600 s`) even if both Step 2 and Step 3 fail
+    completely.
+
+### 8.3 Verification & Remaining Phase-2 Checks
+- **Offline verification (host, no device touched):**
+  - `python3 -m py_compile tools/s10-bt/s10-bt-setup.py tools/s10-bt/test-s10-bt-setup.py`: exit `0`.
+  - `make -C tools/s10-bt test`: `18/18` tests passed (original `10` tests + `8`
+    new regression tests covering normal-path invariance, stuck-MGMT recovery
+    both from already-patched and `rev=0` boot states, `--no-rebind`, missing
+    firmware guard, non-unavailable MGMT errors, one-shot non-recursion, BD_ADDR
+    redaction, and virtual-clock timeout-budget verification `< 600 s`).
+- **Pending Coordinator live verification (not run in this package):**
+  - Install updated `s10-bt-setup` on `mb007` and verify unattended cold-boot
+    execution of `beyond2lte-bt-setup.service` across the next reboot round.
+  - Non-audio peripheral pairing and reconnect persistence across reboot
+    (A2DP/HFP/SCO audio remains excluded).

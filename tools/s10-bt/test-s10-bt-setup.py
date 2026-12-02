@@ -19,12 +19,25 @@ spec.loader.exec_module(mod)
 class FakeMgmt:
     """In-memory mock of MgmtClient for unit testing."""
 
-    def __init__(self, initial_le: bytes, powered: bool = False, transient_reads: int = 0):
+    def __init__(
+        self,
+        initial_le: bytes,
+        powered: bool = False,
+        transient_reads: int = 0,
+        set_addr_status: int = 0,
+    ):
         self.bdaddr_le = initial_le
         self.powered = powered
         self.transient_reads = transient_reads
+        self.set_addr_status = set_addr_status
         self.set_addr_calls = []
         self.set_power_calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
 
     def read_info(self, index: int, allow_transient: bool = False):
         if self.transient_reads > 0:
@@ -50,6 +63,8 @@ class FakeMgmt:
         if self.powered:
             return 0x0B  # MGMT_STATUS_REJECTED when powered
         self.set_addr_calls.append((index, bdaddr_le))
+        if self.set_addr_status != 0:
+            return self.set_addr_status
         self.bdaddr_le = bdaddr_le
         return 0
 
@@ -219,6 +234,360 @@ class TestS10BtSetup(unittest.TestCase):
             self.assertIn("bdaddr_matches_file=yes", combined)
             self.assertNotIn(self.TEST_ADDR.upper(), combined.upper())
             self.assertNotIn("55:44:33", combined.upper())
+
+    def _make_mock_env(self, tmp: str, hci_revision: int = 173, with_fw: bool = True):
+        sysfs = os.path.join(tmp, "sys")
+        dbgfs = os.path.join(tmp, "debug")
+        fwdir = os.path.join(tmp, "fw")
+        serdev_dir = os.path.join(sysfs, "bus", "serial", "devices", "serial0-0")
+        os.makedirs(os.path.join(serdev_dir, "bluetooth", "hci0"))
+        with open(os.path.join(serdev_dir, "uevent"), "w", encoding="ascii") as f:
+            f.write("DRIVER=hci_uart_bcm\nOF_COMPATIBLE_0=brcm,bcm4329-bt\n")
+
+        os.makedirs(os.path.join(dbgfs, "bluetooth", "hci0"))
+        with open(os.path.join(dbgfs, "bluetooth", "hci0", "hci_revision"), "w", encoding="ascii") as f:
+            f.write(f"{hci_revision}\n")
+
+        os.makedirs(fwdir)
+        if with_fw:
+            with open(os.path.join(fwdir, "BCM4362A2.samsung,beyond2lte.hcd"), "wb") as f:
+                f.write(b"\x01\x02\x03\x04")
+
+        bdfile = os.path.join(tmp, "bdaddr")
+        with open(bdfile, "w", encoding="ascii") as f:
+            f.write(self.TEST_ADDR + "\n")
+
+        lockfile = os.path.join(tmp, "s10-bt-setup.lock")
+        return sysfs, dbgfs, fwdir, bdfile, lockfile
+
+    def _run_main_patched(self, argv, mgmt_factory, rebind_fn, lockfile: str, fast: bool = True):
+        out = io.StringIO()
+        err_buf = io.StringIO()
+        orig_mgmt = mod.MgmtClient
+        orig_rebind = mod.rebind_serdev
+        orig_timeout = mod.DEFAULT_ATTEMPT_TIMEOUT
+        orig_poll = mod.DEFAULT_POLL_INTERVAL
+        orig_lock = os.environ.get("BT_LOCK_FILE")
+        os.environ["BT_LOCK_FILE"] = lockfile
+        mod.MgmtClient = mgmt_factory
+        mod.rebind_serdev = rebind_fn
+        if fast:
+            mod.DEFAULT_ATTEMPT_TIMEOUT = 0.02
+            mod.DEFAULT_POLL_INTERVAL = 0.005
+        try:
+            with redirect_stdout(out), redirect_stderr(err_buf):
+                rc = mod.main(argv)
+        finally:
+            mod.MgmtClient = orig_mgmt
+            mod.rebind_serdev = orig_rebind
+            mod.DEFAULT_ATTEMPT_TIMEOUT = orig_timeout
+            mod.DEFAULT_POLL_INTERVAL = orig_poll
+            if orig_lock is None:
+                os.environ.pop("BT_LOCK_FILE", None)
+            else:
+                os.environ["BT_LOCK_FILE"] = orig_lock
+        return rc, out.getvalue(), err_buf.getvalue()
+
+    def test_normal_path_does_not_trigger_fallback_rebind(self):
+        """Normal first-attempt success must preserve existing behavior with zero rebinds."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=173)
+            rebind_calls = []
+            mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False)
+
+            def fake_rebind(*a, **kw):
+                rebind_calls.append((a, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=lambda: mgmt,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(rebind_calls), 0)
+        self.assertEqual(mgmt.set_addr_calls, [(0, self.TEST_ADDR_LE)])
+        self.assertIn("matches_target=yes", stdout)
+        self.assertNotIn("falling back to serdev rebind", stdout + stderr)
+        self.assertNotIn(self.TEST_ADDR.upper(), (stdout + stderr).upper())
+
+    def test_fallback_rebind_recovers_after_patched_mgmt_unavailable(self):
+        """Regression (#19 Phase 2): when MGMT stays 0x11 through all retries,
+        Step 3 runs one serdev rebind and applies BD_ADDR on the fresh MGMT client."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=173)
+            rebind_calls = []
+            stuck_mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=100_000)
+            recovered_mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=1)
+            clients = [stuck_mgmt, recovered_mgmt]
+
+            def fake_mgmt():
+                return clients.pop(0)
+
+            def fake_rebind(serdev, **kw):
+                rebind_calls.append((serdev, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=fake_mgmt,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(rebind_calls), 1)
+        self.assertEqual(rebind_calls[0][0], "serial0-0")
+        self.assertEqual(stuck_mgmt.set_addr_calls, [])
+        self.assertEqual(recovered_mgmt.set_addr_calls, [(0, self.TEST_ADDR_LE)])
+        self.assertIn("falling back to serdev rebind on serial0-0", stdout)
+        self.assertIn("fallback rebind ready: hci0 on serial0-0 (hci_revision=173)", stdout)
+        self.assertIn("class=bcm4375b1-default->valid-unicast-local", stdout)
+        self.assertNotIn(self.TEST_ADDR.upper(), (stdout + stderr).upper())
+
+    def test_fallback_rebind_recovers_after_boot_rebind_and_mgmt_unavailable(self):
+        """Exact 04:25Z boot sequence: rev=0 triggers Step 1 rebind, MGMT stays 0x11
+        across all 3 attempts, Step 3 triggers one fallback rebind and succeeds."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=0)
+            rebind_calls = []
+            stuck_mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=100_000)
+            recovered_mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=0)
+            clients = [stuck_mgmt, recovered_mgmt]
+
+            def fake_mgmt():
+                return clients.pop(0)
+
+            def fake_rebind(serdev, **kw):
+                rebind_calls.append((serdev, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=fake_mgmt,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 0)
+        # Step 1 initial patchram rebind + Step 3 fallback rebind
+        self.assertEqual(len(rebind_calls), 2)
+        self.assertEqual(recovered_mgmt.set_addr_calls, [(0, self.TEST_ADDR_LE)])
+        self.assertIn("matches_target=yes", stdout)
+        self.assertNotIn(self.TEST_ADDR.upper(), (stdout + stderr).upper())
+
+    def test_no_rebind_flag_disables_fallback_rebind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=173)
+            rebind_calls = []
+            stuck_mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=100_000)
+
+            def fake_rebind(*a, **kw):
+                rebind_calls.append((a, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--no-rebind",
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=lambda: stuck_mgmt,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(rebind_calls), 0)
+        self.assertIn("--no-rebind", stderr)
+
+    def test_missing_firmware_refuses_fallback_unbind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(
+                tmp, hci_revision=173, with_fw=False
+            )
+            rebind_calls = []
+            stuck_mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=100_000)
+
+            def fake_rebind(*a, **kw):
+                rebind_calls.append((a, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=lambda: stuck_mgmt,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(rebind_calls), 0)
+        self.assertIn("refusing fallback unbind", stderr)
+
+    def test_non_unavailable_mgmt_error_does_not_trigger_fallback(self):
+        """A hard MGMT rejection (not index-unavailable) must not trigger serdev rebind."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=173)
+            rebind_calls = []
+            rejected_mgmt = FakeMgmt(
+                self.BCM4375_DEF_LE, powered=False, transient_reads=0, set_addr_status=0x03
+            )
+
+            def fake_rebind(*a, **kw):
+                rebind_calls.append((a, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=lambda: rejected_mgmt,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(rebind_calls), 0)
+        self.assertIn("status=0x03", stderr)
+
+    def test_fallback_rebind_is_one_shot_and_fails_cleanly(self):
+        """If MGMT remains unavailable even after the fallback rebind, exit 1 without recursing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=173)
+            rebind_calls = []
+            still_stuck = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=100_000)
+
+            def fake_rebind(serdev, **kw):
+                rebind_calls.append((serdev, kw))
+                return "hci0", 173
+
+            rc, stdout, stderr = self._run_main_patched(
+                [
+                    "--sysfs-root", sysfs,
+                    "--debugfs-root", dbgfs,
+                    "--fw-dirs", fwdir,
+                    "--bdaddr-file", bdfile,
+                ],
+                mgmt_factory=lambda: still_stuck,
+                rebind_fn=fake_rebind,
+                lockfile=lockfile,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(rebind_calls), 1)
+        self.assertIn("after fallback rebind", stderr)
+
+    def test_timeout_budget_stays_below_unit_limit(self):
+        """With production timeouts (45 s attempts, 60 s rebind, 540 s budget),
+        both recovery and worst-case failure must stay strictly below TimeoutStartSec=600."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=0)
+            clock = [1000.0]
+
+            def fake_monotonic():
+                return clock[0]
+
+            def fake_sleep(seconds):
+                clock[0] += max(0.0, seconds)
+
+            orig_monotonic = mod.time.monotonic
+            orig_sleep = mod.time.sleep
+            mod.time.monotonic = fake_monotonic
+            mod.time.sleep = fake_sleep
+            try:
+                # Case A: worst-case total failure (Step 1 71s + Step 2 3x45s + Step 3 71s + 2x45s)
+                start_a = clock[0]
+                rebind_calls_a = []
+                always_stuck = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=10_000_000)
+
+                def slow_rebind(serdev, **kw):
+                    rebind_calls_a.append(kw["timeout"])
+                    # Simulate worst-case unbind (11s) + full bind timeout
+                    clock[0] += 11.0 + kw["timeout"]
+                    return "hci0", 173
+
+                rc_a, _, _ = self._run_main_patched(
+                    [
+                        "--sysfs-root", sysfs,
+                        "--debugfs-root", dbgfs,
+                        "--fw-dirs", fwdir,
+                        "--bdaddr-file", bdfile,
+                    ],
+                    mgmt_factory=lambda: always_stuck,
+                    rebind_fn=slow_rebind,
+                    lockfile=lockfile,
+                    fast=False,
+                )
+                elapsed_a = clock[0] - start_a
+
+                # Case B: realistic 04:25Z stuck-MGMT boot recovered by Step 3 fallback
+                start_b = clock[0]
+                rebind_calls_b = []
+                stuck_b = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=10_000_000)
+                # 19 s post-rebind settle at 0.25 s poll = 76 transient reads
+                recovered_b = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=76)
+                clients_b = [stuck_b, recovered_b]
+
+                def realistic_rebind(serdev, **kw):
+                    rebind_calls_b.append(kw["timeout"])
+                    clock[0] += 21.0
+                    return "hci0", 173
+
+                rc_b, stdout_b, _ = self._run_main_patched(
+                    [
+                        "--sysfs-root", sysfs,
+                        "--debugfs-root", dbgfs,
+                        "--fw-dirs", fwdir,
+                        "--bdaddr-file", bdfile,
+                    ],
+                    mgmt_factory=lambda: clients_b.pop(0),
+                    rebind_fn=realistic_rebind,
+                    lockfile=lockfile,
+                    fast=False,
+                )
+                elapsed_b = clock[0] - start_b
+            finally:
+                mod.time.monotonic = orig_monotonic
+                mod.time.sleep = orig_sleep
+
+        # Worst-case total failure stays within 540 s budget (< 600 s unit timeout)
+        self.assertEqual(rc_a, 1)
+        self.assertEqual(len(rebind_calls_a), 2)
+        self.assertLessEqual(elapsed_a, 540.5)
+        self.assertLess(elapsed_a, 600.0)
+
+        # Realistic 04:25Z boot + fallback recovery completes in ~286 s (< 325 s)
+        self.assertEqual(rc_b, 0)
+        self.assertEqual(len(rebind_calls_b), 2)
+        self.assertIn("matches_target=yes", stdout_b)
+        self.assertLess(elapsed_b, 325.0)
 
 
 if __name__ == "__main__":
