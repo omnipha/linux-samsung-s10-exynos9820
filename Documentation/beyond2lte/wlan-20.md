@@ -519,3 +519,56 @@ kernels (§7 `g936fcda04c5f`, §8 `g9655a1cd8375`, §9 `g38b0e16cdc9c`,
 §10 `g4b3dd2b0a7e9`). #20 remains open only for the owner decision on the
 production default; the 24 h observation verdict on `84a2f739` is due
 `2026-12-02 14:40 UTC` and is not yet claimed.
+
+---
+
+## 11. Fifth Confirmation Soak on `7.2.0-rc2-g5d2f7ac6e18d` (2026-12-02, Measured)
+
+One-shot kernel `7.2.0-rc2-g5d2f7ac6e18d` (origin/main `5d2f7ac6e`, contains PR
+#124), booted `10:48:58 UTC` as `LoaderEntryOneShot=pmos-mb007.conf`;
+production default `84a2f739` untouched. Soak window
+`10:48:29–11:48:29 UTC` (61 samples, 3600 s, interval 60 s). Raw data
+(device-local): `/home/user/soak-20/` (`summary.txt`, `soak.csv` preserved).
+
+### 11.1 Regulatory Pre/Post-Check
+
+- `iw reg get` pre-soak and post-soak: `global` and `phy#0` both
+  `country DE: DFS-ETSI` with the full 5150–6425 MHz ETSI power table —
+  fifth live confirmation of PR #124.
+
+### 11.2 60-Minute Soak
+
+- **Association:** 61/61 samples associated, the entire run on 5 GHz ch 124
+  (`5620 MHz`, VHT80, DFS band-steer sample kept the AP on ch 124); signal
+  -75…-69 dBm; RX bitrate up to 612 MBit/s, TX up to 544 MBit/s.
+- **One AP-side reassociation:** `connected_time` reset at `11:18:29 UTC`
+  (1660 s -> 2 s), immediate re-association to the same cell (ch 124, -71 dBm);
+  exactly one WAN + one gateway sample lost in that second (60/61 ping OK,
+  1.6 % single-second loss). No 2.4 GHz steer in this run, no client-initiated
+  drop, `connected` flag stayed 1 in all 61 samples.
+- **First brcmfmac warning across all five soaks:** dmesg delta 571 lines
+  contains exactly one brcmfmac line,
+  `brcmf_msgbuf_get_pktid: Invalid packet id 57 (not in use)` at
+  `1504.289 s` — coinciding with the `11:18:29Z` reassociation; zero
+  occurrences in §7–§10, no recurrence afterwards, link recovered
+  autonomously. Pattern matches the upstream-known `brcmf_msgbuf` pktid
+  race; noting it as observed single event, no host-side impact.
+- **Counters:** `wlan0` RX errors **0** (delta 0), TX errors **0** (delta 0),
+  RX drops +3508, station `tx failed` +145, PCIe AER rootport + endpoint
+  **0** across all 61 samples and post-soak, `tainted` unchanged `4612`,
+  same `boot_id`, `ubootefi.var` unchanged.
+- **Throughput after soak:** iperf3 downlink TCP `-R` 15 s = **299 Mbit/s**
+  (Clouvider Frankfurt, 0 retransmits); uplink attempt refused by the remote
+  endpoint (server-side); uplink ceiling remains 44–46 Mbit/s per §7–§10.
+
+### 11.3 Issue #20 Status
+
+PR #124 + DE/5 GHz verification + 60-min soak are now measured on **five**
+kernels (§7 `g936fcda04c5f`, §8 `g9655a1cd8375`, §9 `g38b0e16cdc9c`,
+§10 `g4b3dd2b0a7e9`, §11 `g5d2f7ac6e18d`). Since `5d2f7ac6e` there is **no
+beyond2lte kernel-side delta** on `origin/main` (`a98772cb3` adds docs, BT
+tools and the beyond1lte DTS only), so no sixth soak adds information.
+#20 remains open only for the owner decision on the production default; the
+24 h observation on `84a2f739` restarts after the return reboot (one-shot
+uptime does not count toward it) — verdict is **not** claimed before it
+completes.
