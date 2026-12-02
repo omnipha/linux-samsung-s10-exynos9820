@@ -65,6 +65,18 @@ MODELS = {
             (TABLE_MASTER, [("0x0A70", "0x0001", "0x02"), ("0x0A72", "0x0100", "0x02")]),
         ],
     },
+    "s5k3p9": {
+        "model_id": 0x3109,
+        "revision": 0xA101,
+        "input_file": "fimc-is-cis-3p9-setA.h",
+        "input_sha256": "59e9e8cb37226cf3b25400e3180f6a0ab8d96ceada3164a0b3fa5a89156afac5",
+        "output_sha256": "23632888525d5cb24cf3a4fdb5cede3065eb7f445e291a9aa3f3bf7dde662a9c",
+        "tables": [
+            (TABLE_GLOBAL, ["sensor_3p9_setfile_A_Global"]),
+            (TABLE_MODE_BASE + 0, ["sensor_3p9_setfile_A_2304x1728_60fps"]),
+            (TABLE_MASTER, ["sensor_3p9_setfile_A_dualsync_Master"]),
+        ],
+    },
 }
 
 
