@@ -110,11 +110,13 @@ required:
   - clock-names
   - samsung,pmu-syscon
   - samsung,sysreg
+  - reset-gpios
 
 unevaluatedProperties: false
 
 examples:
   - |
+    #include <dt-bindings/gpio/gpio.h>
     #include <dt-bindings/interrupt-controller/arm-gic.h>
 
     pcie: pcie@13f00000 {
@@ -141,6 +143,7 @@ examples:
                  <&cmu_fsys1 28>, <&cmu_fsys1 29>;
         clock-names = "ref", "dbi", "phy-apb", "master", "ctrl-apb",
                       "pcs-apb", "slave", "ia";
+        reset-gpios = <&gpf2 2 GPIO_ACTIVE_LOW>;
         samsung,pmu-syscon = <&pmu_system_controller>;
         samsung,sysreg = <&sysreg_fsys1>;
     };
