@@ -151,11 +151,17 @@ static void sha256_final(struct sha256_ctx *c, uint8_t out[32])
  * Read /sys/class/video4linux/<node>/name for every node and return the
  * /dev/<node> path whose name contains @needle, or NULL when not found.
  * The returned string is dynamically allocated; the caller must free it.
+ *
+ * @prefer: optional device address (e.g. "17030000.camera-csis") matched
+ * against the v4l device's parent, so the rear-main capture binds to CSIS0
+ * even when the ultra-wide (17040000) or front (17050000) CSIS nodes are
+ * also registered.  Without @prefer the first name match wins.
  */
-static char *find_v4l_dev(const char *needle)
+static char *find_v4l_dev(const char *needle, const char *prefer)
 {
 	DIR *d = opendir("/sys/class/video4linux");
 	struct dirent *de;
+	char *first_hit = NULL;
 
 	if (!d)
 		return NULL;
@@ -177,18 +183,33 @@ static char *find_v4l_dev(const char *needle)
 		if (len && name[len - 1] == '\n')
 			name[len - 1] = '\0';
 		if (strstr(name, needle)) {
-			char path[256];
+			char path[256], link[512], target[512];
+			char *resolved;
 
 			snprintf(path, sizeof(path), "/dev/%s", de->d_name);
-			closedir(d);
-			return strdup(path);
+			if (!prefer) {
+				closedir(d);
+				return strdup(path);
+			}
+			snprintf(link, sizeof(link),
+				 "/sys/class/video4linux/%s/device", de->d_name);
+			resolved = realpath(link, target);
+			if (resolved && strstr(resolved, prefer)) {
+				closedir(d);
+				free(first_hit);
+				return strdup(path);
+			}
+			if (!first_hit)
+				first_hit = strdup(path);
 		}
 	}
 	closedir(d);
-	return NULL;
+	return first_hit;
 }
 
 /* ------------------------------------------------------------- capture -- */
+
+#define S5K2L4_CSIS_PREFER "17030000.camera-csis"
 
 struct buffer {
 	void *start;
@@ -271,11 +292,12 @@ int main(int argc, char **argv)
 	/* Allow up to 5 seconds for subdevs and capture nodes to appear */
 	for (n = 0; n < 10; n++) {
 		if (!s5k_path)
-			s5k_path = find_v4l_dev("s5k2l4 ");
+			s5k_path = find_v4l_dev("s5k2l4 ", NULL);
 		if (!csis_path)
-			csis_path = find_v4l_dev("csis-");
+			csis_path = find_v4l_dev("csis-", S5K2L4_CSIS_PREFER);
 		if (!vid_path)
-			vid_path = find_v4l_dev("exynos9820-csis capture");
+			vid_path = find_v4l_dev("exynos9820-csis capture",
+						S5K2L4_CSIS_PREFER);
 		if (s5k_path && csis_path && vid_path)
 			break;
 		if (n == 0 && (!s5k_path || !csis_path || !vid_path))

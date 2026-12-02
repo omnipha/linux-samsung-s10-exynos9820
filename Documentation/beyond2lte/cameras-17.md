@@ -216,10 +216,9 @@ cat /root/s5k3p9-capture.log
 ## 5. Next Steps (#17)
 
 1. ~~Front `S5K3J1` probe + illuminated/dark raw capture~~ — **measured** (see §6).
-2. Boot a camera kernel carrying Part 3 (`S5K3P9` on `I2C_CAM1` / `CSIS1`, one-shot
-   entry), confirm `s5k3p9` chip ID (`0x3109` / `0xa101`) and capture one
-   illuminated + one dark-control raw frame (`2304x1728`), then record measured
-   results here.
+2. ~~Boot a camera kernel carrying Part 3 (`S5K3P9` on `I2C_CAM1` / `CSIS1`),
+   confirm chip ID and capture one illuminated + one dark-control raw frame~~ —
+   **measured** (see §7).
 3. Add rear telephoto (`S5K3M3` on `USI07_I2C` / shared `CSIS2` via
    `camera-subcam-mux`) in a separate PR, verifying link switching between
    `S5K3J1` and `S5K3M3` on `CSIS2`.
@@ -253,3 +252,52 @@ the tooling itself. `s5k3j1-capture` built from `tools/s10-camera/` on-device
   above black level + mapping table §1).
 - Remaining #17 scope: rear ultra-wide `S5K3P9` and telephoto `S5K3M3`
   (§5 items 2–3), then libcamera/preview/AF/OIS.
+
+---
+
+## 7. First S5K3P9 Ultra-Wide Raw Frames Measured (2026-12-02, `7.2.0-rc2-g4b1096ac3a6a`, Coordinator)
+
+One-shot kernel `4b1096ac3a6a` (contains Part 3 `4b1096ac3`), booted
+`12:35:11 UTC`, live capture `12:39–12:56 UTC`, no install/reboot side effects
+beyond the tooling itself.
+
+- **Probe (boot log):** `s5k3p9 7-002d: model 0x3109 revision 0xa101` at
+  `2.433965 s`, then `exynos9820-csis 17040000.camera-csis: camera ready:
+  video1`; `s10-cis-clock 1a243014.camera-clock: s10-cis3-output registered`.
+- **`--check-only`:** media `/dev/media0` (platform:17040000.camera-csis),
+  sensor `/dev/v4l-subdev1`, CSIS `/dev/v4l-subdev0`, capture `/dev/video1`,
+  link `s5k3p9 7-002d:0 -> csis-17040000.camera-csis:0` already enabled
+  (immutable), pad formats `2304x1728` code `0x300a`, exposure range
+  `[7, 1824]` (def `1759`), gain `[32, 512]` (def `128`), `check_only=ok`.
+- **Wrapper** `/usr/local/bin/s5k3p9-capture-onboot`: all 6 modules `modprobe
+  rc=0`, `--check-only rc=0`, capture `rc=0`, 7,962,624 B BA10 frames.
+- **Illuminated frames** (`S5K3P9_EXPOSURE=1824 S5K3P9_GAIN=512`, max settings,
+  2304x1728, 4 buffers, 3 warmup frames skipped) — three consecutive runs:
+
+  | UTC | mean | min | max | std | > 70 | SHA-256 |
+  |---|---|---|---|---|---|---|
+  | 12:54 | **161.077** | 49 | 1023 | 175.302 | 87.495 % | `977a208c…6db793` |
+  | 12:55 | **186.148** | 50 | 1023 | 194.520 | 94.355 % | `f56d48f2…9223bc9` |
+  | 12:56 | **181.691** | 51 | 1023 | 191.047 | 92.919 % | `41c60dac…5129cdc` |
+
+  Three earlier runs at `12:39–12:41 UTC` with **identical** exposure/gain
+  produced mean `64.707 / 64.718 / 64.721` (max `84–85`, 1.01 % > 70) — i.e.
+  pedestal level. The ambient illumination rose between `12:44` and `12:56 UTC`:
+  the rear-main `S5K2L4` reference frame taken in the same window went from
+  mean `70.156` (`12:44`, 45.7 % > 70) to mean `737.617` (`12:56`, 100 % > 70)
+  with unchanged settings, so the change is scene light, not sensor state.
+  The cause of the light change is **not verified** (no light source is
+  driven by this test).
+- **Dark controls** (`EXPOSURE=7 GAIN=32`): mean **64.016** (std 0.420, max 66,
+  0 % > 70, SHA-256 `8780ab93…5105d2c`) and mean **64.029** (std 0.418, max 66,
+  0 % > 70, SHA-256 `d63b6463…b361bf`) — the pedestal matches the rear-main
+  64.012 (#4) and front 64.002 (#17 §6).
+- **Verdict:** with the same settings the signal moves from the 64 LSB black
+  pedestal to mean up to `186.148` / max `1023` (+122 LSB mean, +959 LSB peak),
+  and the exposure/gain controls verify (`sensor verified exposure: 1824`,
+  `sensor verified gain: 512`). The `s5k3p9.s5k` table, `I2C_CAM1`/`PERIC1`
+  clocks, `s2mpb02` rails, `camera_clock_cis3` and the `CSIS1` link therefore
+  deliver **real image data**. **Ultra-wide done-when met** (§5 item 2: probe +
+  illuminated + dark-control frame above black level, recorded here).
+- Remaining #17 scope: telephoto `S5K3M3` (§5 item 3), then
+  libcamera/preview/AF/OIS.
