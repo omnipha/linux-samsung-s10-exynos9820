@@ -1,6 +1,16 @@
 # Issue #11 — Exynos 9820 G3D Power Domain (`samsung,exynos9820-g3d-pd`)
 
-Status: **driver, DT binding, and DT wiring ported and compile/DTB-verified; live SM-G975F (`beyond2lte`) runtime-PM power-off/power-on measurement is not-measured** (deferred to the Coordinator one-shot boot).
+Status: **driver, DT binding, and DT wiring ported and compile/DTB-verified; one-shot runtime-PM measurement on SM-G975F (`beyond2lte`) FAILED — runtime power-off does not complete (PMU handshake `-110`) and the first off→on cycle leaves the GPU dead (no job IRQs, soft/hard reset timeouts)**. See §8 for the measured verdict.
+
+## 8. One-Shot Verdict 2026-12-02 (Measured on `7.2.0-rc2-g22a55868e6db`)
+
+Coordinator measurement, one-shot `g22a55868e6db` (origin/main `8e21a9fd6`), booted `14:58:18 UTC`, `/usr/local/sbin/s10-g3d-pd-measure.sh` (10 idle→render→idle cycles, `/root/g3d-pd-11/g3d-pd-11.log`):
+
+1. **Probe OK:** `exynos9820-g3d-pd 18400000.power-domain: registered G3D power domain (boot state=on, outer=0x1 embedded=0x1)`, panfrost probes Mali-G76 MC12, renderer starts (`Mali-G76 MC12 (Panfrost)`, rc=0).
+2. **First `power_off` at `late_initcall_sync` (~11.8 s) FAILS:** `failed to power off G3D domain: -110` — the PMU `0x2104`/`0x2384` status bits never clear after the gates are closed; repeated at every runtime suspend (18x by 15:15 UTC). The QCH/gate close itself did not fault (no SError), but the domain does not lose power.
+3. **GPU dead after the first failed power-off:** every wake -> `power_on` runs, panfrost re-resumes, then each submitted job times out (`gpu sched timeout ... Soft-stop failed`, `gpu soft reset timed out`, `gpu hard reset timed out`, `error powering up gpu L2/shader/tiler`). `panfrost` job IRQ count stays **0 across all 10 cycles** (`irq_delta=0`), so **no job has completed since boot**; render rc=0 comes from the renderer surviving without job completions. genpd reports `G3D on / 18500000.gpu active` (state lies; the PMU handshake silently failed).
+4. **Devfreq still switches OPPs** (`156 -> 377/200 MHz` seen), no ACPM IPC errors, 0 dtzpc SMC failures logged, `0 oops/BUG/panic/external abort`, `boot_id` unchanged — the failure is contained to the G3D domain handshake + Mali job execution.
+5. **Done-when of issue #11 NOT met** (domain must read off at PMU `0x2104`/`0x2384`, the GPU must run again after wake, 10 clean cycles). Next step: fix the power-off/power-on sequence (candidate causes: missing/wrong CMU save order before gate close — the vendor pmucal does a SAVE of `CMU_G3D` before OFF, and/or `G3D_SWITCH` mux must be parked to `OSCCLK`/dividers gated before `0x2100` clear; then re-measure on the next one-shot).
 
 ## 1. Context & Provenance
 
