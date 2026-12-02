@@ -247,3 +247,34 @@ full kernel build, no `/boot` changes, no reboot):
   peripheral; Phase 2).
 - Suspend/resume behaviour under [#14](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14).
 - A2DP/HFP audio stays out of scope until audio support lands in its own issue.
+
+---
+
+## 6. Unattended Boot Verification on `7.2.0-rc2-g9655a1cd8375` (2026-12-02)
+
+First boot of the Coordinator-built kernel containing the `hci_bcm.c` +
+DTS change (PR #130), one-shot entry, booted 01:53 UTC.
+
+- **Measured failure:** `beyond2lte-bt-setup.service` exited `1` at boot:
+  `failed to apply public BD_ADDR on hci0: controller BD_ADDR did not update
+  to target after SET_PUBLIC_ADDRESS`. `dmesg` showed the patchram download
+  (`build 0000` -> `build 0173`, `BCM4375B1 Beyond SEMCO BT EPA E43 Ant0
+  [Baseline: 0173]`) but the controller only became answerable **~19 s**
+  later (kernel log 891 s -> 909 s), while the helper's readback window was
+  10 s. MGMT `READ_INFO` reported `0x11` (index unavailable) in between.
+- **Measured proof of correctness:** a manual re-run after the controller
+  settled applied the address on the first try
+  (`read=yes changed=yes before_eq_after=no matches_target=yes
+  class=bcm4375b1-default->valid-unicast-global`, exit `0`).
+- **Fix (PR #131):** readback poll extended to 45 s per attempt with up to
+  3 attempts (each retry re-reads the controller address first), log/err
+  flushed so `journalctl` shows the failing stage, `TimeoutStartSec`
+  90 s -> 240 s. Offline suite `make -C tools/s10-bt test` 10/10 pass
+  (includes two regression tests for the transient window and retry path).
+- **Post-fix verification on the same boot:** `systemctl restart
+  beyond2lte-bt-setup.service` -> `active (exited)`, status `0`, log
+  `read=yes changed=no before_eq_after=yes matches_target=yes
+  class=valid-unicast-global->valid-unicast-global` in 134 ms. The helper
+  installed at `/usr/local/sbin/s10-bt-setup` was updated to the PR #131
+  version. A clean unattended boot re-run remains the closing evidence for
+  this phase.
