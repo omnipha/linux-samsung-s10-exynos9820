@@ -381,3 +381,72 @@ Added a one-shot, non-recursive `serdev` rebind fallback as an explicit
     execution of `beyond2lte-bt-setup.service` across the next reboot round.
   - Non-audio peripheral pairing and reconnect persistence across reboot
     (A2DP/HFP/SCO audio remains excluded).
+
+## 9. Boot-Unit Bounded Retry for Transient MGMT Failures (2026-12-02)
+
+### 9.1 Measured failure on the `7.2.0-rc2-g4b3dd2b0a7e9` boot
+
+Unattended boot at `06:59:55 UTC` on the one-shot kernel
+`7.2.0-rc2-g4b3dd2b0a7e9` (origin/main `4b3dd2b0a`, contains PR #140):
+
+- `beyond2lte-bt-setup.service` ran the PR #140 path: 3 MGMT attempts failed
+  with `hci0 remained unavailable on MGMT (HCI_SETUP/HCI_CONFIG)`, the
+  one-shot `serdev` rebind fallback became ready (`hci0 on serial0-0
+  (hci_revision=173)`), but the 2 fallback attempts failed again with the
+  same MGMT-unavailable error. Unit exited `1` at `07:07:30 UTC`.
+- The **same helper binary, unchanged**, succeeded when run manually at
+  `07:16 UTC`: `hci0 BD_ADDR: read=yes changed=yes before_eq_after=no
+  matches_target=yes class=bcm4375b1-default->valid-unicast-global`, exit `0`.
+- `sudo /usr/local/sbin/s10-bt-setup --status` then reported
+  `bdaddr_read=yes`, `bdaddr_class=valid-unicast-global`,
+  `bdaddr_matches_file=yes`, `powered=yes`.
+
+**Conclusion (measured):** the MGMT-index failure is *transient*, not
+deterministic — the identical code path succeeded ~9 minutes later on the
+same boot. A hard boot-time failure therefore discards a recoverable
+situation.
+
+### 9.2 Fix: bounded boot wrapper with one delayed retry
+
+- New `tools/s10-bt/s10-bt-setup-boot.sh` (installed as
+  `/usr/local/sbin/s10-bt-setup-boot`), used as `ExecStart=` of
+  `beyond2lte-bt-setup.service`:
+  - Runs `/usr/local/sbin/s10-bt-setup` once. On success, exit `0`.
+  - On a *permanent* configuration problem (missing or invalid
+    device-private BD_ADDR file) it does **not** retry — that needs a human.
+  - Otherwise it waits `90 s` and runs the helper once more.
+  - Enforces its own wall-clock budget of `1140 s`
+    (`S10_BT_TOTAL_BUDGET`) and skips the retry when the remaining budget is
+    insufficient.
+  - Writes a short status line to `/var/log/s10-bt-setup-boot.log`; no raw
+    BD address, MAC, SSID or serial number is ever logged.
+- `beyond2lte-bt-setup.service`: `ExecStart=/usr/local/sbin/s10-bt-setup-boot`,
+  `TimeoutStartSec=1170` (above the wrapper's own 1140 s budget). No other
+  unit semantics changed (`RemainAfterExit`, `Before=bluetooth.service`
+  ordering, all `ConditionPathExists` guards kept).
+- `tools/s10-bt/Makefile`: `install`/`uninstall` now also install/remove the
+  wrapper.
+
+No audio configuration, no pairing, no kernel source change, no rebuild, no
+reboot, no loader/`ubootefi.var`/initramfs/DTB change. The three loader
+entries and the safemode entry are untouched.
+
+### 9.3 On-device verification (measured, `mb007` 2026-12-02)
+
+- `sudo make install` in `tools/s10-bt` installed the wrapper and the updated
+  unit; `systemd-analyze verify /etc/systemd/system/beyond2lte-bt-setup.service`
+  reported no unit error.
+- `sudo systemctl restart beyond2lte-bt-setup.service`:
+  `Result=success`, `ExecMainStatus=0`, unit `active`.
+- `/var/log/s10-bt-setup-boot.log`:
+  `2026-12-02T07:21:32Z setup succeeded on first attempt`.
+- `sudo /usr/local/sbin/s10-bt-setup --status`: `bdaddr_read=yes`,
+  `bdaddr_class=valid-unicast-global`, `bdaddr_matches_file=yes`,
+  `powered=yes`.
+
+### 9.4 Still open
+
+- Unattended cold-boot verification of the retry path on the next reboot
+  round (needs a boot where the first attempt fails).
+- Non-audio peripheral pairing and reconnect persistence across reboot.
+- Audio (A2DP/HFP/SCO) remains excluded by policy.
