@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 PREFIX ?= $(HOME)/.local
 SYSTEMD_USER_DIR ?= $(HOME)/.config/systemd/user
+PHOSH_CONFIG_DIR ?= $(HOME)/.config/phosh
 UDEV_RULES_DIR ?= /etc/udev/rules.d
 UDEV_HWDB_DIR ?= /etc/udev/hwdb.d
 
-.PHONY: test check install-user install-udev
+.PHONY: test check install-user install-idle-config install-udev
 
 test:
 	python3 -m unittest -v test-phosh-rotation.py
@@ -28,6 +29,14 @@ install-user:
 	install -m 0644 s10-phosh-rotation.service "$(SYSTEMD_USER_DIR)/s10-phosh-rotation.service"
 	install -m 0755 s10-phosh-idle "$(PREFIX)/bin/s10-phosh-idle"
 	install -m 0644 s10-phosh-idle.service "$(SYSTEMD_USER_DIR)/s10-phosh-idle.service"
+
+install-idle-config:
+	install -d "$(PHOSH_CONFIG_DIR)"
+	@if [ ! -e "$(PHOSH_CONFIG_DIR)/idle.conf" ]; then \
+		install -m 0644 s10-phosh-idle.conf.example "$(PHOSH_CONFIG_DIR)/idle.conf"; \
+	else \
+		echo "Keeping existing $(PHOSH_CONFIG_DIR)/idle.conf"; \
+	fi
 
 install-udev:
 	install -d "$(UDEV_RULES_DIR)" "$(UDEV_HWDB_DIR)"

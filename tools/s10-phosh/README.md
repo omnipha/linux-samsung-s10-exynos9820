@@ -12,11 +12,11 @@ Userspace udev/hwdb rules, Phoc configuration template, user-session rotation pe
 - `s10-phosh-rotation`: standalone Python 3 helper wrapping `wlr-randr` and `phoc-outputs-states` with a screen-on (`dpms=On`) safety check, `~/.config/phosh/rotation.conf` persistence, connector-rename resilience (`Unknown-1` -> `DSI-1`), and an interactive four-rotation verifier (`90 -> 180 -> 270 -> normal`).
 - `s10-phosh-rotation.service`: opt-in systemd user unit reapplying `~/.config/phosh/rotation.conf` on Phosh login.
 - `test-phosh-rotation.py`: unit tests for output parsing, config persistence, DPMS guard, calibration matrix math, and connector rename handling.
-- `s10-phosh-idle`: standalone Python 3 helper for issue [#28](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/28) providing read-only `status` inspection (GSettings, dconf drift, `DisplayConfig.PowerSaveMode`, DRM `dpms`/`fb0`, `/sys/class/backlight`, wakeup keys), opt-in `apply-policy` enforcing the issue [#14](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) no-suspend guard, and self-recovering coordinator DPMS `blank`/`wake`/`cycle` tests via `org.gnome.Mutter.DisplayConfig`.
+- `s10-phosh-idle`: standalone Python 3 helper for issue [#28](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/28) providing read-only `status` inspection (GSettings, dconf drift, `DisplayConfig.PowerSaveMode`, `NightLightSupported`, `Shell.Brightness.HasBrightnessControl`, DRM `dpms`/`fb0`, `/sys/class/backlight` incl. `scale` & `dry_run`, wakeup keys), read-only `verify-restore` readiness check, opt-in `apply-policy` enforcing the issue [#14](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) no-suspend guard, and self-recovering coordinator DPMS `blank`/`wake`/`cycle` tests via `org.gnome.Mutter.DisplayConfig`.
 - `90_beyond2lte_phosh_idle.gschema.override`: opt-in GSettings schema override template for no-suspend Phosh idle policy (`idle-delay=120`, `idle-dim=true`, `enable-suspend=false`, `sleep-inactive-*-type='nothing'`).
 - `s10-phosh-idle.conf.example` & `s10-phosh-idle.service`: opt-in user config and systemd user unit to apply the no-suspend idle policy on Phosh login.
-- `test-phosh-idle.py`: unit tests for idle status parsing, dconf drift detection, no-suspend guard enforcement, wakeup-key detection, and `finally`-block wake recovery.
-- `patches/0001-backlight-s6e3ha9-beyond2-fix-dt-phandle-and-probe.patch`: staged, unbuilt, unapplied kernel/DT follow-up patch against draft PR [#23](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/23) (issue [#7](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/7)) — NOT part of the main kernel build.
+- `test-phosh-idle.py`: unit tests for idle status parsing, backlight `scale`/`dry_run` inspection, D-Bus brightness/NightLight introspection, dconf drift detection, no-suspend guard enforcement, restore-path readiness verification, template validation, and `finally`-block wake recovery.
+- `patches/0001-backlight-s6e3ha9-beyond2-fix-dt-phandle-and-probe.patch`: historical staged patch against draft PR [#23](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/23) (reconciled in PR [#104](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/104) for issue [#7](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/7); retained for reference, NOT part of the kernel build).
 
 ## Why `LIBINPUT_CALIBRATION_MATRIX` Is Identity (`1 0 0 0 1 0`)
 
@@ -41,6 +41,9 @@ tools/s10-phosh/s10-phosh-rotation verify --pause
 # Read-only idle-power status (issue #28, no configuration changes)
 tools/s10-phosh/s10-phosh-idle status
 
+# Read-only restore-path readiness check (DPMS-on, KEY_POWER, touch, no-suspend guard)
+tools/s10-phosh/s10-phosh-idle verify-restore
+
 # Preview no-suspend idle policy commands (dry-run only)
 tools/s10-phosh/s10-phosh-idle apply-policy --idle-delay 120 --dry-run
 
@@ -54,8 +57,20 @@ tools/s10-phosh/s10-phosh-idle cycle --duration 5
 # 1. Install udev rule + hwdb entry (manual coordinator step)
 sudo make -C tools/s10-phosh install-udev
 
-# 2. Install optional user-session persistence unit (complements Phoc outputs.gvdb)
+# 2. Install optional user-session persistence & idle-policy units
 make -C tools/s10-phosh install-user
 systemctl --user daemon-reload
+
+# 2a. Enable rotation persistence (complements Phoc outputs.gvdb; issue #10)
 systemctl --user enable s10-phosh-rotation.service
+
+# 2b. Enable no-suspend idle policy on Phosh login (issue #28; keeps suspend off)
+make -C tools/s10-phosh install-idle-config
+systemctl --user enable s10-phosh-idle.service
+
+# 3. Alternative system-wide GSettings default (sorts after 99_nura_no_lockscreen)
+#    Note: per-user dconf entries still override system schema defaults.
+sudo install -m 0644 tools/s10-phosh/90_beyond2lte_phosh_idle.gschema.override \
+    /usr/share/glib-2.0/schemas/99_z_beyond2lte_phosh_idle.gschema.override
+sudo glib-compile-schemas /usr/share/glib-2.0/schemas
 ```

@@ -231,17 +231,37 @@ def inspect_drm_sysfs(sysfs_root: Path = Path("/sys")) -> Dict[str, Any]:
             }
 
     backlight_dir = sysfs_root / "class" / "backlight"
-    backlights: List[Dict[str, Optional[str]]] = []
+    backlights: List[Dict[str, Any]] = []
     if backlight_dir.is_dir():
         for entry in sorted(backlight_dir.iterdir()):
+            dry_run_val: Optional[bool] = None
+            dry_run_candidates = [
+                entry / "device" / "driver" / "module" / "parameters" / "dry_run",
+            ]
+            if entry.name.startswith("s6e3ha9"):
+                dry_run_candidates.append(
+                    sysfs_root / "module" / "s6e3ha9_beyond2_bl" / "parameters" / "dry_run"
+                )
+            for cand in dry_run_candidates:
+                raw_dr = read_text_file(cand)
+                if raw_dr is not None:
+                    low = raw_dr.strip().lower()
+                    if low in ("y", "1", "true"):
+                        dry_run_val = True
+                        break
+                    if low in ("n", "0", "false"):
+                        dry_run_val = False
+                        break
             backlights.append(
                 {
                     "name": entry.name,
                     "type": read_text_file(entry / "type"),
+                    "scale": read_text_file(entry / "scale"),
                     "brightness": read_text_file(entry / "brightness"),
                     "actual_brightness": read_text_file(entry / "actual_brightness"),
                     "max_brightness": read_text_file(entry / "max_brightness"),
                     "bl_power": read_text_file(entry / "bl_power"),
+                    "dry_run": dry_run_val,
                 }
             )
 
@@ -425,6 +445,44 @@ def read_status(
     except OSError:
         pass
 
+    has_brightness_control: Optional[bool] = None
+    try:
+        cp = runner(
+            [
+                "busctl",
+                "--user",
+                "get-property",
+                "org.gnome.Shell.Brightness",
+                "/org/gnome/Shell/Brightness",
+                "org.gnome.Shell.Brightness",
+                "HasBrightnessControl",
+            ],
+            env=senv,
+        )
+        if cp.returncode == 0:
+            has_brightness_control = parse_busctl_bool(cp.stdout)
+    except OSError:
+        pass
+
+    night_light_supported: Optional[bool] = None
+    try:
+        cp = runner(
+            [
+                "busctl",
+                "--user",
+                "get-property",
+                "org.gnome.Mutter.DisplayConfig",
+                "/org/gnome/Mutter/DisplayConfig",
+                "org.gnome.Mutter.DisplayConfig",
+                "NightLightSupported",
+            ],
+            env=senv,
+        )
+        if cp.returncode == 0:
+            night_light_supported = parse_busctl_bool(cp.stdout)
+    except OSError:
+        pass
+
     wlr_outputs: List[Dict[str, Any]] = []
     try:
         cp = runner(["wlr-randr"], env=senv)
@@ -452,6 +510,8 @@ def read_status(
         "dbus": {
             "power_save_mode": power_save_mode,
             "screensaver_active": screensaver_active,
+            "has_brightness_control": has_brightness_control,
+            "night_light_supported": night_light_supported,
             "power_profile": power_profile,
         },
         "wlr_randr": wlr_outputs,
@@ -604,6 +664,111 @@ def load_idle_config(path: Path = DEFAULT_CONFIG_PATH) -> Dict[str, str]:
     return cfg
 
 
+def evaluate_restore_readiness(status: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Strictly read-only evaluation of the DPMS-on + input-wake restore path.
+    Verifies all software/sysfs/input invariants required to restore image and
+    touch input after blanking without toggling the live display.
+    """
+    dbus = status.get("dbus", {})
+    sysfs = status.get("sysfs", {})
+    connectors = sysfs.get("connectors", {})
+    input_wake = status.get("input_wake", {})
+    caps = status.get("capabilities", {})
+
+    selected_conn: Optional[str] = None
+    for pref in PREFERRED_INTERNAL_OUTPUTS:
+        if pref in connectors:
+            selected_conn = pref
+            break
+    if selected_conn is None and connectors:
+        selected_conn = sorted(connectors.keys())[0]
+
+    conn_info = connectors.get(selected_conn, {}) if selected_conn else {}
+    touch = input_wake.get("touchscreen") or {}
+    gpio_keys = input_wake.get("gpio_keys") or {}
+
+    checks: List[Dict[str, Any]] = [
+        {
+            "name": "display_config_reachable",
+            "ok": dbus.get("power_save_mode") is not None,
+            "detail": (
+                f"org.gnome.Mutter.DisplayConfig.PowerSaveMode={dbus.get('power_save_mode')}"
+                if dbus.get("power_save_mode") is not None
+                else "org.gnome.Mutter.DisplayConfig unreachable on session bus"
+            ),
+        },
+        {
+            "name": "screensaver_reachable",
+            "ok": dbus.get("screensaver_active") is not None,
+            "detail": (
+                f"org.gnome.ScreenSaver.GetActive()={dbus.get('screensaver_active')}"
+                if dbus.get("screensaver_active") is not None
+                else "org.gnome.ScreenSaver unreachable on session bus"
+            ),
+        },
+        {
+            "name": "internal_connector_connected",
+            "ok": bool(selected_conn and conn_info.get("status") == "connected"),
+            "detail": (
+                f"{selected_conn}: status={conn_info.get('status')} enabled={conn_info.get('enabled')} dpms={conn_info.get('dpms')}"
+                if selected_conn
+                else "no DRM connector found under /sys/class/drm"
+            ),
+        },
+        {
+            "name": "touchscreen_present",
+            "ok": bool(touch.get("name") == "s6sy761" and touch.get("devnode")),
+            "detail": (
+                f"{touch.get('name')} ({touch.get('devnode')})"
+                if touch.get("devnode")
+                else "s6sy761 touchscreen not found in /proc/bus/input/devices"
+            ),
+        },
+        {
+            "name": "key_power_wakeup_enabled",
+            "ok": bool(gpio_keys.get("key_power_is_wakeup") is True and gpio_keys.get("power_switch_tag") is True),
+            "detail": (
+                f"{gpio_keys.get('name')} ({gpio_keys.get('devnode')}) "
+                f"KEY_POWER_wakeup={gpio_keys.get('key_power_is_wakeup')} "
+                f"power_switch_tag={gpio_keys.get('power_switch_tag')}"
+                if gpio_keys
+                else "gpio-keys input device not found"
+            ),
+        },
+        {
+            "name": "no_suspend_guard_ok",
+            "ok": bool(caps.get("suspend_disabled_guard_ok") is True),
+            "detail": (
+                "issue #14 suspend-off guard intact (KEY_POWER wakes without suspend; s6sy761 stays open)"
+                if caps.get("suspend_disabled_guard_ok")
+                else "; ".join(caps.get("suspend_guard_violations", [])) or "suspend guard violation"
+            ),
+        },
+    ]
+
+    return {
+        "ready": all(c["ok"] for c in checks),
+        "selected_connector": selected_conn,
+        "current_dpms": conn_info.get("dpms"),
+        "current_power_save_mode": dbus.get("power_save_mode"),
+        "checks": checks,
+    }
+
+
+def format_restore_readiness_human(report: Dict[str, Any]) -> str:
+    verdict = "PASS" if report["ready"] else "FAIL"
+    lines = [
+        f"=== Phosh Idle Restore-Path Readiness (read-only): {verdict} ===",
+        f"Connector              : {report['selected_connector'] or 'none'} (dpms={report['current_dpms']})",
+        f"DisplayConfig PowerSave: {report['current_power_save_mode']} (0=ON, 3=OFF)",
+    ]
+    for chk in report["checks"]:
+        mark = "OK" if chk["ok"] else "FAIL"
+        lines.append(f"  [{mark:<4}] {chk['name']}: {chk['detail']}")
+    return "\n".join(lines)
+
+
 def format_status_human(status: Dict[str, Any]) -> str:
     caps = status["capabilities"]
     dbus = status["dbus"]
@@ -613,10 +778,20 @@ def format_status_human(status: Dict[str, Any]) -> str:
         f"Selected output        : {status['selected_output'] or 'none'}",
         f"DisplayConfig PowerSave: {dbus['power_save_mode']} (0=ON, 3=OFF)",
         f"ScreenSaver Active     : {dbus['screensaver_active']}",
+        f"Brightness / NightLight: HasBrightnessControl={dbus.get('has_brightness_control')} NightLightSupported={dbus.get('night_light_supported')}",
         f"Power Profile          : {dbus['power_profile']}",
         f"fb0                    : name={sysfs['fb0']['name']} blank={sysfs['fb0']['blank']}",
         f"Backlight devices      : {len(sysfs['backlights'])}",
     ]
+    for bl in sysfs["backlights"]:
+        dr_suffix = ""
+        if bl.get("dry_run") is not None:
+            dr_suffix = f" dry_run={'Y' if bl['dry_run'] else 'N'}"
+        lines.append(
+            f"  - {bl['name']}: brightness={bl['brightness']}/{bl['max_brightness']} "
+            f"actual={bl['actual_brightness']} bl_power={bl['bl_power']} "
+            f"scale={bl.get('scale')} type={bl['type']}{dr_suffix}"
+        )
     for conn, info in sysfs["connectors"].items():
         lines.append(
             f"DRM connector {conn:<10}: status={info['status']} enabled={info['enabled']} dpms={info['dpms']}"
@@ -655,6 +830,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="Read-only inspection of Phosh/Phoc idle & DRM power state")
     p_status.add_argument("--json", action="store_true", help="Output JSON")
 
+    p_verify = sub.add_parser(
+        "verify-restore",
+        help="Read-only check that DPMS-on, KEY_POWER wake, touch, and no-suspend invariants are intact",
+    )
+    p_verify.add_argument("--json", action="store_true", help="Output JSON")
+
     p_apply = sub.add_parser("apply-policy", help="Apply no-suspend Phosh idle policy via gsettings")
     p_apply.add_argument("--idle-delay", type=int, default=None, help="Idle delay in seconds (0 disables idle blanking)")
     p_apply.add_argument("--idle-brightness", type=int, default=None, help="Dim brightness percentage (0..100)")
@@ -687,6 +868,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(format_status_human(st))
         return 0
+
+    if args.command == "verify-restore":
+        st = read_status()
+        report = evaluate_restore_readiness(st)
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print(format_restore_readiness_human(report))
+        return 0 if report["ready"] else 1
 
     if args.command == "apply-policy":
         cfg = load_idle_config(args.config)
