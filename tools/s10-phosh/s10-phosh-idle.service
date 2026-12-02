@@ -5,8 +5,7 @@
 #
 # Does NOT enable system suspend (issue #14 remains strictly disabled).
 # Install via:
-#   make -C tools/s10-phosh install-user
-#   cp tools/s10-phosh/s10-phosh-idle.conf.example ~/.config/phosh/idle.conf
+#   make -C tools/s10-phosh install-user install-idle-config
 #   systemctl --user daemon-reload
 #   systemctl --user enable s10-phosh-idle.service
 

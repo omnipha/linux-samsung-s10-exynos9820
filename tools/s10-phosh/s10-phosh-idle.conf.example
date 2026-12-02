@@ -4,10 +4,10 @@
 # Install to: ~/.config/phosh/idle.conf
 #
 # Idle timeout in seconds before Phosh/gsd-power blanks the display (0 disables).
-# gsd-power attempts dimming at 4/5 of idle_delay once /sys/class/backlight exists.
+# gsd-power dims at 4/5 of idle_delay via /sys/class/backlight/s6e3ha9-beyond2 (#7).
 idle_delay=120
 
-# Dimming target percentage (0..100) used by gsd-power once backlight exists (#7).
+# Dimming target percentage (0..100) used by gsd-power via s6e3ha9-beyond2 (#7).
 idle_brightness=30
 
 # Request power-profiles-daemon power-saver profile (placeholder driver on current kernel).
