@@ -414,3 +414,51 @@ Regulatory fix (PR #124) and 60-min WLAN soak with `0` client disconnects are no
 **verified on two one-shot kernels** (`g936fcda04c5f` §7, `g9655a1cd8375` §8).
 WLAN work items of #20 are complete; the issue stays open pending the owner's
 decision on the production default.
+
+---
+
+## 9. Confirmation Soak on `7.2.0-rc2-g38b0e16cdc9c` (2026-12-02, Measured)
+
+Third one-shot confirmation, on the kernel built from origin/main `38b0e16cd`
+(PR #135 camera work on top of the §8 kernel line; still contains PR #124
+`67ca50309` regulatory fix). Booted as one-shot entry `pmos-mb007.conf`
+04:25:29 UTC; soak window `04:37:06–05:37:07 UTC` (61 samples, 3601 s).
+Raw data (device-local, not in the repo): `/home/user/soak-20/`
+(`soak-g38b0e16cdc9c.csv`, `summary-g38b0e16cdc9c.txt`).
+
+### 9.1 Regulatory Pre-Check
+
+- `iw reg get` at sample 0 and post-soak: `global` and `phy#0` both
+  `country DE: DFS-ETSI`, 5150–6425 MHz at 23/20/26 dBm (ETSI) — PR #124
+  verified live on this kernel for the third time.
+
+### 9.2 60-Minute Soak
+
+- **Association:** 61/61 samples connected on 5 GHz ch 124 (`5620 MHz`,
+  VHT80, DFS), `connected_time` 623 s -> 4140 s monotonic — **0 disconnects,
+  0 roams** (in contrast to §8, the AP did not band-steer this window).
+- **Signal:** -70 dBm at start and end, in-window range -71 dBm (samples
+  mid-run) to -69 dBm post-soak; RX bitrate 576–648 MBit/s.
+- **Reachability:** WAN ping (1.1.1.1) **60/61 OK** — 1 missed echo at
+  sample 38 (`05:15:06 UTC`, LAN gateway answered 1.780 ms, WLAN link
+  intact); LAN gateway **61/61 OK**; **simultaneous WAN+LAN failure: 0/61**.
+- **Counters (delta sample 0 -> 60):** `wlan0` RX errors **0**, TX errors
+  **0**, TX drops **0**; station `tx failed` 9 -> 124 (+115, no retransmit
+  storm, bitrate stable); PCIe AER rootport+endpoint **0/0/0** across all
+  61 samples; `dmesg` delta 211 lines, **0 brcmfmac/cfg80211/AER/pcieport
+  lines** (total stays at the 5 boot lines), 0 warnings, 0 oopses, `tainted`
+  unchanged `4612`, same `boot_id` (no reboot).
+- **Throughput after soak:** downlink TCP `-R` 15 s = **357 Mbits/sec**
+  (638 MBytes, 0 retransmits), uplink 15 s = **46.6 Mbits/sec sender**
+  (WAN upstream ceiling, same public endpoint as §7/§8).
+- **Post-run integrity:** loader 4 files on disk = the 3 permanent entries
+  plus `safemode.conf`, untouched; `ubootefi.var == .orig` (`cmp rc=0`);
+  `s10-gnss-return.timer` armed (07:26 UTC), `s10-24h-observe.timer` active.
+
+### 9.3 Issue #20 Status
+
+Regulatory fix (PR #124) + DE/5 GHz verification + 60-min soak with
+**0 client disconnects** are now measured on **three** kernels
+(§7 `g936fcda04c5f`, §8 `g9655a1cd8375`, §9 `g38b0e16cdc9c`). All WLAN work
+items of #20 are complete; the issue stays open pending the owner's decision
+on the production default.
