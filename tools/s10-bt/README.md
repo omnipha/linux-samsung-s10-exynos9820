@@ -20,10 +20,17 @@ for full measurements, kernel/DT background, and stock evidence.
 - `s10-bt-setup.py` — serdev firmware rebind (`build 0000` → `build 0173`) and
   public BD_ADDR programming (`MGMT_OP_SET_PUBLIC_ADDRESS` `0x0039` → kernel
   `btbcm_set_bdaddr()` / HCI `0xFC01`).
+- `s10-bt-setup-boot.sh` — bounded boot wrapper with one 90 s delayed retry for
+  transient MGMT index unavailability (`TimeoutStartSec=1170`).
+- `s10-bt-pairing.py` — redacted BlueZ D-Bus read-only status check, non-audio
+  peripheral pairing helper (keyboard/mouse/HID only; audio profiles refused),
+  and post-reboot `verify-reconnect` persistence check (Phase 3).
 - `beyond2lte-bt-setup.service` — `systemd` oneshot unit ordered before
   `bluetooth.service` and `bluetooth.target` (parallel to `sshd.service`).
-- `test-s10-bt-setup.py` — offline unit test suite (`make test`, no root).
-- `Makefile` — install/uninstall/test targets.
+- `test-s10-bt-setup.py` — offline unit test suite for `s10-bt-setup.py`.
+- `test-s10-bt-pairing.py` — offline unit test suite for `s10-bt-pairing.py`
+  (`make check-pairing`, also run by `make test`).
+- `Makefile` — install/uninstall/test/check-pairing targets.
 
 ## Install on `beyond2lte`
 
@@ -39,4 +46,15 @@ Check status (redacted, read-only):
 
 ```sh
 sudo /usr/local/sbin/s10-bt-setup --status
+sudo /usr/local/sbin/s10-bt-pairing status
+```
+
+Pair a non-audio HID peripheral and verify reconnect after reboot (redacted,
+no A2DP/HFP/SCO):
+
+```sh
+sudo /usr/local/sbin/s10-bt-pairing pair --alias "BT Keyboard" --device-type keyboard --dry-run
+sudo /usr/local/sbin/s10-bt-pairing pair --alias "BT Keyboard" --device-type keyboard
+# After reboot:
+sudo /usr/local/sbin/s10-bt-pairing verify-reconnect --alias "BT Keyboard" --wait 30
 ```
