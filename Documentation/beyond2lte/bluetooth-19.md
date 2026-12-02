@@ -1,0 +1,249 @@
+# Galaxy S10+ (`beyond2lte`) Bluetooth BD Address & Setup Path — Issue #19 Phase 1
+
+Status record, root-cause analysis, and implementation for
+[#19](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/19) Phase 1
+on Samsung Galaxy S10+ (`SM-G975F`, `beyond2lte`, unit `mb007`): stable public
+Bluetooth Device Address (BD_ADDR) programming and a clean `serdev` firmware +
+BD_ADDR setup path.
+
+> **Scope & Policy**
+> - **No audio:** A2DP / HFP / SCO are explicitly excluded from Phase 1 and
+>   untouched.
+> - **No device identifiers or blobs:** No unit BD_ADDR, MAC address, IMEI,
+>   serial number, `.hcd` firmware blob, or credential is stored here or printed
+>   by any helper. Only boolean read/change comparisons (`vorher == nachher`)
+>   and generic Broadcom silicon defaults (`AA:AA:AA:AA:AA:AA`,
+>   `43:75:B1:00:1F:AC`, `00:00:00:00:00:00`) are recorded.
+> - **Boot chain untouched:** Loader entries, `/boot/ubootefi.var`, initramfs,
+>   installed DTB, and safemode were not modified.
+
+---
+
+## 1. Measured Baseline (`mb007`, 2026-12-02)
+
+Environment (**measured**): `mb007` (`SM-G975F`, `beyond2lte`), kernel
+`7.2.0-rc2-g936fcda04c5f #31 SMP PREEMPT`, `systemd`, `bluetooth.service`
+active, `/lib/firmware/brcm/BCM4362A2.samsung,beyond2lte.hcd` present on rootfs
+(176,658 bytes, device-private).
+
+### 1.1 Available userspace tools (**measured**)
+- Present: `/usr/sbin/bluetoothctl`, `/usr/sbin/rfkill`, `/usr/sbin/systemctl`,
+  `python3`, `/sys/kernel/debug/bluetooth/hci0/*`, Linux Bluetooth MGMT socket
+  (`AF_BLUETOOTH`, `BTPROTO_HCI`, `HCI_CHANNEL_CONTROL`).
+- Absent on `mb007`: `btmgmt`, `hciconfig`, `btmon`, `hciattach`, `btattach`.
+
+### 1.2 Why `hciattach` is not used (**measured** + tree inspection)
+- `&serial1` (`10840000.serial`, `ttySAC1`, `uart-has-rtscts`) defines an
+  in-tree `serdev` child node `bluetooth { compatible = "brcm,bcm4329-bt"; ... }`
+  bound directly by built-in `hci_uart_bcm` (`CONFIG_SERIAL_DEV_BUS=y`,
+  `CONFIG_SERIAL_DEV_CTRL_TTYPORT=y`, `CONFIG_BT_HCIUART=y`,
+  `CONFIG_BT_HCIUART_BCM=y`, `serdev` `serial0-0` → `hci0`).
+- Because the kernel `serdev` bus owns the UART directly (no userspace
+  `/dev/ttySAC1` line discipline attach), legacy `hciattach` / `btattach` is
+  superseded by `hci_uart_bcm`.
+
+### 1.3 Early-boot state before rebind (**measured**)
+- `hci_uart_bcm serial0-0` probes at `t = 0.257 s` inside the initramfs before
+  rootfs is mounted, cannot load `brcm/BCM4362A2.samsung,beyond2lte.hcd`, and
+  leaves `hci0` on unpatched ROM firmware:
+  - `dmesg`: `BCM: chip id 149`, `BCM4375B1`,
+    `BCM4362A2 (000.017.017) build 0000`, `firmware Patch file not found`.
+  - `/sys/kernel/debug/bluetooth/hci0/hci_revision` = `0`, `hci_version` = `9`,
+    `manufacturer` = `15` (`0x000f`).
+  - `MGMT_OP_READ_INFO` (`0x0004`): controller BD_ADDR is Broadcom ROM default
+    **`AA:AA:AA:AA:AA:AA`** (`BDADDR_BCM43430A1`, `read=yes`, `is_default=yes`).
+  - `MGMT_OP_READ_CONFIG_INFO` (`0x0037`): `supported_options = ['public-address']`,
+    `missing_options = []`.
+- Why `AA:AA:AA:AA:AA:AA` did not trigger `HCI_QUIRK_INVALID_BDADDR`: in
+  `drivers/bluetooth/hci_bcm.c:bcm_setup()`, when `btbcm_initialize()` fails to
+  find the `.hcd` patch, `fw_load_done` remains `false` and `bcm_setup()`
+  returns early (`if (!fw_load_done) return 0;`), skipping `btbcm_finalize()`,
+  `btbcm_check_bdaddr()`, operational baudrate, and `host-wakeup` IRQ/sleep
+  setup.
+
+### 1.4 State after `serial0-0` rebind & `.hcd` patchram (**measured**)
+- Unbinding and rebinding `serial0-0` on `hci_uart_bcm` after rootfs mount
+  downloads `/lib/firmware/brcm/BCM4362A2.samsung,beyond2lte.hcd` in ~20 s:
+  ```text
+  hci_uart_bcm serial0-0: supply vbat not found, using dummy regulator
+  hci_uart_bcm serial0-0: supply vddio not found, using dummy regulator
+  Bluetooth: hci0: BCM: chip id 149
+  Bluetooth: hci0: BCM: features 0x0f
+  Bluetooth: hci0: BCM4375B1
+  Bluetooth: hci0: BCM4362A2 (000.017.017) build 0000
+  Bluetooth: hci0: BCM4362A2 'brcm/BCM4362A2.samsung,beyond2lte.hcd' Patch
+  Bluetooth: hci0: BCM: features 0x0f
+  Bluetooth: hci0: BCM4375B1 Beyond SEMCO BT EPA E43 Ant0 [Baseline: 0173]
+  Bluetooth: hci0: BCM4362A2 (000.017.017) build 0173
+  ```
+- `/sys/kernel/debug/bluetooth/hci0/hci_revision` = `173` (`patched=yes`).
+- However, `MGMT_OP_READ_INFO` (`0x0004`) revealed that **even after `.hcd`
+  patchram**, the controller reports the Broadcom silicon default address
+  **`43:75:B1:00:1F:AC`** (`{0xac, 0x1f, 0x00, 0xb1, 0x75, 0x43}` — identical
+  pattern to `BDADDR_BCM4345C5` = `43:45:C5:00:1F:AC` and `BDADDR_BCM43341B` =
+  `43:34:1B:00:1F:AC` in `drivers/bluetooth/btbcm.c`).
+- Because `43:75:B1:00:1F:AC` is not in `btbcm_check_bdaddr()`'s list,
+  `HCI_QUIRK_INVALID_BDADDR` was not set and `hci0` stayed on the generic
+  Broadcom default address (`read=yes`, `is_default=yes`).
+
+---
+
+## 2. Stock Evidence, Mainline Tree Analysis & Reference
+
+### 2.1 Stock source of BD_ADDR (**stock evidence**)
+Inspected `PARTLABEL=vendor` (`/dev/sda26`) and `PARTLABEL=efs` (`/dev/sda3`)
+strictly read-only (immediately unmounted; no raw address logged):
+- `vendor/etc/init/init.exynos9820.rc`:
+  ```rc
+  setprop ro.bt.bdaddr_path "/mnt/vendor/efs/bluetooth/bt_addr"
+  ```
+- `efs:/bluetooth/bt_addr` exists and contains a 17-byte ASCII colon-separated
+  (`XX:XX:XX:XX:XX:XX`) globally-administered unicast BD_ADDR (`zero=no`,
+  `broadcast=no`, `multicast=no`, `locally_administered=no`), distinct from
+  `efs:/wifi/.mac.info`.
+- Conclusion (**stock evidence** + **measured**): BCM4375B1 on `beyond2lte` has
+  no per-unit BD_ADDR burned into chip OTP/efuse. Stock Android loads the
+  address from `efs:/bluetooth/bt_addr` (`ro.bt.bdaddr_path`) and writes it to
+  the controller via Broadcom vendor HCI command `0xFC01` (`Write_BD_ADDR`).
+
+### 2.2 Mainline kernel capabilities in this tree (tree inspection)
+- `drivers/bluetooth/btbcm.c:148`: `btbcm_set_bdaddr()` already implements
+  Broadcom vendor HCI opcode `0xFC01`.
+- `drivers/bluetooth/hci_bcm.c:591`: wires `hu->hdev->set_bdaddr = btbcm_set_bdaddr`,
+  which automatically enables `MGMT_OP_SET_PUBLIC_ADDRESS` (`0x0039`,
+  `net/bluetooth/mgmt.c:8125`) as well as DT `local-bd-address` application
+  (`net/bluetooth/hci_sync.c:5083`).
+- `net/bluetooth/hci_sync.c:3608`: `hci_dev_get_bd_addr_from_property()` reads
+  `local-bd-address` (6-byte little-endian `uint8-array`) from
+  `dev_fwnode(hdev->dev.parent)` (which `hci_serdev.c:358` sets to
+  `&hu->serdev->dev`, i.e. the `&serial1/bluetooth` DT node) and explicitly
+  ignores an all-zero `[00 00 00 00 00 00]` placeholder.
+- **Gap found in `drivers/bluetooth/hci_bcm.c:645`:** `hci_bcm` only set
+  `HCI_QUIRK_USE_BDADDR_PROPERTY` if `HCI_QUIRK_INVALID_BDADDR` was already set.
+  For BCM4375B1 (`43:75:B1:00:1F:AC`), a bootloader-populated
+  `local-bd-address` DT property would therefore be ignored.
+- **Why `43:75:B1:00:1F:AC` was NOT added to `HCI_QUIRK_INVALID_BDADDR` in
+  `btbcm.c`:** `beyond1lte` (`mb013`) shares `drivers/bluetooth/btbcm.c` and
+  currently runs `beyond1lte-bt-firmware.service` without a public BD_ADDR
+  setter or bootloader DT patching. Forcing `HCI_QUIRK_INVALID_BDADDR` would
+  strand `beyond1lte` in `HCI_UNCONFIGURED` and regress `bluetoothctl power on`
+  on `mb013`. Checking for a non-zero `local-bd-address` in `hci_bcm.c`
+  (matching `drivers/bluetooth/btnxpuart.c:1898-1902`) enables the mainline DT
+  path cleanly with zero regression on `beyond1lte`.
+
+### 2.3 Reference (`butztill/s10-linux`, local read-only check)
+- **Reference:** `/home/user/butztill-s10-linux/dts/s10-production-20261026.dts`
+  defines `serial@10840000/bluetooth` (`brcm,bcm4349-bt`) without a
+  `local-bd-address` property or BD_ADDR helper; `docs/public/STATUS.md` notes
+  initialization/suspend timeouts remain and Bluetooth audio is not qualified.
+
+---
+
+## 3. Implementation
+
+Both the mainline DT path and the device-only runtime setup path (needed until
+U-Boot patches `local-bd-address` from EFS and/or `.hcd` is in early boot) are
+implemented cleanly:
+
+1. **Kernel driver (`drivers/bluetooth/hci_bcm.c`):**
+   In `bcm_setup()` after `btbcm_finalize()`, set `HCI_QUIRK_USE_BDADDR_PROPERTY`
+   when either `HCI_QUIRK_INVALID_BDADDR` is set **or** `&hu->serdev->dev`
+   provides a non-zero `local-bd-address` DT property. All-zero placeholders
+   are ignored so boards without bootloader patching are not forced into
+   `HCI_UNCONFIGURED`.
+2. **Device Tree (`arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`):**
+   Added `local-bd-address = [00 00 00 00 00 00];` placeholder under
+   `&serial1/bluetooth` (following the upstream `arch/arm64/boot/dts/apple/*.dts`
+   convention; never hardcoded in-tree).
+3. **DT Binding (`Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml`):**
+   Added `- $ref: bluetooth-controller.yaml#` under `allOf:` so
+   `local-bd-address` is schema-valid.
+4. **Device-only userspace boot-setup path (`tools/s10-bt/`):**
+   - `tools/s10-bt/s10-bt-setup.py`: pure Python 3 stdlib helper using the
+     Linux Bluetooth MGMT socket (`AF_BLUETOOTH`, `HCI_CHANNEL_CONTROL`; no
+     `btmgmt`/`hciconfig`/`hciattach` needed), `flock`-serialized:
+     1. Rebinds `serial0-0` on `hci_uart_bcm` when `hci_revision == 0` and
+        `/lib/firmware/brcm/BCM4362A2.samsung,beyond2lte.hcd` is present
+        (`build 0000` → `build 0173`).
+     2. Reads & validates the device-private BD_ADDR from
+        `/etc/bluetooth/beyond2lte-bdaddr` (mode `0600`, one-time extracted
+        read-only from `PARTLABEL=efs` via `--init-bdaddr-from-efs`), rejects
+        all-zero, broadcast, multicast, and known Broadcom default addresses.
+     3. Programs the public BD_ADDR via `MGMT_OP_SET_PUBLIC_ADDRESS` (`0x0039`
+        → kernel `btbcm_set_bdaddr()` / HCI `0xFC01`), tolerating transient
+        `MGMT_STATUS_INVALID_INDEX` (`0x11`) while `HCI_CONFIG` is active, and
+        verifies readback (`read=yes`, `changed=yes|no`, `before_eq_after`,
+        `matches_target=yes`). Raw BD addresses are never printed or logged.
+   - `tools/s10-bt/beyond2lte-bt-setup.service`: `systemd` oneshot unit
+     (`After=local-fs.target sys-kernel-debug.mount`,
+     `Before=bluetooth.service bluetooth.target`, `WantedBy=multi-user.target`
+     so udev `bluetooth.target` events during rebind cannot re-trigger it;
+     runs in parallel with `sshd.service`).
+   - `tools/s10-bt/test-s10-bt-setup.py`: offline unit test suite (8 tests,
+     no root, verifies redaction guarantee).
+
+---
+
+## 4. Verification & Measured Evidence (`mb007`, 2026-12-02)
+
+All checks below were **measured** on `mb007` (`7.2.0-rc2-g936fcda04c5f`, no
+full kernel build, no `/boot` changes, no reboot):
+
+- **Compile-check (changed targets only):**
+  ```sh
+  PATH=/usr/lib/llvm21/bin:$PATH make O=out ARCH=arm64 LLVM=1 -j6 \
+    drivers/bluetooth/hci_bcm.o exynos/exynos9820-beyond2lte.dtb
+  ```
+  Exit `0`, zero warnings. `dtc -I dtb -O dts` on
+  `out/arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dtb` confirms
+  `local-bd-address = [00 00 00 00 00 00];` inside `bluetooth` under
+  `serial@10840000`.
+- **Offline unit tests (`make -C tools/s10-bt test`):** `8` passed, `0` failed
+  (including explicit assertion that the test BD_ADDR never appears in
+  stdout/stderr).
+- **Live MGMT `SET_PUBLIC_ADDRESS` & power-cycle stability (measured):**
+  - Before: `hci_revision=173`, `is_bcm4375_def=True`, `matches_target=False`.
+  - `MGMT_OP_SET_POWERED(0)` → `status=0x00`; `MGMT_OP_SET_PUBLIC_ADDRESS`
+    (`0x0039`) with stock `efs:/bluetooth/bt_addr` → `status=0x00`.
+  - After set, after `SET_POWERED(1)`, and after an additional off→on power
+    cycle: `vorher == nachher: False`, `changed: True`,
+    `matches_stock_efs: True`, `stable_across_power_cycle: True`,
+    `is_bcm4375_def: False`, `is_zero: False`, `0` kernel warnings/errors.
+  - Cross-check: `bluetoothctl show` reports type `public` and matches both
+    `/sys/kernel/debug/bluetooth/hci0/identity` and `efs:/bluetooth/bt_addr`
+    (addresses redacted).
+- **Live end-to-end `s10-bt-setup` & `systemd` unit verification (measured):**
+  - `sudo make -C tools/s10-bt install` + `sudo /usr/local/sbin/s10-bt-setup --init-bdaddr-from-efs`:
+    created `/etc/bluetooth/beyond2lte-bdaddr` (`0600 root:root`, 18 bytes,
+    device-private).
+  - `systemd-analyze verify /etc/systemd/system/beyond2lte-bt-setup.service`:
+    no warnings or ordering cycles for `beyond2lte-bt-setup.service`.
+  - `sudo /usr/local/sbin/s10-bt-setup --force-rebind`:
+    rebound `serial0-0`, loaded `BCM4362A2.samsung,beyond2lte.hcd`
+    (`hci_revision=173`), updated BD_ADDR (`read=yes changed=yes
+    before_eq_after=no matches_target=yes
+    class=bcm4375b1-default->valid-unicast-global`), exit `0`.
+  - `sudo systemctl restart beyond2lte-bt-setup.service`:
+    `Active: active (exited)`, `status=0/SUCCESS` in `119 ms`, idempotent
+    (`skipping rebind`, `read=yes changed=no before_eq_after=yes
+    matches_target=yes class=valid-unicast-global->valid-unicast-global`),
+    zero raw BD addresses in `journalctl`.
+  - Final `sudo /usr/local/sbin/s10-bt-setup --status`:
+    `serdev=serial0-0`, `hci=hci0`,
+    `firmware=/lib/firmware/brcm/BCM4362A2.samsung,beyond2lte.hcd`,
+    `hci_revision=173`, `patched=yes`, `bdaddr_read=yes`,
+    `bdaddr_class=valid-unicast-global`, `bdaddr_is_default=no`,
+    `bdaddr_matches_file=yes`, `powered=yes`.
+
+---
+
+## 5. Remaining Work (Later Phases of Issue #19)
+
+- Unattended post-reboot verification of `beyond2lte-bt-setup.service` (and
+  optionally bootloader-populated DT `local-bd-address` once Coordinator builds
+  a kernel with the `hci_bcm.c` + DTS change) to confirm BD_ADDR stability
+  across cold/warm boots.
+- Pairing and reconnect persistence test across reboot (keyboard or non-audio
+  peripheral; Phase 2).
+- Suspend/resume behaviour under [#14](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14).
+- A2DP/HFP audio stays out of scope until audio support lands in its own issue.

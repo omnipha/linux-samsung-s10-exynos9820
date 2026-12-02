@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Load BCM4375 Bluetooth patch firmware and public BD_ADDR on beyond2lte
+After=local-fs.target sys-kernel-debug.mount
+Wants=sys-kernel-debug.mount
+Before=bluetooth.service bluetooth.target
+ConditionPathExists=/sys/bus/serial/drivers/hci_uart_bcm
+ConditionPathExistsGlob=/lib/firmware/brcm/BCM*.hcd
+ConditionPathExists=/etc/bluetooth/beyond2lte-bdaddr
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=90
+ExecStart=/usr/local/sbin/s10-bt-setup
+
+[Install]
+WantedBy=multi-user.target
