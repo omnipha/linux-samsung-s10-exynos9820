@@ -317,3 +317,45 @@ Evidence items are categorized as follows:
   - Active capture DMA confirmed via `/sys/bus/platform/devices/soc@0:abox-mic-card/regs`: `WDMA1_CTL=0x400921 STATUS=0x80500078 ... UAIF0_CTL=0x1000016 FMT=0x984f000 DIV=0x17f ROUTE1=0x8`.
 - Boot `dmesg` again showed benign `[    1.105345] madera spi2.0: Missing MCLK2, requires 32kHz clock` followed by `CS47L93 silicon revision 1`, with zero kernel errors during playback or capture.
 - Validation checks: `sh -n`, `systemd-analyze verify`, and `./Documentation/beyond1lte/test-beyond1lte-audio-default` (20 passed, 0 failed) all passed. See `Documentation/beyond1lte/audio-mixer.md` Section 6 for full tables.
+
+## Rear main camera (S5K2L4) DT bring-up & capture prep (#126)
+
+### Evidence categorization
+- `measured`: Live measurements on test unit `mb013` running kernel `7.2.0-rc2-g9d36288c3cee`.
+- `stock evidence`: Verified from `mb013`'s read-only stock `dtb` (`/dev/sda12`) and `dtbo` (`/dev/sda13`) partitions across all 9 `BEYOND1LTE EUR OPEN` overlays (revisions 17, 18, 19, 20, 21, 22, 23, 24, 26). All 9 revisions are identical for S5K2L4, `fimc_is_sensor0`, `hsi2c_0`, `hsi2c_24` (S2MPB02 BUCK1), and `hsi2c_42` (S2MPB03 LDO1–LDO6).
+- `reference`: Mainline driver bindings and register/clock definitions shared with Exynos 9820 (`exynos9820-beyond2lte.dts`, `drivers/media/platform/samsung/exynos9820-camera/`).
+
+### Stock overlay verification (S5K2L4 / CSIS0 / PMICs)
+
+| Signal / Block | Stock `beyond1lte` (base DTB + DTBO rev 17–26) | Mainline DT (`exynos9820-beyond1lte.dts`) | Classification | Notes |
+| --- | --- | --- | --- | --- |
+| Sensor module / I2C addr | `fimc-is-2l4@10` (`reg = <0x10>`, `id = 0`, `position = 0` rear) | `s5k2l4: sensor@10` (`compatible = "samsung,s5k2l4"`, `orientation = <1>`, `rotation = <270>`) | Stock evidence + reference | All 9 revisions identical; `rev_reg` matches `0xa102` |
+| `sensor_i2c_ch` / I2C bus | `sensor_i2c_ch = <0>`, `hsi2c_0` (`/hsi2c@10860000`, USI `0x10821008`, SPI 410 / `0x19a`, 1 MHz, `fast-plus-mode`, `reset-before-trans`) | `&usi0` (`0x108600c0`, `sysreg_peric1 0x1008`) + `hsi2c_cam0` (`0x10860000`, SPI 410, 1 MHz) | Stock evidence | Pins `gpc0-0`, `gpc0-1`: idle func 0 (`hsi2c0-bus-in`), active func 2 drv 0 (`hsi2c0_bus`) |
+| `gpio_reset` | `gpio_reset = <&gpg2 6 1>` (`gpg2-6`) | `reset-gpios = <&gpg2 6 GPIO_ACTIVE_LOW>` | Stock evidence (pin) + reference (flag) | `s5k-cis.c` asserts reset with `GPIOD_OUT_HIGH` (physical LOW) and deasserts after MCLK |
+| `mclk_ch` / `gpio_mclk` | `mclk_ch = <0>`, `gpio_mclk = <&gpc1 4 1>`, `sensor_mclk0_out` (func 1, pull-down, drv 0) / `sensor_mclk0_fn` (func 2, pull-none, drv 0) | `camera_clock_cis0` (`0x1a243008`, `CLK_DOUT_CMU_CIS_CLK0`), `s10_mclk0_idle` / `s10_mclk0_active` on `gpc1-4` | Stock evidence + reference | All 9 revisions identical; `EXYNOS7_PIN_DRV_LV1` = `0` |
+| `gpio_ois_reset` | `gpio_ois_reset = <&gpg0 6 1>` (`gpg0-6` via `pinctrl_peric0`) | Not wired in `s5k-cis` | Stock evidence | Verified across all 9 revisions; OIS/AF MCU is separate from raw CIS capture and unused by `s5k-cis.c` |
+| CSIS receiver / PHY / DMA | `fimc_is_sensor@17030000` (`csi_ch = 0`, SPI 309 / `0x135`, DMA SPI 315 / `0x13b`, `sensor0-ch-mode0` `0x170a0000`), `camif-wdma-top@170E0000`, `dphy_m4s4_csis0@17020500` (`phy` `0x19160b00`, `isolation = 0x70c`, `reset = 0`) | `camera_csis0: camera-csis@17030000` (4 data lanes, `samsung,pmu-phy-offset = <0x70c>`, `samsung,phy-reset-bit = <0>`, `samsung,phy-dc-combo`) | Stock evidence + reference | Links `csis0_ep` <-> `s5k2l4_ep` (`923 MHz`, `676 MHz`) |
+| Main camera PMIC (S2MPB03) | `s2mpb03_pmic@56` on `hsi2c_42` (`0x15d30000`, USI `0x15c22010`, SPI 79 / `0x4f`, `hsi2c42_bus` `gpm6-0`/`gpm7-0` func 3 drv 0) | `&usi_cmgp1` (`0x15d300c0`, `sysreg_cmgp 0x2010`) + `hsi2c_cmgp1` + `s2mpb03@56` | Stock evidence | LDO1 `1.05 V` (`core`), LDO2 `1.10 V` (`vddq`), LDO3 `1.80 V` (`iovdd`), LDO4 stock `0.70–1.025 V` / DT fixed `1.025 V` (`retention`), LDO5 `2.40 V` (`avdd24`), LDO6 `2.80 V` (`avdd28`). Fixed `1.025 V` on LDO4 matches stock max and `s5k-cis.c` (enables without calling `regulator_set_voltage`) |
+| Sub-PMIC (S2MPB02 BUCK1) | `s2mpb02_pmic@59` on `hsi2c_24` (`0x10920000`, USI10 `0x10821038`, SPI 422 / `0x1a6`, `hsi2c24_bus` `gpp6-0`/`gpp6-1` func 2 drv 0); `s2mpb02-buck1` `1.30 V`, `boot-on`, `always-on` | `usi_sub_pmic` (`0x109200c0`, `sysreg_peric1 0x1038`) + `hsi2c_sub_pmic` + `s2mpb02@59` (`s2mpb02_buck1`) | Stock evidence | Required by `s10-s2mpb03.c` (`s10_s2mpb02_buck1_require`); secondary rails for other cameras intentionally omitted |
+| ISPPRE power & clocks | Exynos 9820 ISPPRE domain (`pd_isppre`) & CMU_ISPPRE (`0x17000000`) | `camera_isppre_hold` (root node, avoids `simple_bus_reg` warning), `camera_clock_isppre@17000000` | Reference | All 7 camera modules already check `of_machine_is_compatible("samsung,beyond1lte")` |
+
+### DTB compile check
+- Built with kbuild (`make O=/tmp/out-126 ARCH=arm64 LLVM=1 W=1 exynos/exynos9820-beyond1lte.dtb` using LLVM 21 on ARM64):
+  - Result: **clean build**, exit 0, `52,559` bytes, zero new `W=1` warnings (pre-existing `simple_bus_reg` warnings only on `interrupt-controller@10100000`, `abox-speaker-card`, and `abox-mic-card`).
+  - Decompiled DTB verified via `dtc -I dtb -O dts`: all 19 camera/USI/I2C/PMIC/pinctrl nodes, all 7 regulators (`s2mpb02-buck1`, `s2mpb03-ldo1..6`), and bidirectional `csis0_ep` <-> `s5k2l4_ep` endpoint phandles present.
+
+### Live baseline and capture readiness on `mb013` (kernel `7.2.0-rc2-g9d36288c3cee`)
+- Measured running state:
+  - All 7 camera kernel modules are already built (`=m`) and installed under `/lib/modules/7.2.0-rc2-g9d36288c3cee/kernel/drivers/media/platform/samsung/exynos9820-camera/` (`exynos9820-csis`, `s5k-cis`, `s10-cis-clock`, `s10-isppre-clock`, `s10-isppre-hold`, `s10-s2mpb02`, `s10-s2mpb03`).
+  - `/proc/device-tree` lacks all camera nodes; `/dev/video*` does not exist; `sudo modprobe exynos9820-csis` fails with `Resource temporarily unavailable` (`-EAGAIN`) because `s10_isppre_held` remains `false` without the `camera-isppre-hold` DT node.
+  - `# CONFIG_OF_OVERLAY is not set` in `/proc/config.gz`, so DT nodes cannot be injected at runtime without booting a DTB built from the updated DTS.
+  - `CmaTotal: 61440 kB` (`CmaFree: 45056 kB`), matching the `beyond2lte` budget for `2016x1512` capture (`4 × 6.1 MiB`).
+- Prepared rootfs prerequisites on `mb013` (no `/boot` modifications, no reboot):
+  - Installed GPL-2.0 register table `firmware/samsung/s10/s5k2l4.s5k` to `/lib/firmware/samsung/s10/s5k2l4.s5k` (`0644`, `9057` bytes, SHA-256 `b9a47b96c8068aebd0d386c942a53f63c78a17218edb08969374dad395a61239`, verified byte-identical via `cmp`).
+  - Compiled and installed `/usr/local/bin/s5k2l4-capture` (`0755`, built cleanly with `gcc -O2 -Wall -Wextra -Werror` from `tools/s10-camera/s5k2l4-capture.c`).
+- Pending operator action:
+  - Deploy the rebuilt `exynos9820-beyond1lte.dtb` to `/boot` and perform an operator-authorized reboot (or one-shot boot) of `mb013`, then load the camera modules and run:
+    ```sh
+    for m in s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-s2mpb03 s10-cis-clock s5k-cis exynos9820-csis; do sudo modprobe "$m"; done
+    sudo env S5K2L4_SKIP=3 S5K2L4_EXPOSURE=25232 S5K2L4_GAIN=512 /usr/local/bin/s5k2l4-capture /root/s5k2l4-frame.raw 2016 1512 4
+    ```
