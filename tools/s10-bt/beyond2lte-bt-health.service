@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Read-only Bluetooth recovery health check on beyond2lte
+After=bluetooth.service beyond2lte-bt-setup.service
+Wants=bluetooth.service
+ConditionPathExists=/sys/bus/serial/drivers/hci_uart_bcm
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+RuntimeDirectory=s10-bt-health
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0755
+# Strictly read-only on BlueZ D-Bus; writes redacted markers under /run/s10-bt-health/
+# (unhealthy on exit 1/2, healthy on exit 0; ephemeral tmpfs only).
+ExecStart=/usr/local/sbin/s10-bt-health --adapter hci0 --marker-dir /run/s10-bt-health --update-state

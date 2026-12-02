@@ -663,6 +663,158 @@ exercising the verbatim `ExecCondition` and `ExecStart` parsed from
 - Install and enable `beyond2lte-bt-setup-retry.timer` on `mb007` (`sudo make -C
   tools/s10-bt install && sudo systemctl daemon-reload && sudo systemctl enable
   --now beyond2lte-bt-setup-retry.timer`) and confirm unattended cold-boot
-  auto-recovery without manual intervention.
+  auto-recovery without manual intervention (first live timer recovery measured
+  in §12.1 below).
 - Execute Phase 3 live non-audio HID pairing and post-reboot `verify-reconnect`.
 - Audio (A2DP/HFP/SCO) remains out of scope by policy.
+
+---
+
+## 12. Phase 5: Live-Recovery Measurement, Health-Check & Persistence Guard (2026-12-02)
+
+> **Measured vs. Repo-only separation**
+> - **§12.1 is measured** by the Coordinator on `mb007` (`7.2.0-rc2-g5d2f7ac6e18d`,
+>   `origin/main` `bb7ea91c8` with PR #148).
+> - **§12.2–§12.5 are repo-only additions & offline host verification** — no
+>   device access, no `make install`, no kernel/DTB/initramfs/loader/`ubootefi.var`
+>   change, no reboot, and no audio (A2DP/HFP/SCO).
+> - **Live pairing & reconnect persistence across reboot remains NOT measured**
+>   (Phase 3 tooling exists; no live run has been executed yet).
+
+### 12.1 Measured live retry-timer recovery (`mb007`, 2026-12-02) — **measured**
+
+After PR #148 (`bb7ea91c8`) merged to `origin/main`, the Coordinator installed
+the units (`make -C tools/s10-bt install`) and enabled
+`beyond2lte-bt-setup-retry.timer` on `mb007` (kernel
+`7.2.0-rc2-g5d2f7ac6e18d`):
+
+- **Prior boot-unit failure (same boot):** `beyond2lte-bt-setup.service` had
+  ended with `exit 1` during `10:48:12–11:03:39Z` (cf. §11.1).
+- **First retry-timer tick (`11:23:50Z`):**
+  - `ExecCondition` (`! systemctl is-active --quiet beyond2lte-bt-setup.service`):
+    exited `0`.
+  - `ExecStart` (`systemctl restart beyond2lte-bt-setup.service`): exited `0`.
+  - Service output (redacted):
+    - `hci0 on serial0-0 already patched (hci_revision=173); skipping rebind`
+    - `BD_ADDR: read=yes changed=no before_eq_after=yes matches_target=yes class=valid-unicast-global->valid-unicast-global`
+    - Unit exit `0`.
+- **Post-recovery controller state (`bluetoothctl show`):**
+  - Controller present
+  - `Powered: yes`
+  - `PowerState: on`
+  - `Pairable: no` (no pairing device in range; normal non-pairing idle state)
+  - `hci0` usable again despite the earlier `10:48:12–11:03:39Z` boot-unit
+    failure.
+
+### 12.2 Recovery health-check protocol (`tools/s10-bt/s10-bt-health.py`)
+
+Pure Python 3 standard library helper (installed as
+`/usr/local/sbin/s10-bt-health` via `make -C tools/s10-bt install`) using
+strictly read-only BlueZ D-Bus inspection (`busctl --system --json=short call
+org.bluez / org.freedesktop.DBus.ObjectManager GetManagedObjects`) and
+read-only `systemctl show beyond2lte-bt-setup.service` (with
+`/var/log/s10-bt-setup-boot.log` fallback). No pairing, no discovery, no
+adapter mutation, and no audio configuration exist in this tool.
+
+- **Reported fields (key=value and `--json`, strictly redacted):**
+  - `adapter_present` (`yes`/`no`)
+  - `powered` (`yes`/`no`)
+  - `power_state` (BlueZ `Adapter1.PowerState`, e.g. `on`, `off`, `off-enabling`)
+  - `pairable` (`yes`/`no`; both `yes` and `no` are healthy when controller is usable)
+  - `bdaddr_class` (category only, e.g. `valid-unicast-global`,
+    `bcm4375b1-default`; **never** raw MAC/BD_ADDR)
+  - `matches_target` (`yes`/`no`/`unknown` against device-private
+    `/etc/bluetooth/beyond2lte-bdaddr`)
+  - `powered_flips` (count of `Powered` transitions since boot/start, tracked
+    per `boot_id` in `/run/s10-bt-health/state.json` when `--update-state` is
+    passed; pure CLI checks remain strictly read-only on disk)
+  - `setup_last_success_age` & `last_setup_success_utc` (seconds since last
+    successful `beyond2lte-bt-setup.service` run)
+- **Exit codes:**
+  - `0` — healthy & usable (`adapter_present=yes`, `powered=yes`,
+    `power_state=on`, valid non-default `bdaddr_class`, `matches_target` not
+    mismatched, and persistence guard passing if enabled).
+  - `1` — controller present but unusable (`powered=no`, `power_state!=on`,
+    Broadcom default/invalid/mismatched `bdaddr_class`, `matches_target=no`,
+    persistence-guard failure, or BlueZ D-Bus error).
+  - `2` — no Bluetooth adapter found on BlueZ D-Bus.
+- **Redaction policy:** strips colon/dash MACs, BlueZ `dev_XX_...` paths,
+  `/dev/...` paths, 15-digit IMEIs, `SSID=...`, IPv4 addresses, and any raw
+  controller/target address from stdout, stderr, JSON, state files, baseline
+  files, and marker files.
+
+### 12.3 Unattended cold-boot proof (`beyond2lte-bt-health.{service,timer}`)
+
+To automate proof that an unattended cold boot recovers Bluetooth within `<= N`
+minutes without manual intervention:
+
+- **`tools/s10-bt/beyond2lte-bt-health.timer`:** `OnBootSec=12min`,
+  `OnUnitActiveSec=10min`, `Unit=beyond2lte-bt-health.service`,
+  `WantedBy=timers.target`.
+- **`tools/s10-bt/beyond2lte-bt-health.service`:** `Type=oneshot`,
+  `After=bluetooth.service beyond2lte-bt-setup.service`,
+  `RuntimeDirectory=s10-bt-health`, `RuntimeDirectoryPreserve=yes`,
+  `ExecStart=/usr/local/sbin/s10-bt-health --adapter hci0 --marker-dir /run/s10-bt-health --update-state`.
+- **Marker evaluation (strictly under `/run/s10-bt-health/`, never `/root` or
+  the repository):**
+  - On exit `1` or `2`, writes redacted failure details to
+    `/run/s10-bt-health/unhealthy` and removes `/run/s10-bt-health/healthy`.
+  - On exit `0`, removes any stale `/run/s10-bt-health/unhealthy`, writes
+    redacted pass proof to `/run/s10-bt-health/healthy`, and latches
+    `first_healthy_uptime` in `/run/s10-bt-health/state.json`.
+  - **Acceptance criterion:** an unattended boot (zero manual commands) ends
+    with `/run/s10-bt-health/healthy` present, `/run/s10-bt-health/unhealthy`
+    absent, `powered=yes`, `power_state=on`, `exit_code=0`, and
+    `first_healthy_uptime` recording the automated recovery window.
+
+```sh
+# Evaluate unattended-boot marker after reboot:
+test -f /run/s10-bt-health/healthy && test ! -e /run/s10-bt-health/unhealthy && cat /run/s10-bt-health/healthy
+```
+
+### 12.4 BD_ADDR persistence guard (`--persistence-guard`)
+
+Regression guard checking BD_ADDR category stability across reboots without
+storing or printing raw addresses:
+
+- Pre-reboot: `sudo /usr/local/sbin/s10-bt-health --record-baseline` saves only
+  the redacted category (`bdaddr_class`, e.g. `valid-unicast-global`) to
+  `/var/lib/s10-bt/bdaddr-guard.json` (refuses to record if unhealthy or on a
+  Broadcom default address).
+- Post-reboot: `sudo /usr/local/sbin/s10-bt-health --persistence-guard` checks
+  `before_eq_after=yes` and `matches_target=yes` (plus `powered=yes`,
+  `power_state=on`, non-default class).
+- On any drift or mismatch: exits `1` (or `2` if adapter absent) and writes a
+  clear ANSI-red, fully redacted `PERSISTENCE GUARD FAILED` diagnostic line to
+  `stderr`.
+
+### 12.5 Offline host verification (`make -C tools/s10-bt test`) — **measured on host**
+
+Verified offline without touching `mb007` (mocked BlueZ D-Bus `busctl` JSON
+payloads, mocked `systemctl`, synthetic test addresses):
+
+- `python3 -m py_compile tools/s10-bt/*.py`: exit `0`.
+- `sh -n tools/s10-bt/s10-bt-setup-boot.sh`: exit `0`.
+- `make -C tools/s10-bt check-health`: **`19/19` tests passed** (full mocked
+  BlueZ state matrix — no adapter / adapter off / adapter on + `Pairable: no`
+  matching 11:23:50Z / adapter on + `Pairable: yes` / `PowerState` degraded /
+  Broadcom default & expected-class BD_ADDR mismatches — plus `Powered`-flip
+  tracking & `boot_id` reset, `systemctl` + boot-log setup-age fallback,
+  `/run/` marker lifecycle, `/root` + repo write refusal, reboot persistence
+  guard pass/drift/target-mismatch with red redacted stderr, strict redaction
+  of MAC/dev/SSID/IMEI/IP, and systemd unit / Makefile checks).
+- `make -C tools/s10-bt test`: **`62/62` tests passed** (`18` setup + `16`
+  pairing + `9` retry + `19` health).
+- `systemd-analyze --root=<tmp-stage> verify` on
+  `beyond2lte-bt-health.service` and `beyond2lte-bt-health.timer`: exit `0`,
+  `0` warnings or errors.
+
+### 12.6 Current remaining gaps
+
+1. **Automated unattended cold-boot recovery proof:** `beyond2lte-bt-health.{service,timer}`
+   is implemented and offline-verified, awaiting Coordinator install and one
+   unattended cold reboot to record `first_healthy_uptime` (`<= N` min) cleanly.
+2. **Live pairing & reconnect persistence across reboot:** **still NOT measured**
+   (Phase 3 `s10-bt-pairing` tooling exists, no live pairing device / reboot run
+   executed yet).
+3. **Bluetooth audio (A2DP/HFP/SCO):** remains out of scope by policy.
