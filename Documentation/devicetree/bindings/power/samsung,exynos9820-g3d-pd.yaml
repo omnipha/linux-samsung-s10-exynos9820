@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/samsung,exynos9820-g3d-pd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Exynos9820 and Exynos9825 G3D power domain
+
+maintainers:
+  - Linux Samsung SoC <linux-samsung-soc@vger.kernel.org>
+
+description: |
+  Power domain controller for the Mali-G76 G3D block on Samsung Exynos9820 and
+  Exynos9825 SoCs.  Unlike simple Exynos PMU power domains, bringing the G3D
+  domain up requires programming the outer G3D and embedded G3D PMU registers,
+  unlocking DTZPC via EL3 SMC, and reconfiguring the CMU_G3D gates and muxes
+  living inside the domain.
+
+allOf:
+  - $ref: power-domain.yaml#
+
+properties:
+  compatible:
+    const: samsung,exynos9820-g3d-pd
+
+  reg:
+    maxItems: 1
+    description: CMU_G3D register region inside the G3D power domain.
+
+  '#power-domain-cells':
+    const: 0
+
+  label:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: Human-readable name for the power domain.
+
+  samsung,pmu-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the PMU system controller.
+
+required:
+  - compatible
+  - reg
+  - '#power-domain-cells'
+  - samsung,pmu-syscon
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    power-domain@18400000 {
+        compatible = "samsung,exynos9820-g3d-pd";
+        reg = <0x18400000 0x8000>;
+        #power-domain-cells = <0>;
+        label = "G3D";
+        samsung,pmu-syscon = <&pmu_system_controller>;
+    };
+...
