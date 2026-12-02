@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Retry beyond2lte Bluetooth patchram and BD_ADDR setup while not active
+After=beyond2lte-bt-setup.service
+ConditionPathExists=/sys/bus/serial/drivers/hci_uart_bcm
+ConditionPathExistsGlob=/lib/firmware/brcm/BCM*.hcd
+ConditionPathExists=/etc/bluetooth/beyond2lte-bdaddr
+
+[Service]
+Type=oneshot
+# Skip cleanly (ExecCondition exit 1..254 is not treated as failure) once
+# beyond2lte-bt-setup.service is active (exited).
+ExecCondition=/bin/sh -c '! systemctl is-active --quiet beyond2lte-bt-setup.service'
+# Stay above beyond2lte-bt-setup.service TimeoutStartSec=1170 while restart runs.
+TimeoutStartSec=1200
+ExecStart=/usr/bin/systemctl restart beyond2lte-bt-setup.service
