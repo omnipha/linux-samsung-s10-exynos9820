@@ -11,7 +11,7 @@ ConditionPathExists=/etc/bluetooth/beyond2lte-bdaddr
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-TimeoutStartSec=90
+TimeoutStartSec=240
 ExecStart=/usr/local/sbin/s10-bt-setup
 
 [Install]

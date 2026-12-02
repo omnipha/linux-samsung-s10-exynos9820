@@ -125,6 +125,42 @@ class TestS10BtSetup(unittest.TestCase):
         self.assertTrue(res["matches_target"])
         self.assertEqual(mgmt.set_addr_calls, [(0, self.TEST_ADDR_LE)])
 
+    def test_apply_retries_until_controller_answers(self):
+        """Regression: BCM4375B1 power cycle after patchram takes ~19 s, so the
+        post-SET_PUBLIC_ADDRESS readback window must tolerate a long gap where
+        MGMT reports the index as transient/unavailable."""
+        mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=60)
+        res = mod.apply_public_bdaddr(
+            mgmt, 0, self.TEST_ADDR_LE, poll_interval=0.01, attempt_timeout=2.0, attempts=1
+        )
+        self.assertTrue(res["read"])
+        self.assertTrue(res["matches_target"])
+        self.assertEqual(mgmt.set_addr_calls, [(0, self.TEST_ADDR_LE)])
+
+    def test_apply_retry_succeeds_on_second_attempt(self):
+        """Second attempt must re-read the (unchanged) controller address and
+        then apply the target instead of failing the whole unit."""
+        mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False, transient_reads=10_000)
+        original_sleep = mod.time.sleep
+        sleeps = []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            # Simulate the controller coming back after the first retry wait.
+            mgmt.transient_reads = 0
+
+        mod.time.sleep = fake_sleep
+        try:
+            res = mod.apply_public_bdaddr(
+                mgmt, 0, self.TEST_ADDR_LE, poll_interval=0.01, attempt_timeout=0.05, attempts=2
+            )
+        finally:
+            mod.time.sleep = original_sleep
+        self.assertTrue(res["read"])
+        self.assertTrue(res["matches_target"])
+        self.assertEqual(mgmt.set_addr_calls, [(0, self.TEST_ADDR_LE)])
+        self.assertGreaterEqual(len(sleeps), 1)
+
     def test_mock_sysfs_discovery_and_redaction(self):
         with tempfile.TemporaryDirectory() as tmp:
             sysfs = os.path.join(tmp, "sys")
