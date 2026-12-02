@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Galaxy S10 S2MPB02 camera sub-PMIC BUCK1 regulator (0x59 on USI10).
+ * Galaxy S10 S2MPB02 camera sub-PMIC regulators (0x59 on USI10).
+ *
+ * Register layout and voltage ranges follow Samsung Electronics' GPL
+ * s2mpb02-regulator.c / s2mpb02-regulator.h (2014).
  *
  * Samsung's DT marks S2MPB02_BUCK1 as 1.3 V, always-on and boot-on. The
  * state observed on this unit before the driver binds is B1CTRL1=0x58 and
- * B1CTRL2=0xc0 (selector 1.6 V). The meaning of bit 6 in 0x58 is not
- * established, and no supply topology towards the camera rails is claimed.
+ * B1CTRL2=0xc0 (selector 1.6 V). BUCK1 is initialized to 1.3 V and kept
+ * enabled for the rear main S2MPB03 supply path.
  *
- * This driver manages solely BUCK1 (registers 0x0b and 0x0c). All other
- * registers are left untouched.
+ * Any secondary camera rails (BUCK2 and LDOs) declared under the DT
+ * regulators child node are registered only when confirmed inactive at
+ * boot; their initial register values are snapshotted and restored on
+ * unload and shutdown. Undeclared or already-active secondary registers
+ * are left untouched.
  */
+#include <linux/bitmap.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
@@ -24,7 +31,11 @@
 #define PB02_REG_ID		0x00
 #define PB02_REG_B1CTRL1	0x0b
 #define PB02_REG_B1CTRL2	0x0c
+#define PB02_REG_B2CTRL1	0x0d
+#define PB02_REG_B2CTRL2	0x0e
 #define PB02_REG_BST_CTRL2	0x1d
+#define PB02_REG_LCTRL(n)	(0x1d + (n))
+#define PB02_MAX_REG		0x32
 
 #define PB02_BUCK1_MIN_UV	400000
 #define PB02_BUCK1_STEP_UV	6250
@@ -32,23 +43,16 @@
 #define PB02_BUCK1_VSEL_MASK	0xff
 #define PB02_BUCK1_ENABLE_MASK	0xc0
 #define PB02_BUCK1_ENABLE_VAL	0xc0
+#define PB02_LDO_ENABLE_MASK	0x80
 
 #define PB02_BOOT_B1CTRL1	0x58
 #define PB02_BOOT_B1CTRL2	0xc0
 #define PB02_LIVE_B1CTRL1	0xd8
 #define PB02_LIVE_B1CTRL2	0x90
 
-static bool pb02_writable(struct device *dev, unsigned int reg)
-{
-	return reg == PB02_REG_B1CTRL1 || reg == PB02_REG_B1CTRL2;
-}
-
-static const struct regmap_config pb02_regmap_config = {
-	.reg_bits = 8,
-	.val_bits = 8,
-	.max_register = 0x32,
-	.cache_type = REGCACHE_NONE,
-	.writeable_reg = pb02_writable,
+struct pb02_saved_reg {
+	unsigned int reg;
+	unsigned int val;
 };
 
 static const struct regulator_ops pb02_buck1_ops = {
@@ -58,6 +62,16 @@ static const struct regulator_ops pb02_buck1_ops = {
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
 	.is_enabled = regulator_is_enabled_regmap,
 	.enable = regulator_enable_regmap,
+};
+
+static const struct regulator_ops pb02_secondary_ops = {
+	.list_voltage = regulator_list_voltage_linear,
+	.map_voltage = regulator_map_voltage_linear,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
 };
 
 static const struct regulator_desc pb02_buck1_desc = {
@@ -79,8 +93,84 @@ static const struct regulator_desc pb02_buck1_desc = {
 	.enable_time = 100,
 };
 
+/* LDO1..5 step 12.5 mV, LDO6..18 step 25 mV, both from 0.6 V. */
+#define PB02_LDO(_n, _step) { \
+	.name = "s2mpb02-ldo" #_n, \
+	.of_match = "s2mpb02-ldo" #_n, \
+	.regulators_node = "regulators", \
+	.id = _n, \
+	.ops = &pb02_secondary_ops, \
+	.type = REGULATOR_VOLTAGE, \
+	.owner = THIS_MODULE, \
+	.min_uV = 600000, \
+	.uV_step = _step, \
+	.n_voltages = 128, \
+	.vsel_reg = PB02_REG_LCTRL(_n), \
+	.vsel_mask = 0x7f, \
+	.enable_reg = PB02_REG_LCTRL(_n), \
+	.enable_mask = PB02_LDO_ENABLE_MASK, \
+	.enable_time = 180, \
+}
+
+/* BUCK2 first so reverse-order restore disables LDOs before BUCK2. */
+static const struct regulator_desc pb02_secondary_desc[] = {
+	{
+		.name = "s2mpb02-buck2",
+		.of_match = "s2mpb02-buck2",
+		.regulators_node = "regulators",
+		.id = 2,
+		.ops = &pb02_secondary_ops,
+		.type = REGULATOR_VOLTAGE,
+		.owner = THIS_MODULE,
+		.min_uV = PB02_BUCK1_MIN_UV,
+		.uV_step = PB02_BUCK1_STEP_UV,
+		.n_voltages = PB02_BUCK1_N_VOLTAGES,
+		.vsel_reg = PB02_REG_B2CTRL2,
+		.vsel_mask = PB02_BUCK1_VSEL_MASK,
+		.enable_reg = PB02_REG_B2CTRL1,
+		.enable_mask = PB02_BUCK1_ENABLE_MASK,
+		.enable_val = PB02_BUCK1_ENABLE_VAL,
+		.enable_time = 100,
+	},
+	PB02_LDO(3, 12500),
+	PB02_LDO(4, 12500),
+	PB02_LDO(5, 12500),
+	PB02_LDO(6, 25000),
+	PB02_LDO(7, 25000),
+	PB02_LDO(8, 25000),
+	PB02_LDO(10, 25000),
+	PB02_LDO(11, 25000),
+	PB02_LDO(12, 25000),
+	PB02_LDO(13, 25000),
+	PB02_LDO(14, 25000),
+	PB02_LDO(15, 25000),
+	PB02_LDO(16, 25000),
+};
+
 struct pb02 {
 	struct regmap *map;
+	DECLARE_BITMAP(writable, PB02_MAX_REG + 1);
+	struct pb02_saved_reg saved[ARRAY_SIZE(pb02_secondary_desc) + 1];
+	unsigned int num_saved;
+};
+
+static bool pb02_writable(struct device *dev, unsigned int reg)
+{
+	struct pb02 *pb02 = dev_get_drvdata(dev);
+
+	if (reg == PB02_REG_B1CTRL1 || reg == PB02_REG_B1CTRL2)
+		return true;
+	if (!pb02 || reg > PB02_MAX_REG)
+		return false;
+	return test_bit(reg, pb02->writable);
+}
+
+static const struct regmap_config pb02_regmap_config = {
+	.reg_bits = 8,
+	.val_bits = 8,
+	.max_register = PB02_MAX_REG,
+	.cache_type = REGCACHE_NONE,
+	.writeable_reg = pb02_writable,
 };
 
 static DEFINE_MUTEX(pb02_lock);
@@ -112,6 +202,104 @@ int s10_s2mpb02_buck1_require(struct device *consumer)
 }
 EXPORT_SYMBOL_GPL(s10_s2mpb02_buck1_require);
 
+static void pb02_restore_secondary(void *data)
+{
+	struct pb02 *pb02 = data;
+	unsigned int i;
+	int ret;
+
+	/* Reverse order: LDOs first, then BUCK2 disable, then BUCK2 vsel. */
+	for (i = pb02->num_saved; i-- > 0; ) {
+		ret = regmap_write(pb02->map, pb02->saved[i].reg,
+				   pb02->saved[i].val);
+		if (ret)
+			pr_err("s10-s2mpb02: restore reg %#x failed: %d\n",
+			       pb02->saved[i].reg, ret);
+	}
+}
+
+static void pb02_shutdown(struct i2c_client *client)
+{
+	struct pb02 *pb02 = dev_get_drvdata(&client->dev);
+
+	if (pb02 && pb02->num_saved)
+		pb02_restore_secondary(pb02);
+}
+
+static int pb02_register_secondary(struct device *dev, struct pb02 *pb02)
+{
+	struct regulator_config config = { .dev = dev, .regmap = pb02->map };
+	struct device_node *regulators_np, *child;
+	struct regulator_dev *rdev;
+	unsigned int i, en_val, vsel_val, en_match;
+	int ret;
+
+	regulators_np = of_get_child_by_name(dev->of_node, "regulators");
+	if (!regulators_np)
+		return 0;
+
+	/* Register restore before regulators so LIFO teardown unregisters first. */
+	ret = devm_add_action_or_reset(dev, pb02_restore_secondary, pb02);
+	if (ret) {
+		of_node_put(regulators_np);
+		return ret;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(pb02_secondary_desc); i++) {
+		const struct regulator_desc *desc = &pb02_secondary_desc[i];
+
+		child = of_get_child_by_name(regulators_np, desc->of_match);
+		if (!child)
+			continue;
+		of_node_put(child);
+
+		ret = regmap_read(pb02->map, desc->enable_reg, &en_val);
+		if (ret) {
+			of_node_put(regulators_np);
+			return dev_err_probe(dev, ret,
+					     "failed to read %s enable reg %#x\n",
+					     desc->name, desc->enable_reg);
+		}
+		en_match = desc->enable_val ? desc->enable_val : desc->enable_mask;
+		if ((en_val & desc->enable_mask) == en_match) {
+			dev_warn(dev, "%s already active at boot (%#04x); leaving untouched\n",
+				 desc->name, en_val);
+			continue;
+		}
+
+		if (desc->vsel_reg != desc->enable_reg) {
+			ret = regmap_read(pb02->map, desc->vsel_reg, &vsel_val);
+			if (ret) {
+				of_node_put(regulators_np);
+				return dev_err_probe(dev, ret,
+						     "failed to read %s vsel reg %#x\n",
+						     desc->name, desc->vsel_reg);
+			}
+			pb02->saved[pb02->num_saved].reg = desc->vsel_reg;
+			pb02->saved[pb02->num_saved].val = vsel_val;
+			pb02->num_saved++;
+			set_bit(desc->vsel_reg, pb02->writable);
+		}
+
+		pb02->saved[pb02->num_saved].reg = desc->enable_reg;
+		pb02->saved[pb02->num_saved].val = en_val;
+		pb02->num_saved++;
+		set_bit(desc->enable_reg, pb02->writable);
+
+		rdev = devm_regulator_register(dev, desc, &config);
+		if (IS_ERR(rdev)) {
+			of_node_put(regulators_np);
+			return dev_err_probe(dev, PTR_ERR(rdev),
+					     "failed to register %s\n",
+					     desc->name);
+		}
+		dev_info(dev, "%s registered (boot %#04x)\n", desc->name, en_val);
+	}
+
+	of_node_put(regulators_np);
+	return 0;
+}
+
 static int pb02_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -130,10 +318,10 @@ static int pb02_probe(struct i2c_client *client)
 	if (!pb02)
 		return -ENOMEM;
 
+	dev_set_drvdata(dev, pb02);
 	pb02->map = devm_regmap_init_i2c(client, &pb02_regmap_config);
 	if (IS_ERR(pb02->map))
 		return PTR_ERR(pb02->map);
-	dev_set_drvdata(dev, pb02);
 
 	ret = regmap_read(pb02->map, PB02_REG_ID, &id);
 	ret = ret ?: regmap_read(pb02->map, PB02_REG_BST_CTRL2, &bst2);
@@ -211,6 +399,10 @@ static int pb02_probe(struct i2c_client *client)
 				     c1, c2);
 	dev_info(dev, "BUCK1 registered, final state %#04x/%#04x\n", c1, c2);
 
+	ret = pb02_register_secondary(dev, pb02);
+	if (ret)
+		return ret;
+
 	ret = devm_add_action_or_reset(dev, pb02_unready, NULL);
 	if (ret)
 		return ret;
@@ -234,8 +426,9 @@ static struct i2c_driver pb02_driver = {
 		.of_match_table = pb02_match,
 	},
 	.probe = pb02_probe,
+	.shutdown = pb02_shutdown,
 };
 module_i2c_driver(pb02_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Samsung S2MPB02 camera sub-PMIC BUCK1 regulator");
+MODULE_DESCRIPTION("Samsung S2MPB02 camera sub-PMIC regulators");
