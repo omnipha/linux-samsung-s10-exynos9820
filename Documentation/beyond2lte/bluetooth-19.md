@@ -278,3 +278,36 @@ DTS change (PR #130), one-shot entry, booted 01:53 UTC.
   installed at `/usr/local/sbin/s10-bt-setup` was updated to the PR #131
   version. A clean unattended boot re-run remains the closing evidence for
   this phase.
+
+---
+
+## 7. Unattended Boot on `7.2.0-rc2-g38b0e16cdc9c` and Unit Timeout Fix (2026-12-02)
+
+First boot of the Coordinator-built kernel `7.2.0-rc2-g38b0e16cdc9c`
+(origin/main `38b0e16cd`, contains PR #130 + #131), one-shot entry, booted
+04:25 UTC. The unit's 3-attempt retry path from PR #131 ran, but was killed
+by systemd at `TimeoutStartSec=240` (status `15/TERM`) after attempt 2/3 —
+the documented worst case is ~325 s (each attempt waits up to 45 s plus a
+45 s power-cycle pause), so the unit timeout defeated the retry logic
+itself.
+
+- **Fix (PR #137):** `TimeoutStartSec` 240 s -> 600 s in
+  `tools/s10-bt/beyond2lte-bt-setup.service`; installed on the device
+  (`TimeoutStartUSec=10min`), helper unchanged.
+- **Measured failure mode on this boot:** after the 04:25 boot the hci0
+  MGMT interface stayed in `HCI_SETUP/HCI_CONFIG` ("unavailable", status
+  `0x11`) through all 3 attempts even with the 600 s budget; the power-cycle
+  recovery inside `_apply_public_bdaddr_once` (bring-up via MGMT power
+  toggle) did not recover the index on this boot.
+- **Measured recovery:** `sudo /usr/local/sbin/s10-bt-setup --force-rebind`
+  (full serdev unbind/rebind + patchram re-download) applied the address on
+  the first try: `read=yes changed=yes before_eq_after=no matches_target=yes
+  class=bcm4375b1-default->valid-unicast-global`, exit `0`. Immediately
+  after, `systemctl start beyond2lte-bt-setup.service` -> `active (exited)`,
+  status `0`, log `read=yes changed=no before_eq_after=yes
+  matches_target=yes class=valid-unicast-global->valid-unicast-global`.
+- **Open for the next tick:** the 07:26 UTC return reboot to the production
+  default provides the clean unattended cold-boot re-run of the unit with
+  the 600 s timeout; if the MGMT-unavailable state recurs across boots, the
+  helper needs a `--force-rebind` fallback instead of only MGMT power
+  cycling (candidate for the next #19 package).
