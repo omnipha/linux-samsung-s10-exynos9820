@@ -72,6 +72,7 @@ config VIDEO_S5K_CIS
 	select CRYPTO_LIB_SHA256
 	select FW_LOADER
 	select MULTIPLEXER
+	select MUX_GPIO
 	help
 	  Video4Linux sensor driver for the Galaxy S10 S5K3P9, S5K3M3,
 	  S5K3J1 and S5K2L4 cameras. Sensor register programs are loaded
@@ -94,16 +95,17 @@ config REGULATOR_S10_S2MPB03
 	  This driver is a module named s10-s2mpb03.
 
 config REGULATOR_S10_S2MPB02
-	tristate "Samsung S2MPB02 camera sub-PMIC BUCK1 regulator"
+	tristate "Samsung S2MPB02 camera sub-PMIC regulators"
 	depends on I2C && OF && REGULATOR
 	depends on m
 	select REGMAP_I2C
 	help
 	  I2C regulator driver for the Galaxy S10 S2MPB02 camera
-	  sub-PMIC. It manages BUCK1 only: from the observed initial
-	  state (selector 1.6 V) it writes the 1.3 V selector first and
-	  then enables the output, before registering the regulator.
-	  The device tree marks it regulator-boot-on and
-	  regulator-always-on so the regulator core keeps it on.
+	  sub-PMIC. It always initializes BUCK1 (1.3 V, boot-on and
+	  always-on) for the rear main S2MPB03 supply path, and also
+	  registers any secondary camera rails (BUCK2 and LDOs)
+	  declared under its regulators child node when they are
+	  inactive at boot, restoring their boot registers on unload
+	  and shutdown.
 
 	  This driver is a module named s10-s2mpb02.

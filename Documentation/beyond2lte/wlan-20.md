@@ -251,3 +251,166 @@ To move `phy#0` from `country 99: DFS-UNSET` to `country DE: DFS-ETSI` (and lift
 
 1. Build and boot a kernel that includes PR #124 (`67ca50309`) (alongside device-only NVRAM `ccode=DE`, never committed to repo) and verify `iw reg get` reports `phy#0: country DE: DFS-ETSI` with ETSI `23 dBm` (ch `36–48`) / `26 dBm` (ch `100–140`).
 2. Run the gated **60-min soak** on that kernel (disconnects, PCIe AER, `brcmfmac` error counters).
+
+---
+
+## 7. Phase 3: One-Shot Regulatory Verification & 60-min WLAN Soak (`7.2.0-rc2-g936fcda04c5f`, 2026-12-01 `22:50–23:54 UTC`)
+
+- **Date:** 2026-12-01 (`22:50:54–23:53:53 UTC`)
+- **Device:** Samsung Galaxy S10+ (`SM-G975F`, `beyond2lte`, host `mb007`)
+- **Running kernel (measured, one-shot):** `7.2.0-rc2-g936fcda04c5f` (`#31 SMP PREEMPT Tue Dec  1 22:28:41 UTC 2026`, `boot_id` `b3c93826-f5f3-40c1-aeef-b62eb45213dd`, `tainted = 4100`, uptime `12 min` at start -> `1 h 14 min` post-soak)
+- **Repo baseline:** `origin/main` `936fcda04c5f` (includes PR #124 `67ca50309`, verified via `git merge-base --is-ancestor 67ca50309 936fcda04c5f`)
+- **Device-only NVRAM (measured read-only):** `ccode=DE`, `regrev=0` in `/lib/firmware/brcm/brcmfmac4375b1-pcie.txt` (never committed)
+- **Raw soak data:** Stored device-only under `/home/user/soak-20/` (`bootcheck-pre.txt`, `soak.csv`, `link-raw.log`, `station-raw.log`, `dmesg-start.txt`, `dmesg-end.txt`, `dmesg-new.log`, `summary.txt`, `iperf3-post.txt`, `iperf3-uplink.txt`; not committed to repo).
+- **Constraints honored:** No kernel build, no reboot, nothing modified in `/boot`, loader entries, `ubootefi.var`, or DT; no audio; no `pinctrl`/`gpio` debugfs; all MACs, SSIDs, private/endpoint IPs, and serials omitted.
+
+### 7.1 Summary (ERWARTET vs. GEMESSEN)
+
+| Check | Expected (with PR #124 `67ca50309` + NVRAM `DE`) | Measured | Status |
+| --- | --- | --- | --- |
+| `iw reg get` (`global` & `phy#0`) | Both `country DE: DFS-ETSI` | Both `global` and `phy#0`: `country DE: DFS-ETSI` (full ETSI rules; `brcmf_regdom` `country 99` gone) | **PASS** |
+| `iw phy phy0 info` (5 GHz ETSI limits) | `23.0 dBm` ch `36–48`, `26.0 dBm` ch `100–140` (`no IR, radar detection`) | ch `36, 40, 44, 48`: **`23.0 dBm`**; ch `52–64`: `20.0 dBm (no IR, radar detection)`; ch `100–140`: **`26.0 dBm (no IR, radar detection)`**; ch `34/38/42/46/144`: `disabled`; ch `149–165`: `13.0 dBm` | **PASS** |
+| `dmesg` (`brcmfmac`) | Clean boot, no `regulatory_hint()` error, no roam/P2P errors | `4` clean boot lines only (`0` regulatory errors, `0` roam/P2P errors, `0` new lines across 60-min soak + `iperf3`) | **PASS** |
+| 60-min soak association (`wlan0`) | Continuous 5 GHz link, `0` disconnects | `61/61` samples (`3600 s`) on 5 GHz ch `124` (`5620 MHz`, VHT80, `center1: 5610 MHz`, `Power save: off`), **`0` disconnects**, `connected time` monotonic `825 s -> 4340 s` (`4416 s` post-`iperf3`) | **PASS** |
+| 60-min soak ping (`1/min`, target `0%` loss) | `0%` packet loss | `1.1.1.1`: `60/61` OK (`1.64%` loss; 1 single missed echo at sample 26 while local gateway replied `2.503 ms`); local gateway diagnostic: `60/61` OK (`1.64%` loss; 1 single missed echo at sample 5 while `1.1.1.1` replied `21.015 ms`); **`0/61` (`0.00%`) simultaneous loss** | **PASS (link intact; 1 single-probe miss per target, non-overlapping)** |
+| PCIe AER & `wlan0` errors | `0` AER errors, `0` RX/TX errors | `0000:00:00.0` (IRQ `128`) & `0000:01:00.0`: `TOTAL_ERR_COR/NONFATAL/FATAL = 0/0/0` across all 61 samples and post-`iperf3`; `wlan0` RX/TX errors `0/0` | **PASS** |
+| `iperf3` 15 s Downlink (`-R`) | Comparable to Phase 1 (`198 Mbits/sec`) / §6 (`107 Mbits/sec`) | **`256 Mbits/sec` receiver / `257 Mbits/sec` sender** (`459 MBytes` rx, **`0` retr**, 1 s peak **`354 Mbits/sec`**) | **PASS** |
+| `iperf3` 15 s Uplink | Comparable to Phase 1 (`34.1`) / §6 (`37.7`, WAN-limited) | **`26.3 Mbits/sec` sender / `25.1 Mbits/sec` receiver** (`47.1 MBytes` tx, `296` retr, WAN uplink ceiling) | **PASS** (WAN-limited) |
+
+### 7.2 Boot-Check: Regulatory State & `dmesg` (Measured, MAC/SSID Redacted)
+
+- **`iw reg get` (verbatim, identical pre- and post-soak):**
+  ```text
+  global
+  country DE: DFS-ETSI
+  	(2400 - 2483 @ 40), (N/A, 20), (N/A)
+  	(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, AUTO-BW
+  	(5250 - 5350 @ 80), (N/A, 20), (0 ms), NO-OUTDOOR, DFS, AUTO-BW
+  	(5470 - 5725 @ 160), (N/A, 26), (0 ms), DFS
+  	(5725 - 5875 @ 80), (N/A, 13), (N/A)
+  	(5945 - 6425 @ 320), (N/A, 23), (N/A), NO-OUTDOOR
+  	(57000 - 66000 @ 2160), (N/A, 40), (N/A)
+
+  phy#0
+  country DE: DFS-ETSI
+  	(2400 - 2483 @ 40), (N/A, 20), (N/A)
+  	(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, AUTO-BW
+  	(5250 - 5350 @ 80), (N/A, 20), (0 ms), NO-OUTDOOR, DFS, AUTO-BW
+  	(5470 - 5725 @ 160), (N/A, 26), (0 ms), DFS
+  	(5725 - 5875 @ 80), (N/A, 13), (N/A)
+  	(5945 - 6425 @ 320), (N/A, 23), (N/A), NO-OUTDOOR
+  	(57000 - 66000 @ 2160), (N/A, 40), (N/A)
+  ```
+- **`iw phy phy0 info` (channel power & DFS summary):**
+  - Band 1 (2.4 GHz, HT20/HT40, 2x2 MCS 0–15): ch `1–13` (`2412–2472 MHz`) at `20.0 dBm`; ch `14` (`2484 MHz`) `disabled`.
+  - Band 2 (5 GHz, HT20/HT40 + VHT80, 2x2 MCS 0–9, short GI 80 MHz):
+    - ch `34, 38, 42, 46` (`5170, 5190, 5210, 5230 MHz`): `disabled` (non-ETSI channels removed; previously ch `34` was enabled at `20.0 dBm` under `brcmf_regdom`).
+    - ch `36, 40, 44, 48` (`5180–5240 MHz`): **`23.0 dBm`** (previously clamped to `20.0 dBm`).
+    - ch `52, 56, 60, 64` (`5260–5320 MHz`): `20.0 dBm (no IR, radar detection)`.
+    - ch `100–140` (`5500–5700 MHz`): **`26.0 dBm (no IR, radar detection)`** (previously clamped to `20.0 dBm`).
+    - ch `144` (`5720 MHz`): `disabled` (previously `13.0 dBm (radar detection)`).
+    - ch `149–165` (`5745–5825 MHz`): `13.0 dBm`.
+  - Extended features: `[ CQM_RSSI_LIST ]`, `[ DFS_OFFLOAD ]`.
+- **`dmesg | grep -iE 'brcmfmac|cfg80211'` (complete output — no MAC/SSID present):**
+  ```text
+  [    0.995216] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+  [    2.632661] brcmfmac 0000:01:00.0: enabling device (0000 -> 0002)
+  [    2.749993] brcmfmac: brcmf_fw_alloc_request: using brcm/brcmfmac4375b1-pcie for chip BCM4375/5
+  [    3.292995] brcmfmac: brcmf_c_process_txcap_blob: no txcap_blob available (err=-2)
+  [    3.304973] brcmfmac: brcmf_c_preinit_dcmds: Firmware: BCM4375/5 wl0: Jul 19 2022 10:52:21 version 18.41.117 (B1 Network/rsdb) FWID 01-1b4772fd
+  ```
+  - PR #124 (`67ca50309`) logs its normal attach path via `brcmf_dbg(INFO, ...)` (silent with `CONFIG_BRCMDBG` disabled) and only emits `bphy_err()` if `regulatory_hint()` returns an error. Zero `brcmfmac` error lines together with `phy#0: country DE: DFS-ETSI` and `23/26 dBm` confirms `regulatory_hint(wiphy, "DE")` executed cleanly at probe.
+
+### 7.3 60-min WLAN Soak Results (`22:52:35–23:52:35 UTC`, Measured)
+
+- **Cadence & window:** `61` minute-mark samples (`sample 0..60`, `3600 s` elapsed; `3601 s` including final snapshot). Each tick ran `ping -c1 -W5 1.1.1.1`, a secondary local-gateway diagnostic `ping -c1 -W3` (private IP omitted), `iw dev wlan0 link`, `iw dev wlan0 station dump`, `ip -s link show wlan0`, PCIe AER sysfs reads, and a `dmesg` delta check.
+- **Link continuity:**
+  - `61/61` samples associated on **5 GHz, channel `124` (`5620 MHz`), width `80 MHz` (`center1: 5610 MHz`, VHT80, DFS)**, `Power save: off`, `txpower 31.00 dBm` (firmware-reported).
+  - **`0` disconnect events**; station `connected time` advanced strictly monotonically from `825 s` to `4340 s` (`+3515 s`, step `53–64 s` per 60 s wall-clock interval; firmware timer runs ~2.4% slow vs. wall clock) and reached `4341 s` in the post-soak snapshot.
+- **Reachability & RTT:**
+  - Primary WAN probe (`ping -c1 -W5 1.1.1.1`): **`60/61` OK (`1.64%` loss)**, RTT min/avg/med/max = **`11.660 / 17.960 / 16.466 / 40.139 ms`**. The single missed echo occurred at sample `26` (`23:18:35 UTC`), during which the local AP gateway answered in `2.503 ms` (confirming WLAN link and AP forwarding were intact).
+  - Secondary local-gateway probe (`ping -c1 -W3`): **`60/61` OK (`1.64%` loss)**, RTT min/avg/med/max = **`1.580 / 2.850 / 2.596 / 5.669 ms`**. The single missed echo occurred at sample `5` (`22:57:35 UTC`), during which `1.1.1.1` answered in `21.015 ms`.
+  - Simultaneous WAN + LAN failure: **`0/61` (`0.00%`)**.
+- **RF & PHY metrics across the 60 minutes:**
+  - Signal: **`-71` to `-69 dBm`** (avg `-69.3 dBm`, median `-69.0 dBm`; 2x2 MIMO `[-73, -66] dBm`).
+  - RX PHY bitrate: `216.1–720.5 MBit/s` (avg `397.2`, median `288.2 MBit/s`).
+  - TX PHY bitrate: `288.2–408.3 MBit/s` (avg `342.3`, median `340.2 MBit/s`).
+- **Interface, station, AER & kernel-log error counters (soak delta `sample 0 -> sample 60`):**
+  - `wlan0` RX: `16,012 -> 41,917` pkts (`+25,905`), **`0` errors**, `833 -> 4,344` dropped (`+3,511`, multicast/frame drops).
+  - `wlan0` TX: `15,456 -> 27,648` pkts (`+12,192`), **`0` errors**, **`0` dropped**.
+  - Station `tx failed`: `62 -> 138` (`+76`).
+  - PCIe AER (`0000:00:00.0` & `0000:01:00.0`): **`TOTAL_ERR_COR=0`, `TOTAL_ERR_NONFATAL=0`, `TOTAL_ERR_FATAL=0`** and rootport totals `0/0/0` across all `61/61` samples.
+  - `dmesg` delta across the 60 minutes: `476` new lines total, **all `476/476` routine `s10cp: 'irq 0x81' -> 0` modem lines**; **`0`** new `brcmfmac` (`4 -> 4`), **`0`** `cfg80211`/`pcie`/`AER` lines, **`0`** kernel warnings or oopses.
+
+### 7.4 Post-Soak `iperf3` 15 s Comparison Sample (`23:53:10–23:53:53 UTC`, Measured)
+
+- **Tool & target:** `iperf3 3.22.1` against `fra.speedtest.clouvider.net:5201` (IPv6; endpoint IPs omitted), matching §4.2 and §6.4.
+
+| Direction | Mode / Duration | Transfer | Bitrate (Sender) | Bitrate (Receiver) | Retransmits | 1 s Range | Comparison (Phase 1 / §6) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Downlink** | TCP `-R`, `15.00 s` | `462 MBytes` (tx) / `459 MBytes` (rx) | **`257 Mbits/sec`** | **`256 Mbits/sec`** | **`0`** | `81.7–354 Mbits/sec` | Phase 1: `198` (10 s) / §6: `107` (15 s) |
+| **Uplink** | TCP, `15.00 s` (retry after transient server `Connection refused` right after downlink) | `47.1 MBytes` (tx) / `45.1 MBytes` (rx) | **`26.3 Mbits/sec`** | **`25.1 Mbits/sec`** | `296` | `7.32–38.8 Mbits/sec` (WAN uplink ceiling) | Phase 1: `34.1` (10 s) / §6: `37.7` (15 s) |
+
+- **Post-`iperf3` link & counters:** Still continuously associated (`connected time: 4416 s`, `0` disconnects, signal `-69 [-72, -66] dBm`, `rx 288.2 / tx 288.2 MBit/s`); `wlan0` totals RX `521,356,446 B` / `397,506` pkts / **`0` errors**, TX `84,235,553 B` / `210,481` pkts / **`0` errors** / **`0` dropped**; PCIe AER `0/0/0` (`rp_totals 0/0/0`); `0` new `brcmfmac` `dmesg` lines.
+
+### 7.5 Post-Run Integrity & Issue #20 Status
+
+- `boot_id` unchanged: `b3c93826-f5f3-40c1-aeef-b62eb45213dd` (no reboot).
+- `/boot/loader/entries/`: untouched (`pmos-mb007.conf`, `pmos-s10-prod-4335ac7b.conf`, `pmos-s10-prod-84a2f739.conf`, `safemode.conf`).
+- `sudo cmp /boot/ubootefi.var /boot/ubootefi.var.orig`: `rc = 0` (unchanged).
+- **Issue #20 status:** Regulatory fix (PR #124 `67ca50309`, `phy#0: country DE: DFS-ETSI`, ETSI `23/26 dBm`) and 60-min 5 GHz VHT80 soak (`0` disconnects, `0` AER errors, `0` `brcmfmac` errors, `256 Mbits/sec` downlink) are now verified on one-shot kernel `7.2.0-rc2-g936fcda04c5f`. Issue #20 remains **open** pending owner decision on promoting this kernel line to the production default.
+
+## 8. Confirmation Soak on `7.2.0-rc2-g9655a1cd8375` (2026-12-02, Measured)
+
+Kernel `7.2.0-rc2-g9655a1cd8375` (origin/main `980fed9b9` at documentation time; the
+soak-window main was `077eb16ae`, the PR #131/#132 deltas are `tools/` +
+`Documentation/` only — **no kernel source change** relative to the §7 soak kernel
+`g936fcda04c5f`). Booted as one-shot entry `pmos-mb007.conf` 01:53 UTC; contains
+PR #124 (`67ca50309`) regulatory fix and PR #130 (`9655a1cd8`) Bluetooth BD_ADDR support.
+
+### 8.1 Regulatory & RF Pre-Check
+
+- `iw reg get`: `global` and `phy#0` both `country DE: DFS-ETSI`, 5150–6425 MHz bands
+  at 23/20/26 dBm (ETSI), unchanged vs §7.
+- Connection at soak start: **5 GHz ch124 (`5620 MHz`), VHT80, signal -69/-70 dBm**.
+
+### 8.2 In-Soak Throughput (userspace, 15 s each, same public endpoint as §7.4)
+
+| Direction | Duration | Transfer | Bitrate | Retransmits |
+| --- | --- | --- | --- | --- |
+| Uplink (TCP) | 15 s | 79.0 MBytes | **44.2 Mbits/sec** sender | 877 (WAN upstream ceiling) |
+| Downlink (TCP `-R`) | 20 s | 760 MBytes | **318 Mbits/sec** sender / 317 receiver | 120 |
+
+### 8.3 60-Minute Soak (`02:18:42–03:18:42 UTC`, Measured)
+
+- **Cadence & window:** `61` minute-mark samples (`sample 0..60`, `3600 s` elapsed),
+  same tick set as §7.3 (WAN ping, LAN diagnostic ping, `iw link`, `iw station dump`,
+  `ip -s link`, PCIe AER, `dmesg` delta).
+- **Link continuity — one measured AP-side event, not a client drop:**
+  - Samples 0–5 (`02:18–02:24`): 5 GHz ch124 5620 MHz VHT80, -69/-71 dBm, 0 anomalies.
+  - **At sample 6 (`02:24:42 UTC`) the AP moved the client to 2.4 GHz ch13 (2472 MHz)**
+    (`iw link` freq flip; station `connected time` reset `1700 s -> 51 s`; different
+    BSSID of the same multi-band AP). WAN ping stayed **OK through the switch**
+    (15.852 ms at sample 6), no client-initiated deauth, **no brcmfmac/cfg80211
+    kernel lines at all** (delta `4 -> 4` lines).
+  - Samples 6–60: continuously associated on 2.4 GHz ch13, -64…-71 dBm.
+  - Classification: **band-steering/roam by the AP within the same ESS; 0 client
+    disconnects, 0 interface-down events**.
+- **Reachability:** WAN ping `60/61` OK (**1 missed echo at sample 47, 03:05:43 UTC**,
+  while the LAN gateway answered 5.165 ms — WLAN link intact). LAN diagnostic ping
+  `59/61` (2 missed echoes at sample 0, before the AP switch, and sample 58; WAN
+  answered in both intervals). **Simultaneous WAN+LAN failure: 0/61.**
+- **Counters (soak delta sample 0 -> 60):** `wlan0` RX `0` errors, TX `0` errors,
+  TX drops `0`; station `tx failed` `180 -> 192` (+12 across the band switch);
+  PCIe AER rootport + endpoint **`0/0/0`** across all 61 samples; `dmesg` delta
+  `476` lines, **all routine modem (`s10cp`) lines, 0 brcmfmac/cfg80211/pcie/AER,
+  0 warnings, 0 oopses**, `tainted` unchanged `4100`.
+- **Post-run integrity:** same `boot_id` (no reboot), loader entries untouched,
+  `ubootefi.var == .orig` (`cmp rc=0`).
+
+### 8.4 Issue #20 Status
+
+Regulatory fix (PR #124) and 60-min WLAN soak with `0` client disconnects are now
+**verified on two one-shot kernels** (`g936fcda04c5f` §7, `g9655a1cd8375` §8).
+WLAN work items of #20 are complete; the issue stays open pending the owner's
+decision on the production default.

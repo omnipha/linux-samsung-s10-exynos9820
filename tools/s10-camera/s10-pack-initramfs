@@ -46,11 +46,14 @@ if [ -d "$MODSRC/$REL" ]; then
           "$STAGE/usr/lib/modules/$REL/source"
 fi
 
-# Camera runtime table (GPL, from this repository).
+# Camera runtime tables (GPL, from this repository).
 FWDIR="$STAGE/usr/lib/firmware/samsung/s10"
 mkdir -p "$FWDIR"
-cp "$SRCDIR/firmware/samsung/s10/s5k2l4.s5k" "$FWDIR/"
-sha256sum "$FWDIR/s5k2l4.s5k"
+for tbl in "$SRCDIR/firmware/samsung/s10/"*.s5k; do
+    [ -f "$tbl" ] || continue
+    cp "$tbl" "$FWDIR/"
+    sha256sum "$FWDIR/$(basename "$tbl")"
+done
 
 OUT=${S10_INITRAMFS_OUT:-/tmp/initramfs-$REL-fw}
 (cd "$STAGE" && find . | cpio -o -H newc --quiet) \
