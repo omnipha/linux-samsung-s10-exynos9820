@@ -1,6 +1,6 @@
 # Issue #11 — Exynos 9820 G3D Power Domain (`samsung,exynos9820-g3d-pd`)
 
-Status: **driver, DT binding, and DT wiring ported and compile/DTB-verified; initial one-shot runtime-PM measurement on SM-G975F (`beyond2lte`) FAILED (§8); power-off/CMU-save/rollback fix implemented on branch `issue-11-g3d-fix` (§9, compile-checked only — unverified on hardware)**.
+Status: **driver, DT binding, and DT wiring ported and compile/DTB-verified; initial one-shot runtime-PM measurement on SM-G975F (`beyond2lte`) FAILED (§8); power-off fix (round 1) measured on hardware: first power-off and wake succeed, but the GPU dies on the first wake and every later power-off times out (§9.3, verdict FAILED) — round 2 targeting the wake path in progress**.
 
 ## 8. One-Shot Verdict 2026-12-02 (Measured on `7.2.0-rc2-g22a55868e6db`)
 
@@ -65,6 +65,15 @@ Build and boot a one-shot test image on `beyond2lte` from this PR/branch (keepin
    - `power_off` completes with PMU `outer=0x0 embedded=0x0`; `/sys/devices/platform/soc@0/18500000.gpu/power/runtime_status` toggles `suspended` <-> `active` on all 10 cycles and `runtime_suspended_time` increases.
    - GPU executes work after every wake: **`irq_delta > 0`** (`panfrost` job IRQs) on all **10/10 cycles**, `s10-g3d-render` completes frames (`rc=0`, `Mali-G76 MC12 (Panfrost)`), and `devfreq` scales OPPs cleanly with 0 ACPM IPC errors.
    - **0 faults:** 0 `gpu sched timeout`, 0 `gpu soft/hard reset timed out`, 0 `error powering up gpu`, 0 `DTZPC unlock SMC failed`, 0 `Oops`/`BUG`/`WARN`/SError, and `boot_id` unchanged.
+
+### 9.4 Round-1 Fix One-Shot Verdict 2026-12-02 (Measured on `7.2.0-rc2-gf44edaa5b729`) — FAILED (wake path)
+
+Coordinator measurement, one-shot `gf44edaa5b729` (origin/main `f44edaa5b` = `1b80c7fc7` + docs, containing the §9 fix, PR #162), booted `16:33 UTC`, `/usr/local/sbin/s10-g3d-pd-measure.sh` run manually `16:47:49–16:49:16 UTC` (10 idle→render→idle cycles, `/root/g3d-pd-11/g3d-pd-11.log`):
+
+1. **Probe OK** (`registered G3D power domain (boot state=on, outer=0x1 embedded=0x1)`), and the **first** runtime `power_off` at 2.297 s **succeeded**: `G3D domain powered off (outer=0x0 embedded=0x0)`. The §9 CMU save + OSCCLK parking + HWACG handoff fixed the power-off itself — on the pre-fix kernel `g22a55868e6db` (§8) the first power-off already failed `-110` and never once succeeded.
+2. **The first wake at 12.360 s reported success** (`G3D domain powered on via G3D_SWITCH (outer=0x1 embedded=0x1)`) but **the GPU was dead 20 ms later**: panfrost `error powering up gpu shader/tiler`, `shader/tiler/l2 power transition timeout`, then `gpu soft/hard reset timed out`. This wake-path defect existed identically on the pre-fix kernel (§8.3).
+3. **Every later runtime `power_off` timed out `-110` with `outer=0x1 emb=0x1`** (17x through end of run). Unlike §8, the §9 rollback worked every time (`failed to power off G3D domain (-110 ...); restored clocks so GPU stays active`): no wedge escalation, 0 dtzpc SMC failures, 0 oops/BUG/panic, `boot_id` unchanged.
+4. **Done-when still unmet:** 10/10 cycles `irq_delta=0` (0 completed jobs), 0.8–0.9 fps (baseline 50.3), devfreq pinned at the 156 MHz idle OPP with only brief 200/260 MHz excursions during renders. Suspected root cause: `cmu_setup()` intentionally leaves `CMU_MUX_G3D_BUS_USER` parked on OSCCLK after wake (`until ACPM reprogramms it`), but ACPM/devfreq never reprogrammed it during the run — the GPU core clock likely stays on OSCCLK, so panfrost's internal shader/tiler/L2 power-up polls time out and the GPU wedges, and every later power-off handshake then times out. Round 2 targets the wake path (restore the saved CMU mux/gate/divider end state after OFF→ON).
 
 ## 1. Context & Provenance
 
