@@ -359,3 +359,58 @@ To move `phy#0` from `country 99: DFS-UNSET` to `country DE: DFS-ETSI` (and lift
 - `/boot/loader/entries/`: untouched (`pmos-mb007.conf`, `pmos-s10-prod-4335ac7b.conf`, `pmos-s10-prod-84a2f739.conf`, `safemode.conf`).
 - `sudo cmp /boot/ubootefi.var /boot/ubootefi.var.orig`: `rc = 0` (unchanged).
 - **Issue #20 status:** Regulatory fix (PR #124 `67ca50309`, `phy#0: country DE: DFS-ETSI`, ETSI `23/26 dBm`) and 60-min 5 GHz VHT80 soak (`0` disconnects, `0` AER errors, `0` `brcmfmac` errors, `256 Mbits/sec` downlink) are now verified on one-shot kernel `7.2.0-rc2-g936fcda04c5f`. Issue #20 remains **open** pending owner decision on promoting this kernel line to the production default.
+
+## 8. Confirmation Soak on `7.2.0-rc2-g9655a1cd8375` (2026-12-02, Measured)
+
+Kernel `7.2.0-rc2-g9655a1cd8375` (origin/main `980fed9b9` at documentation time; the
+soak-window main was `077eb16ae`, the PR #131/#132 deltas are `tools/` +
+`Documentation/` only — **no kernel source change** relative to the §7 soak kernel
+`g936fcda04c5f`). Booted as one-shot entry `pmos-mb007.conf` 01:53 UTC; contains
+PR #124 (`67ca50309`) regulatory fix and PR #130 (`9655a1cd8`) Bluetooth BD_ADDR support.
+
+### 8.1 Regulatory & RF Pre-Check
+
+- `iw reg get`: `global` and `phy#0` both `country DE: DFS-ETSI`, 5150–6425 MHz bands
+  at 23/20/26 dBm (ETSI), unchanged vs §7.
+- Connection at soak start: **5 GHz ch124 (`5620 MHz`), VHT80, signal -69/-70 dBm**.
+
+### 8.2 In-Soak Throughput (userspace, 15 s each, same public endpoint as §7.4)
+
+| Direction | Duration | Transfer | Bitrate | Retransmits |
+| --- | --- | --- | --- | --- |
+| Uplink (TCP) | 15 s | 79.0 MBytes | **44.2 Mbits/sec** sender | 877 (WAN upstream ceiling) |
+| Downlink (TCP `-R`) | 20 s | 760 MBytes | **318 Mbits/sec** sender / 317 receiver | 120 |
+
+### 8.3 60-Minute Soak (`02:18:42–03:18:42 UTC`, Measured)
+
+- **Cadence & window:** `61` minute-mark samples (`sample 0..60`, `3600 s` elapsed),
+  same tick set as §7.3 (WAN ping, LAN diagnostic ping, `iw link`, `iw station dump`,
+  `ip -s link`, PCIe AER, `dmesg` delta).
+- **Link continuity — one measured AP-side event, not a client drop:**
+  - Samples 0–5 (`02:18–02:24`): 5 GHz ch124 5620 MHz VHT80, -69/-71 dBm, 0 anomalies.
+  - **At sample 6 (`02:24:42 UTC`) the AP moved the client to 2.4 GHz ch13 (2472 MHz)**
+    (`iw link` freq flip; station `connected time` reset `1700 s -> 51 s`; different
+    BSSID of the same multi-band AP). WAN ping stayed **OK through the switch**
+    (15.852 ms at sample 6), no client-initiated deauth, **no brcmfmac/cfg80211
+    kernel lines at all** (delta `4 -> 4` lines).
+  - Samples 6–60: continuously associated on 2.4 GHz ch13, -64…-71 dBm.
+  - Classification: **band-steering/roam by the AP within the same ESS; 0 client
+    disconnects, 0 interface-down events**.
+- **Reachability:** WAN ping `60/61` OK (**1 missed echo at sample 47, 03:05:43 UTC**,
+  while the LAN gateway answered 5.165 ms — WLAN link intact). LAN diagnostic ping
+  `59/61` (2 missed echoes at sample 0, before the AP switch, and sample 58; WAN
+  answered in both intervals). **Simultaneous WAN+LAN failure: 0/61.**
+- **Counters (soak delta sample 0 -> 60):** `wlan0` RX `0` errors, TX `0` errors,
+  TX drops `0`; station `tx failed` `180 -> 192` (+12 across the band switch);
+  PCIe AER rootport + endpoint **`0/0/0`** across all 61 samples; `dmesg` delta
+  `476` lines, **all routine modem (`s10cp`) lines, 0 brcmfmac/cfg80211/pcie/AER,
+  0 warnings, 0 oopses**, `tainted` unchanged `4100`.
+- **Post-run integrity:** same `boot_id` (no reboot), loader entries untouched,
+  `ubootefi.var == .orig` (`cmp rc=0`).
+
+### 8.4 Issue #20 Status
+
+Regulatory fix (PR #124) and 60-min WLAN soak with `0` client disconnects are now
+**verified on two one-shot kernels** (`g936fcda04c5f` §7, `g9655a1cd8375` §8).
+WLAN work items of #20 are complete; the issue stays open pending the owner's
+decision on the production default.
