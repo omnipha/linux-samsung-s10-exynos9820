@@ -639,12 +639,24 @@ static int bcm_setup(struct hci_uart *hu)
 	if (err)
 		return err;
 
-	/* Some devices ship with the controller default address.
-	 * Allow the bootloader to set a valid address through the
-	 * device tree.
+	/* Some devices ship with the controller default address (including
+	 * chips whose post-patchram default is not yet in btbcm's invalid
+	 * address table, such as BCM4375B1). Allow the bootloader or a
+	 * device-only DT overlay to provide a valid address via
+	 * 'local-bd-address'. An all-zero placeholder is ignored so boards
+	 * without bootloader patching are not forced into HCI_UNCONFIGURED.
 	 */
-	if (hci_test_quirk(hu->hdev, HCI_QUIRK_INVALID_BDADDR))
+	if (hci_test_quirk(hu->hdev, HCI_QUIRK_INVALID_BDADDR)) {
 		hci_set_quirk(hu->hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+	} else if (hu->serdev) {
+		bdaddr_t ba;
+
+		if (!device_property_read_u8_array(&hu->serdev->dev,
+						   "local-bd-address",
+						   (u8 *)&ba, sizeof(ba)) &&
+		    bacmp(&ba, BDADDR_ANY))
+			hci_set_quirk(hu->hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
+	}
 
 	if (!bcm_request_irq(bcm))
 		err = bcm_setup_sleep(hu);
