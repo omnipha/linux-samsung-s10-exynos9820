@@ -27,10 +27,18 @@ for full measurements, kernel/DT background, and stock evidence.
   and post-reboot `verify-reconnect` persistence check (Phase 3).
 - `beyond2lte-bt-setup.service` — `systemd` oneshot unit ordered before
   `bluetooth.service` and `bluetooth.target` (parallel to `sshd.service`).
+- `beyond2lte-bt-setup-retry.service` & `beyond2lte-bt-setup-retry.timer` —
+  periodic post-boot retry drop-in (`OnBootSec=7min`, `OnUnitActiveSec=6min`):
+  restarts `beyond2lte-bt-setup.service` only while it is not `active`
+  (`ExecCondition=/bin/sh -c '! systemctl is-active --quiet beyond2lte-bt-setup.service'`),
+  and becomes a quiet no-op once setup succeeds (Phase 4).
 - `test-s10-bt-setup.py` — offline unit test suite for `s10-bt-setup.py`.
 - `test-s10-bt-pairing.py` — offline unit test suite for `s10-bt-pairing.py`
   (`make check-pairing`, also run by `make test`).
-- `Makefile` — install/uninstall/test/check-pairing targets.
+- `test-s10-bt-retry.py` — offline host test suite for the retry service/timer
+  and mocked `systemctl` condition logic (`make check-retry`, also run by
+  `make test`).
+- `Makefile` — install/uninstall/test/check-pairing/check-retry targets.
 
 ## Install on `beyond2lte`
 
@@ -38,8 +46,12 @@ for full measurements, kernel/DT background, and stock evidence.
 sudo make -C tools/s10-bt install
 sudo /usr/local/sbin/s10-bt-setup --init-bdaddr-from-efs
 sudo systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/beyond2lte-bt-setup.service
+systemd-analyze verify \
+  /etc/systemd/system/beyond2lte-bt-setup.service \
+  /etc/systemd/system/beyond2lte-bt-setup-retry.service \
+  /etc/systemd/system/beyond2lte-bt-setup-retry.timer
 sudo systemctl enable beyond2lte-bt-setup.service
+sudo systemctl enable --now beyond2lte-bt-setup-retry.timer
 ```
 
 Check status (redacted, read-only):

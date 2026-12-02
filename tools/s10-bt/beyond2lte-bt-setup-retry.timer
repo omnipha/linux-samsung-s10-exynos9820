@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Periodic retry timer for beyond2lte Bluetooth setup until active
+
+[Timer]
+OnBootSec=7min
+OnUnitActiveSec=6min
+Unit=beyond2lte-bt-setup-retry.service
+
+[Install]
+WantedBy=timers.target

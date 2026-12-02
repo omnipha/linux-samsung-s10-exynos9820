@@ -562,5 +562,107 @@ test addresses):
 
 - Live on-device execution of `s10-bt-pairing status`, non-audio HID peripheral
   `pair`, and post-reboot `verify-reconnect` on `mb007` (**not yet measured**).
-- Unattended cold-boot verification of `s10-bt-setup-boot` retry path from §9.
+- Unattended cold-boot verification of `s10-bt-setup-boot` retry path from §9
+  (now measured in §11.1 below; hardened with a periodic systemd retry timer in
+  §11.2).
 - Audio (A2DP/HFP/SCO) remains excluded by policy.
+
+---
+
+## 11. Phase 4: Unattended-Boot Measurements & Periodic Retry-Timer Hardening (2026-12-02)
+
+> **Measured vs. Design separation**
+> - **§11.1 is measured** by the Coordinator on `mb007` across three unattended
+>   boots on 2026-12-02.
+> - **§11.2–§11.3 are repo-only design & offline host verification** — no device
+>   access, no `make install`, no kernel/DTB/initramfs/loader/`ubootefi.var`
+>   change, no reboot, and no audio (A2DP/HFP/SCO). Live on-device verification
+>   of the retry timer is deferred to the Coordinator after the running WLAN soak
+>   and scheduled one-shot return.
+
+### 11.1 Measured unattended-boot evidence (`mb007`, 2026-12-02) — **measured**
+
+Across three unattended boots on `mb007`, `beyond2lte-bt-setup.service` failed at
+boot with the same transient MGMT-unavailable state, while a later manual re-run
+in the same boot session always recovered `hci0`:
+
+| Boot (UTC) | Kernel / build | Boot-unit run & exit | Measured MGMT error / state | Manual recovery (same boot) |
+| --- | --- | --- | --- | --- |
+| `06:59Z` (one-shot, cf. §9.1) | `7.2.0-rc2-g4b3dd2b0a7e9` (`4b3dd2b0a`, PR #140) | `06:59:55–07:07:30Z` (`455 s`, 3+2 attempts + serdev fallback, `hci_revision=173`), **`exit 1`** | `hci0 remained unavailable on MGMT (HCI_SETUP/HCI_CONFIG)` | `07:16Z`: `read=yes changed=yes before_eq_after=no matches_target=yes class=bcm4375b1-default->valid-unicast-global`, **`rc=0`** |
+| `08:43Z` (prod default) | `7.2.0-rc2-g84a2f73956ee` (`84a2f739`) | `08:50Z` boot attempt, **`failed`** (`exit 1`) | `hci0` MGMT unavailable | `09:06Z`: succeeded on first attempt, **`rc=0`** |
+| `10:48Z` (one-shot) | `5d2f7ac6e` (PR #140 + PR #144) | `10:48:12–11:03:39Z` (`914 s`, 3+2 apply attempts + serdev fallback rebind, `hci_revision=173`), **`exit 1`** | MGMT index remained in `HCI_SETUP/HCI_CONFIG` | `~11:07Z`: after fallback rebind `read=yes changed=yes before_eq_after=no matches_target=yes class=bcm4375b1-default->valid-unicast-global`, **`rc=0`** |
+
+**Measured conclusion:**
+- On BCM4375B1, the controller needs several minutes after `.hcd` patchram before
+  Linux Bluetooth MGMT leaves `HCI_SETUP/HCI_CONFIG`.
+- Even with the PR #144 boot wrapper (`s10-bt-setup-boot`: one 90 s delayed retry
+  + PR #140 serdev fallback rebind inside a `1140 s` wall-clock budget), the
+  `10:48Z` unattended boot ran `914 s` and still ended `exit 1`.
+- Across all three boots, manual recovery succeeded later in the same session
+  (5–18+ min after boot / initial unit failure), confirming that periodic
+  post-boot retries are required rather than a single in-unit retry.
+
+### 11.2 Retry-timer design (`tools/s10-bt/`) — **design (repo-only, not yet live-verified)**
+
+Instead of adding an unbounded retry loop inside `s10-bt-setup.py` or inflating
+the `1140 s` budget in `s10-bt-setup-boot.sh`, post-boot retry scheduling is
+delegated to a pair of `systemd` drop-in units:
+
+- **`tools/s10-bt/beyond2lte-bt-setup-retry.timer`:**
+  - `OnBootSec=7min`
+  - `OnUnitActiveSec=6min`
+  - `Unit=beyond2lte-bt-setup-retry.service`
+  - `[Install] WantedBy=timers.target`
+- **`tools/s10-bt/beyond2lte-bt-setup-retry.service`:**
+  - `Type=oneshot`
+  - `After=beyond2lte-bt-setup.service` (prevents the `7 min` timer tick from
+    interrupting an in-progress boot run such as the `914 s` `10:48Z` attempt)
+  - Matching `ConditionPathExists` / `ConditionPathExistsGlob` guards
+    (`/sys/bus/serial/drivers/hci_uart_bcm`, `/lib/firmware/brcm/BCM*.hcd`,
+    `/etc/bluetooth/beyond2lte-bdaddr`)
+  - `ExecCondition=/bin/sh -c '! systemctl is-active --quiet beyond2lte-bt-setup.service'`
+  - `TimeoutStartSec=1200` (above `beyond2lte-bt-setup.service`'s `1170 s` limit)
+  - `ExecStart=/usr/bin/systemctl restart beyond2lte-bt-setup.service`
+
+**Intended runtime behavior (design):**
+1. While `beyond2lte-bt-setup.service` is `failed` or `inactive`, `systemctl
+   is-active --quiet` returns non-zero (`3`), so `ExecCondition` exits `0` and
+   `ExecStart` restarts `beyond2lte-bt-setup.service` every `6 min`.
+2. Once `beyond2lte-bt-setup.service` succeeds (`active (exited)` due to
+   `RemainAfterExit=yes`), `systemctl is-active --quiet` returns `0`, so
+   `ExecCondition` exits `1`. `systemd` treats `ExecCondition` exit `1..254` as
+   condition-not-met (not failure) and skips `ExecStart` cleanly — subsequent
+   timer ticks are quiet no-ops.
+3. No unbounded loop is introduced in `s10-bt-setup.py` or
+   `s10-bt-setup-boot.sh`; helper serialization remains protected by `flock` on
+   `/run/s10-bt-setup.lock`, and permanent BD_ADDR file errors still exit without
+   inner retry.
+4. `tools/s10-bt/Makefile` (`install`/`uninstall`) and `tools/s10-bt/README.md`
+   include the new retry service and timer paths (documentation/install path
+   only; not installed on `mb007` in this package).
+
+### 11.3 Offline host verification (`make -C tools/s10-bt test`) — **measured on host**
+
+Verified offline without touching `mb007` (mocked `systemctl` binary on `PATH`
+exercising the verbatim `ExecCondition` and `ExecStart` parsed from
+`beyond2lte-bt-setup-retry.service`):
+
+- `python3 -m py_compile tools/s10-bt/s10-bt-setup.py tools/s10-bt/test-s10-bt-setup.py tools/s10-bt/s10-bt-pairing.py tools/s10-bt/test-s10-bt-pairing.py tools/s10-bt/test-s10-bt-retry.py`: exit `0`.
+- `make -C tools/s10-bt check-retry`: **`9/9` tests passed** (unit directives,
+  ordering & `TimeoutStartSec` headroom, no raw MACs/private paths, `active`
+  skip, `failed`/`inactive` restart trigger, multi-tick failure→recovery→no-op
+  lifecycle, first-boot-success no-op, Makefile install/uninstall coverage).
+- `make -C tools/s10-bt test`: **`43/43` tests passed** (`18` setup + `16`
+  pairing + `9` retry).
+- `systemd-analyze verify` on `beyond2lte-bt-setup.service`,
+  `beyond2lte-bt-setup-retry.service`, and `beyond2lte-bt-setup-retry.timer`:
+  `0` unit warnings or errors for all three units.
+
+### 11.4 Pending Coordinator live verification
+
+- Install and enable `beyond2lte-bt-setup-retry.timer` on `mb007` (`sudo make -C
+  tools/s10-bt install && sudo systemctl daemon-reload && sudo systemctl enable
+  --now beyond2lte-bt-setup-retry.timer`) and confirm unattended cold-boot
+  auto-recovery without manual intervention.
+- Execute Phase 3 live non-audio HID pairing and post-reboot `verify-reconnect`.
+- Audio (A2DP/HFP/SCO) remains out of scope by policy.
