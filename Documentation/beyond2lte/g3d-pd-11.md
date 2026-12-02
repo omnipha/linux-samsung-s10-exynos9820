@@ -1,6 +1,6 @@
 # Issue #11 — Exynos 9820 G3D Power Domain (`samsung,exynos9820-g3d-pd`)
 
-Status: **driver, DT binding, and DT wiring ported and compile/DTB-verified; one-shot runtime-PM measurement on SM-G975F (`beyond2lte`) FAILED — runtime power-off does not complete (PMU handshake `-110`) and the first off→on cycle leaves the GPU dead (no job IRQs, soft/hard reset timeouts)**. See §8 for the measured verdict.
+Status: **hardened after 2026-12-02 one-shot failure on `7.2.0-rc2-g22a55868e6db` (§8) — `GENPD_FLAG_ALWAYS_ON` safe default (`allow_power_off=N`) + full error-path restoration (`CMU_G3D`/QCH/PMU/DTZPC) + unconditional `power_on` gate/mux restoration; compile/checkpatch-verified (`LLVM=1 W=1`), re-measurement pending Coordinator one-shot boot (§9)**.
 
 ## 8. One-Shot Verdict 2026-12-02 (Measured on `7.2.0-rc2-g22a55868e6db`)
 
@@ -69,30 +69,66 @@ During `exynos9820_g3d_pd_power_on()`:
 - **Resume order:** genpd runs `exynos9820_g3d_pd_power_on()` *before* `panfrost_device_runtime_resume()`. Because `exynos9820_g3d_cmu_setup()` routes the GPU core clock from `G3D_SWITCH` (`PLL_SHARED2`), Mali registers (`0x18500000`) are clocked immediately when `panfrost_device_reset()` soft-resets the GPU, powers on shader/tiler/L2 cores, resets the MMU, and re-enables interrupts. `panfrost_devfreq_resume()` then restarts devfreq polling.
 - **Cached ACPM clock-rate caveat (must be observed during one-shot):** `drivers/clk/samsung/clk-acpm.c` caches `aclk->rate` in software (`exynos9820_clk_recalc_rate()` returns the cached value and CCF skips `set_rate()` when target == cached rate). Immediately after power-on, hardware runs on `G3D_SWITCH` until `devfreq` transitions to a *different* OPP (e.g. `156 -> 433 MHz` under load), which issues a fresh ACPM `FREQ_REQ`. Whether ACPM cleanly switches from `G3D_SWITCH` back to `PLL_G3D` (and reprograms the G3D buck rail) after a full G3D power cycle is **not-measured** until the Coordinator's one-shot run.
 
-## 5. Honest Risk Assessment
+## 5. Measured Failure on `7.2.0-rc2-g22a55868e6db` (2026-12-02) & Hardening Design
 
-1. **Unverified SM-N975F -> SM-G975F hardware sequence (HIGH):** Although Exynos 9825 (`SM-N975F`) and Exynos 9820 (`SM-G975F`) share the same G3D PMU/CMU layout, neither `power_off` nor `power_on` has been executed on `beyond2lte` yet (`796981b6` itself kept `GENPD_FLAG_ALWAYS_ON`). A wrong QCH/gate/PMU order or missing ACPM handshake can hang the SoC or trigger an SError on the first `power_off` or wake. **Mitigation:** keep all 3 boot entries intact and `ramoops` enabled; use one-shot boot only.
-2. **EL3 BL31 SMC compatibility (MEDIUM):** `SMC_CMD_PREPARE_PD_ONOFF` (`0x82000410`, arg1=`1`, arg2=`0x18410204`, arg3=`2`) matches vendor `exynos_pd_tz_restore()` for `pd-embedded_g3d`, but SM-G975F BL31 acceptance has not been measured yet. If rejected, the PMU-only rollback avoids a bus fault but `panfrost` will fail to probe/resume (falling back to software rendering rather than crashing).
-3. **`late_initcall_sync` first `power_off` (MEDIUM):** Because `panfrost` is `=m`, `genpd_power_off_unused()` exercises `power_off` during boot before userspace starts. If early boot hangs, appending `pd_ignore_unused` to the one-shot cmdline isolates whether the fault is in `late_initcall_sync` vs post-probe Panfrost runtime PM.
-4. **ACPM DVFS + `G3D_SWITCH` interaction after wake (MEDIUM):** Post-wake `devfreq` frequency ramps (`156 -> 433 -> 156 MHz`) must be verified for zero ACPM IPC timeouts and zero Mali job/MMU faults.
-5. **System suspend/resume (`s2idle`/sleep) (NOT MEASURED):** Disabling `cmu_g3d` eliminates the known `samsung_clk_syscore_suspend` hazard on `0x18400800`, but full system sleep/wake with `pd_embedded_g3d` remains untested.
+### 5.1 Observed Failure (`/root/g3d-pd-11/g3d-pd-11.log`)
 
-## 6. Compile, DTB, and Style Verification
+On one-shot boot `7.2.0-rc2-g22a55868e6db` (`boot_id=6334f62f-2aa1-42f0-a20c-27f2ee651456`):
 
-Verified locally on branch `issue-11-g3d-pd` (no full `Image` build, no install, no reboot, no loader change):
+- `0.125699s`: `exynos9820-g3d-pd` probed (`boot state=on, outer=0x1 embedded=0x1`).
+- `1.727730s`: `PM: genpd: Disabling unused power domains` powered G3D off without error before `panfrost.ko` loaded.
+- `2.250380s–2.314559s`: `panfrost` probed cleanly (`mali-g76 id 0x7211`, `156 MHz`, `dtzpc_smc_failed: 0`).
+- `11.806631s–11.820799s`: on the first runtime suspend after compositor startup, `panfrost_gpu_power_off()` timed out on `shader`/`tiler`/`l2` power transitions (`11.806–11.810s`), followed 10 ms later by `exynos9820-g3d-pd 18400000.power-domain: failed to power off G3D domain: -110` (`-ETIMEDOUT` in `PMU_EMBEDDED_G3D_STATUS`).
+- Because `exynos9820_g3d_pd_power_off()` had already cleared `QCH_ENABLE` (`CMU_QCH_BUSIF_HPMG3D`) and closed all 23 `CMU_G3D` leaf gates before polling the PMU, returning `-110` left `genpd` in `GENPD_STATE_ON` while all `CMU_G3D` clocks remained gated off. `genpd` therefore skipped `power_on()` on all subsequent wakes.
+- The `-110` error repeated 18 times; every subsequent GPU job timed out (`gpu sched timeout`, `Soft-stop failed`, `gpu soft/hard reset timed out`, `error powering up gpu L2/shader/tiler`), `/usr/local/sbin/s10-g3d-pd-measure.sh` recorded `irq_delta=0` across all 10 cycles, and `s10-g3d-render` collapsed to `0.8–0.9 fps` (vs `50.3 fps` on `7.2.0-rc2-ge97e23f1b232`).
 
-- `PATH="/usr/lib/llvm21/bin:$PATH" make O=out ARCH=arm64 LLVM=1 olddefconfig` → enabled `CONFIG_EXYNOS9820_G3D_PD=y` (only config delta).
-- `PATH="/usr/lib/llvm21/bin:$PATH" make O=out ARCH=arm64 LLVM=1 W=1 drivers/soc/samsung/` → `drivers/soc/samsung/exynos9820-g3d.o` compiled cleanly, **0 errors, 0 warnings**.
-- `PATH="/usr/lib/llvm21/bin:$PATH" make O=out ARCH=arm64 LLVM=1 W=1 exynos/exynos9820-beyond2lte.dtb exynos/exynos9820-beyond1lte.dtb` → **0 new warnings** (only pre-existing unrelated `simple_bus_reg` warnings).
-- `dtc -I dtb -O dts` verified in `exynos9820-beyond2lte.dtb`: `clock-controller@18400000` `status = "disabled"`, `power-domain@18400000` (`samsung,exynos9820-g3d-pd`, `label = "G3D"`, `samsung,pmu-syscon = <&pmu_system_controller>`), `gpu@18500000` (`power-domains = <&pd_embedded_g3d>`, `samsung,pmu-syscon = <&pmu_system_controller 0x2104>`, `status = "okay"`).
-- `scripts/checkpatch.pl --no-tree`: **0 errors, 0 warnings** on `drivers/soc/samsung/exynos9820-g3d.c`, `Documentation/devicetree/bindings/power/samsung,exynos9820-g3d-pd.yaml`, and `git diff`; `git diff --check` clean; YAML syntax valid via `yaml.safe_load()`.
+### 5.2 Chosen Order & Hardening in `exynos9820-g3d.c`
 
-## 7. Coordinator One-Shot Measurement Criteria
+1. **Vendor pre-power-off order kept (`CMU_QCH_BUSIF_HPMG3D` + `CMU_G3D` gates before PMU drop), with full error-path recovery:**
+   - `CMU_G3D` (`0x18400000`) lives inside the G3D power domain; touching its registers *after* a successful PMU power-off would risk an SError/external abort. Keeping the SM-N975F `pmucal`/`cmucal` pre-power-off order (disable `QCH_ENABLE` and close `CMU_G3D` gates before `exynos9820_g3d_pmu_power_off()`) avoids post-off MMIO to a powered-down block.
+   - To guarantee a failed PMU power-off can never leave the GPU without clocks, `exynos9820_g3d_pd_power_off()` saves `CMU_QCH_BUSIF_HPMG3D`, and on any `exynos9820_g3d_pmu_power_off()` error calls `exynos9820_g3d_power_on_hw(pd, false)` and restores `CMU_QCH_BUSIF_HPMG3D` before returning the error to `genpd`. This re-enables `PLL_G3D`, restores `PMU_G3D_CONFIGURATION` and `PMU_EMBEDDED_G3D_CONFIGURATION` without forcing an outer off-cycle, unlocks DTZPC, and re-opens all 23 `CMU_G3D` gates and muxes.
+2. **Unconditional `power_on` gate/mux restoration & non-recursive rollback:**
+   - `exynos9820_g3d_pmu_power_on()` reads `PMU_G3D_STATUS` and `PMU_EMBEDDED_G3D_STATUS` and only runs the outer off->on pulse when the outer domain is actually off, avoiding a destructive outer off-transition if PMU already reports ON.
+   - `exynos9820_g3d_power_on_hw()` unconditionally calls `exynos9820_g3d_cmu_setup(pd)` even when PMU already reports the domain ON, so gates/muxes are always restored. `cmu_setup()` rollback closes gates and calls `exynos9820_g3d_pmu_power_off()` directly rather than recursing into `exynos9820_g3d_pd_power_off()`.
+3. **Conservative `GENPD_FLAG_ALWAYS_ON` default (`allow_power_off=N`):**
+   - Because hardware `power_off` after active Panfrost + ACPM DVFS work failed on `beyond2lte` and cannot be proven safe without further one-shot isolation, `allow_power_off` (`exynos9820_g3d.allow_power_off`, default `false`) gates runtime domain power-off.
+   - By default (`allow_power_off=false`), `probe()` preserves the bootloader's powered-on state without touching PMU/CMU (or powers the domain on first if booted off) and sets `GENPD_FLAG_ALWAYS_ON`. `panfrost` still performs its own internal GPU runtime PM (`shader`/`tiler`/`L2` off/on) cleanly while `pd_embedded_g3d` stays powered and clocked.
+   - Setting `exynos9820_g3d.allow_power_off=1` on a one-shot kernel cmdline opts into real `pd_embedded_g3d` runtime power-off with the error-recovery path active.
 
-To verify Issue #11 on `beyond2lte` hardware (keeping all 3 boot entries and `ramoops` untouched):
+## 6. Risk Assessment
 
-1. **Boot & probe:** confirm `exynos9820-g3d-pd 18400000.power-domain: registered G3D power domain (boot state=on, ...)` and clean `panfrost 18500000.gpu` probe (`rc=0`, `Mali-G76 id 0x7211`, `/dev/dri/renderD128`, 0 DTZPC SMC errors).
-2. **Runtime-PM idle -> `power_off`:** let GPU idle (`> 1 s`, no rendering clients); confirm `/sys/devices/platform/soc@0/18500000.gpu/power/runtime_status` transitions to `suspended` and `runtime_suspended_time` advances. (If dynamic debug `module exynos9820_g3d +p` is enabled, verify `G3D domain powered off` without timeout; also confirm PMU `0x2104` / `0x2384` read `0` if inspected safely.)
-3. **GPU wake -> `power_on` (10 cycles):** run 10 back-to-back idle (`>= 200 ms`) -> GPU render (`kmscube` or offscreen `EGL_PLATFORM_SURFACELESS_MESA` on `Mali-G76 MC12 (Panfrost)`) -> idle cycles; confirm `runtime_status` toggles `suspended -> active -> suspended` on every cycle with valid rendered frames.
-4. **`devfreq` trigger after wake:** apply GPU shader load after waking from `power_off` and verify `/sys/class/devfreq/18500000.gpu/cur_freq` scales `156 -> 433 MHz` and returns cleanly on idle (`trans_stat` increments, 0 ACPM IPC errors).
-5. **0-Faults criterion:** zero `panfrost` GPU/MMU/job faults, zero `DTZPC unlock SMC failed`, zero mux/PMU timeouts, zero kernel oops/`WARN`/`BUG`/SError in `dmesg`, and `boot_id` unchanged.
+1. **Default `always-on` mode (LOW):** Preserves bootloader G3D power state (`GENPD_FLAG_ALWAYS_ON`), matching the known-good `4b1096ac3a6a` / `e97e23f1b232` baseline while keeping `pd_embedded_g3d` attached and `cmu_g3d` syscore suspend disabled.
+2. **Experimental `exynos9820_g3d.allow_power_off=1` mode (MEDIUM):** Hardware `power_off` from active Panfrost/ACPM DVFS still needs root-cause isolation (`G3D_SWITCH` vs `PLL_G3D` / ACPM state); however, a timed-out `power_off` now restores PMU, DTZPC, `CMU_G3D`, and `QCH` before returning `-ETIMEDOUT` so the GPU stays alive.
+3. **System suspend/resume (`s2idle`/sleep) (NOT MEASURED):** Full system sleep/wake with `pd_embedded_g3d` remains untested.
+
+## 7. Compile, DTB, and Style Verification
+
+Verified on branch `issue-11-g3d-poweroff-fix` (compile check only — no full `Image` build, no install, no reboot, no loader change):
+
+- `PATH="/usr/lib/llvm21/bin:$PATH" make O=out ARCH=arm64 LLVM=1 beyond2lte_defconfig` + `PATH="/usr/lib/llvm21/bin:$PATH" make O=out ARCH=arm64 LLVM=1 W=1 drivers/soc/samsung/` → `drivers/soc/samsung/exynos9820-g3d.o` compiled cleanly, **0 errors, 0 warnings**.
+- `scripts/checkpatch.pl --no-tree -f drivers/soc/samsung/exynos9820-g3d.c`: **0 errors, 0 warnings** (621 lines checked).
+
+## 9. Coordinator One-Shot Measurement Criteria (Next Boot)
+
+Run `/usr/local/sbin/s10-g3d-pd-measure.sh` on a one-shot boot (keeping all 3 boot entries and `ramoops` untouched):
+
+### 9.1 Default Safe Mode (`always-on`, standard cmdline)
+
+1. **`dmesg` checks:**
+   - Confirm probe line: `exynos9820-g3d-pd 18400000.power-domain: registered G3D power domain (boot state=on, mode=always-on, outer=0x1 embedded=0x1)`.
+   - Confirm clean `panfrost 18500000.gpu` probe (`mali-g76 id 0x7211`, `[drm] Initialized panfrost 1.6.0`).
+   - Confirm **0** occurrences of: `failed to power off G3D domain`, `shader/tiler/l2 power transition timeout`, `gpu sched timeout`, `Soft-stop failed`, `gpu soft reset timed out`, `gpu hard reset timed out`, `error powering up gpu`, `DTZPC unlock SMC failed`, and `Oops:`/`BUG:`/`Kernel panic`/`external abort`.
+2. **`runtime_status` transitions (`/sys/devices/platform/soc@0/18500000.gpu/power/runtime_status`):**
+   - Expected across all 10 cycles of `s10-g3d-pd-measure.sh`: `idle_status=suspended` (Panfrost's 50 ms autosuspend powers down internal Mali shader/tiler/L2 cores while `pd_embedded_g3d` remains `GENPD_STATE_ON`), `active` while `s10-g3d-render` runs, and `after_status=suspended` after the 3 s post-render idle wait.
+   - Confirm `susp_time` and `act_time` advance monotonically across cycles and `irq_delta > 0` on every cycle.
+3. **`devfreq` & render FPS baseline:**
+   - Confirm `freq_load` scales above `156000000` (up to `433000000` Hz under sustained load).
+   - Confirm `s10-g3d-render` (`1024x1024` RGBA8 FBO, 128-iteration fractal shader on `Mali-G76 MC12 (Panfrost)`) achieves the working GPU baseline of **~50 fps** (reference: `50.3 fps` over 3 s on `7.2.0-rc2-ge97e23f1b232`, compared to `0.8–0.9 fps` when clocks were lost).
+
+### 9.2 Optional Experimental Power-Off Test (`exynos9820_g3d.allow_power_off=1`)
+
+If testing real G3D domain power-off in a separate one-shot boot by appending `exynos9820_g3d.allow_power_off=1`:
+
+- Confirm `mode=runtime-pm` at probe.
+- Pass if `failed to power off G3D domain` is `0`, `runtime_status` transitions `suspended <-> active <-> suspended`, `irq_delta > 0`, and `s10-g3d-render` stays near **~50 fps**.
+- If PMU power-off still times out (`failed to power off G3D domain: -110, restoring clocks`), confirm there is **no** `failed to restore G3D domain after power-off error`, **no** subsequent `gpu soft/hard reset timed out`, `irq_delta > 0`, and `s10-g3d-render` remains near **~50 fps** (proving the GPU stays alive even on PMU timeout).

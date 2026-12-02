@@ -124,6 +124,11 @@
 #define POLL_SLEEP_US				10
 #define POLL_TIMEOUT_US				10000
 
+static bool allow_power_off;
+module_param(allow_power_off, bool, 0444);
+MODULE_PARM_DESC(allow_power_off,
+		 "Allow runtime G3D power-off (experimental, default=N)");
+
 struct exynos9820_g3d_pd {
 	struct generic_pm_domain genpd;
 	struct device *dev;
@@ -276,37 +281,152 @@ static unsigned long exynos9820_g3d_dtzpc_unlock(void)
 	return res.a0;
 }
 
+static int exynos9820_g3d_pmu_wait_power(struct exynos9820_g3d_pd *pd,
+					 u32 cfg_reg, u32 sts_reg, bool on)
+{
+	u32 target = on ? PMU_LOCAL_PWR_CFG : 0;
+	u32 val;
+	int ret;
+
+	ret = regmap_update_bits(pd->pmu, cfg_reg, PMU_LOCAL_PWR_CFG, target);
+	if (ret)
+		return ret;
+
+	return regmap_read_poll_timeout(pd->pmu, sts_reg, val,
+					 (val & PMU_LOCAL_PWR_CFG) == target,
+					 POLL_SLEEP_US, POLL_TIMEOUT_US);
+}
+
 /*
  * PMU-only power-off sequence.  Safe to call during power-on rollback before
  * DTZPC is unlocked or when CMU_G3D must not be touched.
  */
 static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd)
 {
-	u32 val;
 	int ret;
 
-	ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_CONFIGURATION,
-				 PMU_LOCAL_PWR_CFG, 0);
-	if (ret)
-		return ret;
-	ret = regmap_read_poll_timeout(pd->pmu, PMU_EMBEDDED_G3D_STATUS, val,
-				       !(val & PMU_LOCAL_PWR_CFG),
-				       POLL_SLEEP_US, POLL_TIMEOUT_US);
+	ret = exynos9820_g3d_pmu_wait_power(pd, PMU_EMBEDDED_G3D_CONFIGURATION,
+					    PMU_EMBEDDED_G3D_STATUS, false);
 	if (ret)
 		return ret;
 	usleep_range(130, 160);
 
-	ret = regmap_update_bits(pd->pmu, PMU_G3D_CONFIGURATION,
-				 PMU_LOCAL_PWR_CFG, 0);
+	return exynos9820_g3d_pmu_wait_power(pd, PMU_G3D_CONFIGURATION,
+					     PMU_G3D_STATUS, false);
+}
+
+static int exynos9820_g3d_pmu_power_on(struct exynos9820_g3d_pd *pd,
+				       bool *was_off, bool allow_rollback)
+{
+	u32 outer_status, emb_status;
+	bool outer_on, emb_on;
+	int ret;
+
+	ret = regmap_read(pd->pmu, PMU_G3D_STATUS, &outer_status);
 	if (ret)
 		return ret;
-	ret = regmap_read_poll_timeout(pd->pmu, PMU_G3D_STATUS, val,
-				       !(val & PMU_LOCAL_PWR_CFG),
-				       POLL_SLEEP_US, POLL_TIMEOUT_US);
+	ret = regmap_read(pd->pmu, PMU_EMBEDDED_G3D_STATUS, &emb_status);
 	if (ret)
 		return ret;
 
+	outer_on = (outer_status & PMU_LOCAL_PWR_CFG) != 0;
+	emb_on = (emb_status & PMU_LOCAL_PWR_CFG) != 0;
+	*was_off = !outer_on || !emb_on;
+
+	if (!outer_on) {
+		/* Force the outer G3D domain into its off state first. */
+		ret = exynos9820_g3d_pmu_wait_power(pd, PMU_G3D_CONFIGURATION,
+						    PMU_G3D_STATUS, false);
+		if (ret)
+			return ret;
+	}
+
+	if (!outer_on || !emb_on) {
+		ret = regmap_write(pd->pmu,
+				   PMU_ATOMIC_SET(PMU_EMBEDDED_G3D_OUT),
+				   PMU_EMBEDDED_G3D_OUT_EN);
+		if (ret)
+			return ret;
+		usleep_range(250, 300);
+	}
+
+	/*
+	 * Ensure outer CONFIGURATION matches ON even when already powered, in
+	 * case an earlier aborted power-off cleared CONFIGURATION before
+	 * timing out.
+	 */
+	ret = exynos9820_g3d_pmu_wait_power(pd, PMU_G3D_CONFIGURATION,
+					    PMU_G3D_STATUS, true);
+	if (ret) {
+		if (!outer_on &&
+		    regmap_update_bits(pd->pmu, PMU_G3D_CONFIGURATION,
+				       PMU_LOCAL_PWR_CFG, 0))
+			dev_err(pd->dev,
+				"failed to cancel timed-out outer power-on\n");
+		return ret;
+	}
+	if (!outer_on)
+		usleep_range(250, 300);
+
+	ret = exynos9820_g3d_pmu_wait_power(pd, PMU_EMBEDDED_G3D_CONFIGURATION,
+					    PMU_EMBEDDED_G3D_STATUS, true);
+	if (ret) {
+		if (allow_rollback && *was_off &&
+		    exynos9820_g3d_pmu_power_off(pd))
+			dev_err(pd->dev,
+				"failed to roll back G3D PMU power-on\n");
+		return ret;
+	}
+
 	return 0;
+}
+
+static int exynos9820_g3d_power_on_hw(struct exynos9820_g3d_pd *pd,
+				      bool allow_pmu_rollback)
+{
+	unsigned long smc_ret;
+	bool was_off = false;
+	int ret;
+
+	/* Vendor order: PLL_G3D first, then the PMU sequence. */
+	exynos9820_g3d_pll_enable(pd);
+
+	ret = exynos9820_g3d_pmu_power_on(pd, &was_off, allow_pmu_rollback);
+	if (ret)
+		return ret;
+
+	smc_ret = exynos9820_g3d_dtzpc_unlock();
+	if (smc_ret) {
+		dev_err(pd->dev,
+			"DTZPC unlock SMC failed (0x%lx)%s\n", smc_ret,
+			(allow_pmu_rollback && was_off) ?
+			", rolling back PMU only" : "");
+		ret = -EIO;
+		goto rollback_pmu;
+	}
+
+	/*
+	 * Unconditionally restore CMU_G3D gates and muxes even if the PMU
+	 * reported the domain as already powered, so a failed power-off or
+	 * out-of-sync genpd state can never leave the GPU unclocked.
+	 */
+	ret = exynos9820_g3d_cmu_setup(pd);
+	if (ret)
+		goto rollback_all;
+
+	exynos9820_g3d_dump(pd);
+	dev_dbg(pd->dev, "G3D domain powered on via G3D_SWITCH\n");
+
+	return 0;
+
+rollback_all:
+	if (allow_pmu_rollback && was_off)
+		exynos9820_g3d_cmu_gates(pd, false);
+rollback_pmu:
+	if (allow_pmu_rollback && was_off &&
+	    exynos9820_g3d_pmu_power_off(pd))
+		dev_err(pd->dev, "failed to roll back G3D PMU power-on\n");
+	return ret;
 }
 
 static int exynos9820_g3d_pd_power_off(struct generic_pm_domain *genpd)
@@ -314,19 +434,38 @@ static int exynos9820_g3d_pd_power_off(struct generic_pm_domain *genpd)
 	struct exynos9820_g3d_pd *pd = container_of(genpd,
 						    struct exynos9820_g3d_pd,
 						    genpd);
-	u32 val;
-	int ret;
+	u32 qch, val;
+	int ret, restore_ret;
 
-	/* Close the HPM QCH, then close CMU_G3D gates before dropping power. */
-	val = readl_relaxed(pd->cmu + CMU_QCH_BUSIF_HPMG3D);
-	val &= ~QCH_ENABLE;
+	if (!allow_power_off)
+		return -EBUSY;
+
+	/*
+	 * Vendor pre-power-off order: quiesce HPM QCH and close CMU_G3D leaf
+	 * gates while the domain is still powered and DTZPC is unlocked, then
+	 * run the PMU power-off handshake.  CMU_G3D (0x18400000) lives inside
+	 * the G3D power domain and cannot be accessed once PMU drops power.
+	 * On any PMU error, restore PMU/DTZPC/CMU_G3D/QCH so genpd never keeps
+	 * the domain ON with gated GPU clocks.
+	 */
+	qch = readl_relaxed(pd->cmu + CMU_QCH_BUSIF_HPMG3D);
+	val = qch & ~QCH_ENABLE;
 	writel_relaxed(val, pd->cmu + CMU_QCH_BUSIF_HPMG3D);
 
 	exynos9820_g3d_cmu_gates(pd, false);
 
 	ret = exynos9820_g3d_pmu_power_off(pd);
 	if (ret) {
-		dev_err(pd->dev, "failed to power off G3D domain: %d\n", ret);
+		dev_err(pd->dev,
+			"failed to power off G3D domain: %d, restoring clocks\n",
+			ret);
+		restore_ret = exynos9820_g3d_power_on_hw(pd, false);
+		if (restore_ret)
+			dev_err(pd->dev,
+				"failed to restore G3D domain after power-off error: %d\n",
+				restore_ret);
+		else
+			writel_relaxed(qch, pd->cmu + CMU_QCH_BUSIF_HPMG3D);
 		return ret;
 	}
 
@@ -339,84 +478,8 @@ static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
 	struct exynos9820_g3d_pd *pd = container_of(genpd,
 						    struct exynos9820_g3d_pd,
 						    genpd);
-	unsigned long smc_ret;
-	u32 val;
-	int ret;
 
-	/* Vendor order: PLL_G3D first, then the PMU sequence. */
-	exynos9820_g3d_pll_enable(pd);
-
-	/* Force the outer G3D domain into its off state first. */
-	ret = regmap_update_bits(pd->pmu, PMU_G3D_CONFIGURATION,
-				 PMU_LOCAL_PWR_CFG, 0);
-	if (ret)
-		return ret;
-	ret = regmap_read_poll_timeout(pd->pmu, PMU_G3D_STATUS, val,
-				       !(val & PMU_LOCAL_PWR_CFG),
-				       POLL_SLEEP_US, POLL_TIMEOUT_US);
-	if (ret)
-		return ret;
-
-	/* Request power for the outer G3D domain, then the embedded Mali core. */
-	ret = regmap_write(pd->pmu, PMU_ATOMIC_SET(PMU_EMBEDDED_G3D_OUT),
-			   PMU_EMBEDDED_G3D_OUT_EN);
-	if (ret)
-		return ret;
-	usleep_range(250, 300);
-
-	ret = regmap_update_bits(pd->pmu, PMU_G3D_CONFIGURATION,
-				 PMU_LOCAL_PWR_CFG, PMU_LOCAL_PWR_CFG);
-	if (ret)
-		return ret;
-	ret = regmap_read_poll_timeout(pd->pmu, PMU_G3D_STATUS, val,
-				       val & PMU_LOCAL_PWR_CFG,
-				       POLL_SLEEP_US, POLL_TIMEOUT_US);
-	if (ret) {
-		if (regmap_update_bits(pd->pmu, PMU_G3D_CONFIGURATION,
-				       PMU_LOCAL_PWR_CFG, 0))
-			dev_err(pd->dev,
-				"failed to cancel timed-out outer power-on\n");
-		return ret;
-	}
-	usleep_range(250, 300);
-
-	ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_CONFIGURATION,
-				 PMU_LOCAL_PWR_CFG, PMU_LOCAL_PWR_CFG);
-	if (ret)
-		goto rollback_pmu;
-	ret = regmap_read_poll_timeout(pd->pmu, PMU_EMBEDDED_G3D_STATUS, val,
-				       val & PMU_LOCAL_PWR_CFG,
-				       POLL_SLEEP_US, POLL_TIMEOUT_US);
-	if (ret)
-		goto rollback_pmu;
-
-	smc_ret = exynos9820_g3d_dtzpc_unlock();
-	if (smc_ret) {
-		dev_err(pd->dev,
-			"DTZPC unlock SMC failed (0x%lx), rolling back PMU only\n",
-			smc_ret);
-		ret = -EIO;
-		goto rollback_pmu;
-	}
-
-	ret = exynos9820_g3d_cmu_setup(pd);
-	if (ret)
-		goto rollback_all;
-
-	exynos9820_g3d_dump(pd);
-	dev_dbg(pd->dev, "G3D domain powered on via G3D_SWITCH\n");
-
-	return 0;
-
-rollback_all:
-	if (exynos9820_g3d_pd_power_off(genpd))
-		dev_err(pd->dev, "failed to roll back G3D CMU/PMU power-on\n");
-	return ret;
-
-rollback_pmu:
-	if (exynos9820_g3d_pmu_power_off(pd))
-		dev_err(pd->dev, "failed to roll back G3D PMU power-on\n");
-	return ret;
+	return exynos9820_g3d_power_on_hw(pd, true);
 }
 
 static const char *exynos9820_g3d_get_domain_name(struct device *dev)
@@ -465,8 +528,10 @@ static int exynos9820_g3d_pd_probe(struct platform_device *pdev)
 
 	/*
 	 * Preserve the bootloader power state at probe rather than forcing a
-	 * blind power cycle during early boot; genpd will switch the domain
-	 * off once unused or when panfrost enters runtime PM suspend.
+	 * blind power cycle during early boot.  Keep the domain always-on by
+	 * default because hardware power-off from active Panfrost/ACPM DVFS
+	 * has been observed to time out; runtime power-off can be opted in via
+	 * allow_power_off=1.
 	 */
 	ret = regmap_read(pd->pmu, PMU_G3D_STATUS, &outer_status);
 	if (ret)
@@ -479,6 +544,17 @@ static int exynos9820_g3d_pd_probe(struct platform_device *pdev)
 
 	is_on = (outer_status & PMU_LOCAL_PWR_CFG) &&
 		(emb_status & PMU_LOCAL_PWR_CFG);
+
+	if (!allow_power_off) {
+		if (!is_on) {
+			ret = exynos9820_g3d_power_on_hw(pd, true);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "failed to power on G3D domain for always-on mode\n");
+			is_on = true;
+		}
+		pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
+	}
 
 	ret = pm_genpd_init(&pd->genpd, NULL, !is_on);
 	if (ret)
@@ -495,8 +571,9 @@ static int exynos9820_g3d_pd_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, pd);
-	dev_info(dev, "registered %s power domain (boot state=%s, outer=0x%x embedded=0x%x)\n",
+	dev_info(dev, "registered %s power domain (boot state=%s, mode=%s, outer=0x%x embedded=0x%x)\n",
 		 pd->genpd.name, is_on ? "on" : "off",
+		 allow_power_off ? "runtime-pm" : "always-on",
 		 outer_status, emb_status);
 
 	return 0;
@@ -514,7 +591,8 @@ static void exynos9820_g3d_pd_remove(struct platform_device *pdev)
 		return;
 	}
 
-	if (pd->genpd.status == GENPD_STATE_ON) {
+	if (!(pd->genpd.flags & GENPD_FLAG_ALWAYS_ON) &&
+	    pd->genpd.status == GENPD_STATE_ON) {
 		ret = exynos9820_g3d_pd_power_off(&pd->genpd);
 		if (ret)
 			dev_warn(&pdev->dev, "failed to power off domain: %d\n",
