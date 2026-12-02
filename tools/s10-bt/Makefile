@@ -3,12 +3,13 @@ PREFIX ?= /usr/local
 SBINDIR ?= $(PREFIX)/sbin
 SYSTEMD_UNITDIR ?= /etc/systemd/system
 
-.PHONY: test check-pairing check-retry install uninstall
+.PHONY: test check-pairing check-retry check-health install uninstall
 
 test:
 	python3 test-s10-bt-setup.py
 	python3 test-s10-bt-pairing.py
 	python3 test-s10-bt-retry.py
+	python3 test-s10-bt-health.py
 
 check-pairing:
 	python3 test-s10-bt-pairing.py
@@ -16,18 +17,27 @@ check-pairing:
 check-retry:
 	python3 test-s10-bt-retry.py
 
+check-health:
+	python3 test-s10-bt-health.py
+
 install:
 	install -D -m 0755 s10-bt-setup.py $(DESTDIR)$(SBINDIR)/s10-bt-setup
 	install -D -m 0755 s10-bt-setup-boot.sh $(DESTDIR)$(SBINDIR)/s10-bt-setup-boot
 	install -D -m 0755 s10-bt-pairing.py $(DESTDIR)$(SBINDIR)/s10-bt-pairing
+	install -D -m 0755 s10-bt-health.py $(DESTDIR)$(SBINDIR)/s10-bt-health
 	install -D -m 0644 beyond2lte-bt-setup.service $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup.service
 	install -D -m 0644 beyond2lte-bt-setup-retry.service $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup-retry.service
 	install -D -m 0644 beyond2lte-bt-setup-retry.timer $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup-retry.timer
+	install -D -m 0644 beyond2lte-bt-health.service $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.service
+	install -D -m 0644 beyond2lte-bt-health.timer $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.timer
 
 uninstall:
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-setup
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-setup-boot
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-pairing
+	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-health
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup.service
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup-retry.service
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup-retry.timer
+	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.service
+	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.timer
