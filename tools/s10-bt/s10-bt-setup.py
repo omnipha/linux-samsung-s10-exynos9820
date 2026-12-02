@@ -92,11 +92,11 @@ BDADDR_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
 
 def log(msg: str) -> None:
-    print(f"{PROG}: {msg}")
+    print(f"{PROG}: {msg}", flush=True)
 
 
 def err(msg: str) -> None:
-    print(f"{PROG}: ERROR: {msg}", file=sys.stderr)
+    print(f"{PROG}: ERROR: {msg}", file=sys.stderr, flush=True)
 
 
 def parse_bdaddr_ascii(text: str) -> bytes:
@@ -385,12 +385,51 @@ def apply_public_bdaddr(
     settle_timeout: float = 10.0,
     poll_interval: float = 0.25,
     restore_power: bool = True,
+    attempts: int = 3,
+    attempt_timeout: float = 45.0,
 ) -> dict:
     """Ensure hci<index> uses target_le via MGMT_OP_SET_PUBLIC_ADDRESS (0x0039).
 
+    The BCM4375B1 needs a full power cycle after the patchram download, and
+    hci_uart_bcm only re-reads the address once the controller answers again.
+    Measured on beyond2lte: ~19 s between 'build 0173' and the controller
+    becoming answerable. A single short poll window therefore failed on every
+    boot even though the address was applied successfully.
+
     Returns a non-identifying result dict (never contains raw BD_ADDR).
     """
-    before = wait_read_info(mgmt, index, timeout=settle_timeout, poll_interval=poll_interval)
+    last_exc = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return _apply_public_bdaddr_once(
+                mgmt,
+                index,
+                target_le,
+                settle_timeout=settle_timeout,
+                poll_interval=poll_interval,
+                restore_power=restore_power,
+                attempt_timeout=attempt_timeout,
+            )
+        except Exception as exc:  # noqa: BLE001 - retried below
+            last_exc = exc
+            log(
+                f"BD_ADDR attempt {attempt}/{attempts} on hci{index} failed: {exc}; "
+                "waiting for controller power cycle"
+            )
+            time.sleep(attempt_timeout)
+    raise RuntimeError(f"BD_ADDR not applied after {attempts} attempts: {last_exc}")
+
+
+def _apply_public_bdaddr_once(
+    mgmt,
+    index: int,
+    target_le: bytes,
+    settle_timeout: float = 10.0,
+    poll_interval: float = 0.25,
+    restore_power: bool = True,
+    attempt_timeout: float = 45.0,
+) -> dict:
+    before = wait_read_info(mgmt, index, timeout=attempt_timeout, poll_interval=poll_interval)
     was_powered = before["powered"]
     before_cls = classify_bdaddr_le(before["bdaddr_le"])
 
@@ -418,7 +457,7 @@ def apply_public_bdaddr(
     # Kernel sets HCI_CONFIG and queues hdev->power_on -> btbcm_set_bdaddr (0xFC01)
     # and re-reads HCI_OP_READ_BD_ADDR. Poll past transient INVALID_INDEX until
     # readback succeeds and reflects target_le.
-    deadline = time.monotonic() + settle_timeout
+    deadline = time.monotonic() + attempt_timeout
     after = None
     while time.monotonic() < deadline:
         info = mgmt.read_info(index, allow_transient=True)
@@ -435,7 +474,7 @@ def apply_public_bdaddr(
         st = mgmt.set_powered(index, True)
         if st != 0:
             raise RuntimeError(f"MGMT_OP_SET_POWERED(1) restore failed (status=0x{st:02x})")
-        after = wait_read_info(mgmt, index, timeout=settle_timeout, poll_interval=poll_interval)
+        after = wait_read_info(mgmt, index, timeout=attempt_timeout, poll_interval=poll_interval)
     elif not was_powered and after["powered"]:
         # Wait briefly for kernel HCI_AUTO_OFF when controller started powered off
         auto_deadline = time.monotonic() + 2.0
