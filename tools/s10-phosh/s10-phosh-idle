@@ -317,10 +317,43 @@ def inspect_input_wake_devices(
                 gpio_keys["wakeup_overrides"] = wakeup_overrides
                 gpio_keys["key_power_is_wakeup"] = key_power_wake
                 gpio_keys["power_switch_tag"] = "power-switch" in props.get("TAGS", "")
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
 
     return {"touchscreen": touch, "gpio_keys": gpio_keys}
+
+
+def bus_name_has_owner(
+    bus_name: str,
+    system: bool = False,
+    env: Optional[Dict[str, str]] = None,
+    runner: Runner = run_cmd,
+) -> Optional[bool]:
+    """
+    Check whether a D-Bus well-known name currently has an owner without
+    triggering D-Bus service activation (safe during strictly read-only probes).
+    """
+    bus_flag = "--system" if system else "--user"
+    try:
+        cp = runner(
+            [
+                "busctl",
+                bus_flag,
+                "call",
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                "s",
+                bus_name,
+            ],
+            env=env,
+        )
+        if cp.returncode == 0:
+            return parse_busctl_bool(cp.stdout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def check_no_suspend_guard(gsettings_map: Dict[str, str]) -> Tuple[bool, List[str]]:
@@ -396,7 +429,7 @@ def read_status(
             cp = runner(["gsettings", "get", schema, key], env=senv)
             if cp.returncode == 0:
                 gsettings_map[f"{schema} {key}"] = cp.stdout.strip()
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
 
     dconf_map: Dict[str, str] = {}
@@ -404,7 +437,7 @@ def read_status(
         cp = runner(["dconf", "dump", "/"], env=senv)
         if cp.returncode == 0:
             dconf_map = parse_dconf_dump(cp.stdout)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
     power_save_mode: Optional[int] = None
@@ -423,7 +456,7 @@ def read_status(
         )
         if cp.returncode == 0:
             power_save_mode = parse_busctl_property_int(cp.stdout)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
     screensaver_active: Optional[bool] = None
@@ -442,7 +475,7 @@ def read_status(
         )
         if cp.returncode == 0:
             screensaver_active = parse_busctl_bool(cp.stdout)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
     has_brightness_control: Optional[bool] = None
@@ -461,7 +494,7 @@ def read_status(
         )
         if cp.returncode == 0:
             has_brightness_control = parse_busctl_bool(cp.stdout)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
     night_light_supported: Optional[bool] = None
@@ -480,7 +513,7 @@ def read_status(
         )
         if cp.returncode == 0:
             night_light_supported = parse_busctl_bool(cp.stdout)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
     wlr_outputs: List[Dict[str, Any]] = []
@@ -488,16 +521,18 @@ def read_status(
         cp = runner(["wlr-randr"], env=senv)
         if cp.returncode == 0:
             wlr_outputs = parse_wlr_randr(cp.stdout)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
 
     power_profile: Optional[str] = None
-    try:
-        cp = runner(["powerprofilesctl", "get"], env=senv)
-        if cp.returncode == 0:
-            power_profile = cp.stdout.strip()
-    except OSError:
-        pass
+    if bus_name_has_owner("org.freedesktop.UPower.PowerProfiles", system=True, env=senv, runner=runner) is True:
+        try:
+            cp = runner(["powerprofilesctl", "get"], env=senv)
+            if cp.returncode == 0:
+                val = cp.stdout.strip()
+                power_profile = val or None
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     sysfs_info = inspect_drm_sysfs(sysfs_root=sysfs_root)
     input_info = inspect_input_wake_devices(proc_input_path=proc_input_path, runner=runner)
@@ -779,7 +814,7 @@ def format_status_human(status: Dict[str, Any]) -> str:
         f"DisplayConfig PowerSave: {dbus['power_save_mode']} (0=ON, 3=OFF)",
         f"ScreenSaver Active     : {dbus['screensaver_active']}",
         f"Brightness / NightLight: HasBrightnessControl={dbus.get('has_brightness_control')} NightLightSupported={dbus.get('night_light_supported')}",
-        f"Power Profile          : {dbus['power_profile']}",
+        f"Power Profile          : {dbus['power_profile'] or 'unavailable (daemon inactive)'}",
         f"fb0                    : name={sysfs['fb0']['name']} blank={sysfs['fb0']['blank']}",
         f"Backlight devices      : {len(sysfs['backlights'])}",
     ]
@@ -897,7 +932,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.dry_run:
                 print(" ".join(cmd))
             else:
-                cp = run_cmd(cmd, env=senv)
+                try:
+                    cp = run_cmd(cmd, env=senv)
+                except subprocess.TimeoutExpired:
+                    print(f"ERROR: timed out: {' '.join(cmd)}", file=sys.stderr)
+                    return 124
                 if cp.returncode != 0:
                     print(f"ERROR: {' '.join(cmd)}: {cp.stderr.strip()}", file=sys.stderr)
                     return cp.returncode

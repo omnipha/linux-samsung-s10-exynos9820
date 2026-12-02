@@ -428,6 +428,63 @@ class TestRestoreReadinessAndTemplates(unittest.TestCase):
         self.assertEqual(schema_cfg.get("org.gnome.settings-daemon.plugins.power", "power-button-action"), "'nothing'")
         self.assertEqual(schema_cfg.get("sm.puri.phosh", "enable-suspend"), "false")
 
+    def test_powerprofiles_skipped_when_unowned_and_queried_when_owned(self):
+        unowned_calls: List[List[str]] = []
+
+        def fake_unowned(argv, **kwargs):
+            unowned_calls.append(list(argv))
+            if "NameHasOwner" in argv:
+                return make_completed(argv, stdout="b false\n", rc=0)
+            if argv[0] == "powerprofilesctl":
+                raise AssertionError("powerprofilesctl must not be called when daemon has no D-Bus owner")
+            return make_completed(argv, stdout="", rc=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_file = root / "devices"
+            proc_file.write_text("")
+            st_unowned = idle.read_status(sysfs_root=root, proc_input_path=proc_file, runner=fake_unowned)
+            self.assertIsNone(st_unowned["dbus"]["power_profile"])
+            self.assertTrue(any("NameHasOwner" in c for c in unowned_calls))
+            self.assertIn("unavailable (daemon inactive)", idle.format_status_human(st_unowned))
+
+            owned_calls: List[List[str]] = []
+
+            def fake_owned(argv, **kwargs):
+                owned_calls.append(list(argv))
+                if "NameHasOwner" in argv:
+                    return make_completed(argv, stdout="b true\n", rc=0)
+                if argv == ["powerprofilesctl", "get"]:
+                    return make_completed(argv, stdout="balanced\n", rc=0)
+                return make_completed(argv, stdout="", rc=0)
+
+            st_owned = idle.read_status(sysfs_root=root, proc_input_path=proc_file, runner=fake_owned)
+            self.assertEqual(st_owned["dbus"]["power_profile"], "balanced")
+            self.assertIn(["powerprofilesctl", "get"], owned_calls)
+
+    def test_read_status_and_input_survive_subprocess_timeout(self):
+        def timeout_runner(argv, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=10.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_file = root / "devices"
+            proc_file.write_text('N: Name="gpio-keys"\nH: Handlers=kbd event2\n')
+            st = idle.read_status(sysfs_root=root, proc_input_path=proc_file, runner=timeout_runner)
+            self.assertIsNone(st["dbus"]["power_save_mode"])
+            self.assertIsNone(st["dbus"]["power_profile"])
+            self.assertEqual(st["wlr_randr"], [])
+            self.assertEqual(st["input_wake"]["gpio_keys"]["devnode"], "/dev/input/event2")
+
+    def test_apply_policy_timeout_returns_124(self):
+        with mock.patch.object(
+            idle,
+            "run_cmd",
+            side_effect=subprocess.TimeoutExpired(cmd=["gsettings", "set"], timeout=10.0),
+        ):
+            rc = idle.main(["apply-policy", "--idle-delay", "120", "--config", "/nonexistent/idle.conf"])
+        self.assertEqual(rc, 124)
+
 
 if __name__ == "__main__":
     unittest.main()
