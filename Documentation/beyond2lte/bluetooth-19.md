@@ -448,5 +448,119 @@ entries and the safemode entry are untouched.
 
 - Unattended cold-boot verification of the retry path on the next reboot
   round (needs a boot where the first attempt fails).
-- Non-audio peripheral pairing and reconnect persistence across reboot.
+- Non-audio peripheral pairing and reconnect persistence across reboot (tooling
+  added in Phase 3 below; live measurement pending).
+- Audio (A2DP/HFP/SCO) remains excluded by policy.
+
+---
+
+## 10. Phase 3: Non-Audio Pairing & Reconnect Persistence Tooling (2026-12-02)
+
+> **Status: Repo-only preparation — live pairing NOT yet measured**
+>
+> This phase adds the pairing and post-reboot reconnect verification tooling
+> and offline host tests without touching `mb007` (preserving the ongoing WLAN
+> soak and scheduled return reboot). Live on-device pairing and post-reboot
+> reconnect verification will be executed by the Coordinator on the next reboot
+> run.
+
+### 10.1 Tool overview (`tools/s10-bt/s10-bt-pairing.py`)
+
+Pure Python 3 standard library helper (installed as
+`/usr/local/sbin/s10-bt-pairing` via `make -C tools/s10-bt install`) using
+systemd `busctl` (BlueZ D-Bus `org.freedesktop.DBus.ObjectManager` /
+`org.bluez.Adapter1` / `org.bluez.Device1`) and `/usr/sbin/bluetoothctl`
+(`Agent1` registration). No third-party Python packages, no firmware blobs, and
+**no audio profiles (A2DP/HFP/HSP/SCO/AVRCP/LE Audio)** are configured or
+permitted.
+
+1. **`status` (strictly read-only):**
+   - Queries BlueZ D-Bus `GetManagedObjects` without mutating adapter power,
+     discovery, or device state.
+   - Reports `adapter_present`, `powered`, `address_type`, `bdaddr_class`
+     (e.g. `valid-unicast-global` or `bcm4375b1-default`), `bdaddr_is_default`,
+     `matches_target` against the device-private file
+     `/etc/bluetooth/beyond2lte-bdaddr` (`0600`), `paired_count`,
+     `connected_count`, `paired_devices`, and `connected_devices` (supports
+     `--json` and `--require-ready`).
+2. **`pair` (non-audio keyboard / mouse / HID only):**
+   - Pre-flight check refuses pairing if the adapter is absent, unpowered,
+     still on a Broadcom default BD_ADDR, or mismatched against
+     `/etc/bluetooth/beyond2lte-bdaddr` (BlueZ stores link keys under the
+     controller BD_ADDR, so pairing on a default address would break across
+     reboots).
+   - Enforces the **#19 non-audio policy**: refuses any peripheral advertising
+     audio UUIDs (A2DP/HFP/HSP/AVRCP/LE Audio), audio icons, or Audio/Video
+     Class-of-Device (`rc=2`, `result=REFUSED`), rejects audio service
+     authorization prompts during pairing, and disconnects immediately if
+     post-pairing SDP reveals audio profiles.
+   - Supports `bluetoothctl`-backed `Agent1` pairing (`--capability
+     KeyboardDisplay|KeyboardOnly|DisplayYesNo|NoInputNoOutput`, optional
+     `--pin` for keyboard `RequestPinCode`/`RequestPasskey`, `trust`,
+     `connect`), direct D-Bus `Device1` mode (`--dbus-only`), and non-mutating
+     `--dry-run`.
+3. **`verify-reconnect` (post-reboot persistence check):**
+   - Passively polls BlueZ D-Bus `GetManagedObjects` (read-only by default;
+     optional `--trigger-connect` for opt-in `Device1.Connect`) for up to
+     `--wait` seconds after reboot.
+   - Checks seven invariants: `adapter_present`, `powered`, `bdaddr_stable`,
+     `paired_persisted`, `trusted_persisted`, `reconnected`, and
+     `non_audio_only`.
+   - Emits a concise redacted summary (stdout, `--json`, and optional
+     `--summary-file`).
+
+### 10.2 Usage on `beyond2lte` (for the next Coordinator reboot run)
+
+```sh
+# 1. Install helper (after pulling main)
+sudo make -C tools/s10-bt install
+
+# 2. Read-only controller & paired-device check (must show matches_target=yes)
+sudo /usr/local/sbin/s10-bt-pairing status --require-ready
+
+# 3. Pre-flight check and non-audio HID pairing (example: BT keyboard)
+sudo /usr/local/sbin/s10-bt-pairing pair --alias "BT Keyboard" --device-type keyboard --dry-run
+sudo /usr/local/sbin/s10-bt-pairing pair --alias "BT Keyboard" --device-type keyboard
+
+# 4. After reboot: verify persistence and automatic reconnect (redacted summary)
+sudo /usr/local/sbin/s10-bt-pairing verify-reconnect \
+  --alias "BT Keyboard" --wait 30 --summary-file /tmp/bt-reconnect-summary.txt
+```
+
+### 10.3 Redaction rules (strict, defense-in-depth)
+
+- Raw controller and peripheral BD/MAC addresses (`XX:XX:XX:XX:XX:XX` and
+  `XX-XX-XX-XX-XX-XX`), BlueZ device object paths (`dev_XX_XX_XX_XX_XX_XX`),
+  PIN/passkey inputs, SSIDs, IMEIs (15-digit identifiers), and serial numbers
+  are **never** emitted to stdout, stderr, JSON output, summary files, or the
+  repository.
+- Even if BlueZ falls back to using a peripheral's dash-separated MAC address
+  as `Device1.Alias`, `sanitize_alias()` and `redact_text()` replace it with
+  `<redacted-addr>`.
+- Controller identity is represented solely as `bdaddr_class` plus boolean
+  `matches_target` compared in-memory against `/etc/bluetooth/beyond2lte-bdaddr`
+  (`0600`, device-private, never committed to git).
+
+### 10.4 Offline host verification (`make -C tools/s10-bt test`)
+
+Verified on host without touching `mb007` (mocked BlueZ D-Bus `busctl` JSON
+payloads and mock `bluetoothctl` subprocesses, synthetic locally-administered
+test addresses):
+
+- `python3 -m py_compile tools/s10-bt/s10-bt-setup.py tools/s10-bt/test-s10-bt-setup.py tools/s10-bt/s10-bt-pairing.py tools/s10-bt/test-s10-bt-pairing.py`: exit `0`.
+- `make -C tools/s10-bt check-pairing`: **`16/16` tests passed** (covering
+  `busctl` variant JSON parsing, strictly read-only `status`, MAC-fallback
+  alias redaction, default-BD_ADDR refusal, A2DP/HFP/LE Audio refusal pre-pair
+  and post-SDP, `Agent1` PIN prompt handling without trailing newlines, audio
+  service prompt refusal, `--dbus-only` BLE mouse discovery/pairing, `--dry-run`,
+  passive post-reboot `verify-reconnect`, opt-in `--trigger-connect`, and
+  summary-file redaction).
+- `make -C tools/s10-bt test`: **`34/34` tests passed** (`18/18` setup tests +
+  `16/16` pairing tests).
+
+### 10.5 Still open (Coordinator live execution)
+
+- Live on-device execution of `s10-bt-pairing status`, non-audio HID peripheral
+  `pair`, and post-reboot `verify-reconnect` on `mb007` (**not yet measured**).
+- Unattended cold-boot verification of `s10-bt-setup-boot` retry path from §9.
 - Audio (A2DP/HFP/SCO) remains excluded by policy.
