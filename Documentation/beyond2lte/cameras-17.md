@@ -31,8 +31,8 @@ S5K3P9, and telephoto S5K3M3 on Samsung Galaxy S10+ `SM-G975F` / `beyond2lte`).
 | Role | Sensor (`compatible`) | Model / Rev | USI / HSI2C (`reg`, sysreg, SPI IRQ) | I2C Addr / Rate | I2C Pinctrl | MCLK (`camera-clock`, pin) | Reset GPIO & Order | MIPI Mux | CSIS Receiver (`reg`, PHY, DMA, SPI IRQ, PMU offset/bit, ISPPRE clk idx) | Orientation / Rotation | Lanes & Link Freq (Hz) | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **Rear main** | `samsung,s5k2l4` | `0x20c4` / `0xa102` | `usi@108600c0` / `i2c@10860000` (CAM0, `sysreg_peric1 0x1008`, SPI 410) | `0x10` / 1 MHz (Fast+) | `gpc0-0`, `gpc0-1` (func 2) | `0x1a243008` (`CIS_CLK0`, `gpc1-4`, 26 MHz, shared w/ tele) | `gpg2-6` active-low (MCLK before reset) | none | `camera-csis@17030000` (CSIS0, D/C-combo `0x19160b00`, DMA `0x170a0000`, SPI 309/315, PMU `0x70c` bit 0, idx 6) | rear (`1`) / `270°` | 4 lanes; 923M / 676M | **measured** (#4, PR #47, #63) |
-| **Front** | `samsung,s5k3j1` | `0x30a1` / `0xa101` | `usi@108800c0` / `i2c@10880000` (CAM2, `sysreg_peric1 0x1010`, SPI 412) | `0x10` / 100 kHz | `gpc0-4`, `gpc0-5` (func 2) | `0x1a24300c` (`CIS_CLK1`, `gpc1-5`, 26 MHz) | `gpg2-5` active-low (reset before MCLK) | `camera-subcam-mux` (`gpg4-3`, `mux_state = 0`) | `camera-csis@17050000` (CSIS2, D-PHY `0x19162300`, DMA `0x170c0000`, SPI 311/317, PMU `0x730` bit 1, idx 7) | front (`0`) / `90°` | 4 lanes; 903.5M | **in-tree** (Part 1 PR #134 + Part 2 DT/PMIC/helper); live capture pending |
-| **Rear ultra-wide** | `samsung,s5k3p9` | `0x3109` / `0xa101` | `usi@108700c0` / `i2c@10870000` (CAM1, `sysreg_peric1 0x100c`, SPI 411) | `0x2d` / 100 kHz | `gpc0-2`, `gpc0-3` (func 2) | `0x1a243014` (`CIS_CLK3`, `gpc1-7`, 26 MHz) | `gpg0-3` active-low (reset before MCLK) | none | `camera-csis@17040000` (CSIS1, D-PHY `0x19162b00`, DMA `0x170b0000`, SPI 310/316, PMU `0x730` bit 2, idx 3) | rear (`1`) / `270°` | 4 lanes; 1027M | **reference** (clocks/table/DT pending) |
+| **Front** | `samsung,s5k3j1` | `0x30a1` / `0xa101` | `usi@108800c0` / `i2c@10880000` (CAM2, `sysreg_peric1 0x1010`, SPI 412) | `0x10` / 100 kHz | `gpc0-4`, `gpc0-5` (func 2) | `0x1a24300c` (`CIS_CLK1`, `gpc1-5`, 26 MHz) | `gpg2-5` active-low (reset before MCLK) | `camera-subcam-mux` (`gpg4-3`, `mux_state = 0`) | `camera-csis@17050000` (CSIS2, D-PHY `0x19162300`, DMA `0x170c0000`, SPI 311/317, PMU `0x730` bit 1, idx 7) | front (`0`) / `90°` | 4 lanes; 903.5M | **measured** (PR #134/#135/#152, §6) |
+| **Rear ultra-wide** | `samsung,s5k3p9` | `0x3109` / `0xa101` | `usi@108700c0` / `i2c@10870000` (CAM1, `sysreg_peric1 0x100c`, SPI 411) | `0x2d` / 100 kHz | `gpc0-2`, `gpc0-3` (func 2) | `0x1a243014` (`CIS_CLK3`, `gpc1-7`, 26 MHz) | `gpg0-3` active-low (reset before MCLK) | none | `camera-csis@17040000` (CSIS1, D-PHY `0x19162b00`, DMA `0x170b0000`, SPI 310/316, PMU `0x730` bit 2, idx 3) | rear (`1`) / `270°` | 4 lanes; 1027M | **in-tree** (Part 3 table/clock/DT/helper); live capture pending |
 | **Rear telephoto** | `samsung,s5k3m3` | `0x30d3` / `0xa301` | `usi@108d00c0` / `i2c@108d0000` (USI07_I2C, `sysreg_peric1 0x1024`, SPI 417) | `0x2d` / 100 kHz | `gpp4-6`, `gpp4-7` (func 3) | `0x1a243008` (`CIS_CLK0`, `gpc1-4`, 26 MHz, shared w/ main) | `gpg3-0` active-low (MCLK before reset) | `camera-subcam-mux` (`gpg4-3`, `mux_state = 1`) | `camera-csis@17050000` (CSIS2, shared w/ front via mux) | rear (`1`) / `270°` | 4 lanes; 598M | **reference** (clocks/table/DT pending) |
 
 Notes:
@@ -47,8 +47,8 @@ Notes:
 | Sensor | `s5k-cis` Supply Order (DT property → PMIC rail → Samsung rail name → voltage) | Evidence |
 |---|---|---|
 | **Rear main (`s5k2l4`)** | `retention` (`s2mpb03-ldo4` `VDDD_RET_1.0V_CAM` 1.025 V), `avdd28` (`s2mpb03-ldo6` `VDDA_2.8V_CAM` 2.80 V), `avdd24` (`s2mpb03-ldo5` `VDDA_2.4V_CAM` 2.40 V), `core` (`s2mpb03-ldo1` `VDDD_1.0V_CAM` 1.05 V), `iovdd` (`s2mpb03-ldo3` `VDDIO_1.8V_CAM` 1.80 V), `vddq` (`s2mpb03-ldo2` `VDDQ_1.1V_CAM` 1.10 V) | **measured** + **in-tree** |
-| **Front (`s5k3j1`)** | `pre` (`s2mpb02-buck2` `VDD_EXT_1P3_PB02` 1.30 V), `avdd` (`s2mpb02-ldo13` `VDDA_2.95V_VT` 2.95 V), `iovdd` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V), `dvdd` (`s2mpb02-ldo5` `VDDD_1.05V_VT` 1.05 V) | **reference** + **in-tree** |
-| **Rear ultra-wide (`s5k3p9`)** | `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo15` `VDDA_2.8V_WIDESUB` 2.80 V), `dvdd` (`s2mpb02-ldo4` `VDDD_1.05V_WIDESUB` 1.05 V), `iovdd` (`s2mpb02-ldo8` `VDDIO_1.8V_WIDESUB` 1.80 V), `vtio` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V) | **reference** |
+| **Front (`s5k3j1`)** | `pre` (`s2mpb02-buck2` `VDD_EXT_1P3_PB02` 1.30 V), `avdd` (`s2mpb02-ldo13` `VDDA_2.95V_VT` 2.95 V), `iovdd` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V), `dvdd` (`s2mpb02-ldo5` `VDDD_1.05V_VT` 1.05 V) | **measured** + **in-tree** |
+| **Rear ultra-wide (`s5k3p9`)** | `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo15` `VDDA_2.8V_WIDESUB` 2.80 V), `dvdd` (`s2mpb02-ldo4` `VDDD_1.05V_WIDESUB` 1.05 V), `iovdd` (`s2mpb02-ldo8` `VDDIO_1.8V_WIDESUB` 1.80 V), `vtio` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V) | **reference** + **in-tree** |
 | **Rear telephoto (`s5k3m3`)** | `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo11` `VDDA_2.8V_SUB` 2.80 V), `dvdd` (`s2mpb02-ldo3` `VDDD_1.05V_SUB` 1.05 V), `iovdd` (`s2mpb02-ldo7` `VDDIO_1.8V_SUB` 1.80 V) | **reference** |
 
 ### 1.3 Autofocus Actuators (**reference**, not yet wired)
@@ -62,16 +62,17 @@ Notes:
 
 ---
 
-## 2. S5K3J1 Modes, Controls, and CMA Budget (**in-tree**)
+## 2. S5K3J1 & S5K3P9 Modes, Controls, and CMA Budget (**in-tree**)
 
 From `drivers/media/platform/samsung/exynos9820-camera/s5k-cis.c` and
 `exynos9820-csis.c` (`min_reqbufs_allocation = 4` plus 1 CSIS scratch buffer,
 2 bytes/pixel unpacked RAW10 `V4L2_PIX_FMT_SGRBG10`):
 
-| Mode | Line Length / Frame Length | Exposure Range (`min..max`, default) | Gain Range | Buffer Size | Total CMA (4 bufs + 1 scratch) | Fits 60 MiB CMA? |
-|---|---|---|---|---|---|---|
-| `3648x2736 @ 30 fps` | `9384` / `2864` | `[2, 2860]` (def `1377`) | `[32, 512]` (def `128`) | 19,961,856 B (~19.04 MiB) | ~95.2 MiB | No (exceeds 60 MiB) |
-| `1824x1368 @ 30 fps` | `18752` / `1431` | `[2, 1427]` (def `687`) | `[32, 512]` (def `128`) | 4,990,464 B (~4.76 MiB) | ~23.8 MiB | **Yes** |
+| Sensor | Mode | Line Length / Frame Length | Exposure Range (`min..max`, default) | Gain Range | Buffer Size | Total CMA (4 bufs + 1 scratch) | Fits 60 MiB CMA? |
+|---|---|---|---|---|---|---|---|
+| `s5k3j1` | `3648x2736 @ 30 fps` | `9384` / `2864` | `[2, 2860]` (def `1377`) | `[32, 512]` (def `128`) | 19,961,856 B (~19.04 MiB) | ~95.2 MiB | No (exceeds 60 MiB) |
+| `s5k3j1` | `1824x1368 @ 30 fps` | `18752` / `1431` | `[2, 1427]` (def `687`) | `[32, 512]` (def `128`) | 4,990,464 B (~4.76 MiB) | ~23.8 MiB | **Yes** |
+| `s5k3p9` | `2304x1728 @ 60 fps` | `5088` / `1832` | `[7, 1824]` (def `1759`) | `[32, 512]` (def `128`) | 7,962,624 B (~7.59 MiB) | ~38.0 MiB | **Yes** |
 
 ---
 
@@ -82,7 +83,7 @@ From `drivers/media/platform/samsung/exynos9820-camera/s5k-cis.c` and
 - `drivers/clk/samsung/clk-exynos9820.c` + `include/dt-bindings/clock/exynos9820.h`: PERIC1 `I2C_CAM2` mux/div/gate clocks (`CLK_GOUT_PERIC1_I2C_CAM2_IPCLK = 28`, `CLK_GOUT_PERIC1_I2C_CAM2_PCLK = 29`).
 - `drivers/media/platform/samsung/exynos9820-camera/Kconfig` + `s5k-cis.c`: `select MUX_GPIO` and `MODULE_SOFTDEP("pre: mux-gpio")`.
 
-### Part 2 — This PR (`issue-17-front-camera`)
+### Part 2 — Merged ([PR #135](https://github.com/omnipha/linux-samsung-s10-exynos9820/pull/135), commit `38b0e16cd`)
 1. **S2MPB02 secondary rails driver (`drivers/media/platform/samsung/exynos9820-camera/s10-s2mpb02.c`)**:
    - Completed the secondary camera rail registration described in PR #134's `Kconfig` help (which had been omitted from `s10-s2mpb02.c` in Part 1).
    - Leaves BUCK1 bring-up, 4-state verification, always-on ops, and `s10_s2mpb02_buck1_require()` untouched.
@@ -100,6 +101,26 @@ From `drivers/media/platform/samsung/exynos9820-camera/s5k-cis.c` and
    - `exynos/exynos9820-beyond2lte.dtb` and `exynos/exynos9820-beyond1lte.dtb` with `W=1` (no new warnings)
    - `tools/s10-camera/s5k3j1-capture` with `-O2 -Wall -Wextra -Werror` (clean)
    - `sh -n` on `s5k3j1-capture-onboot` and `s10-pack-initramfs`
+
+### Part 3 — Ultra-Wide S5K3P9 (`issue-17-cam3p9`)
+1. **Register table (`firmware/samsung/s10/s5k3p9.s5k`)**:
+   - Generated by `tools/s10-camera/gen-s5k-firmware.py` from GPL-2.0 `fimc-is-cis-3p9-setA.h` (`LineageOS/android_kernel_samsung_exynos9820` commit `4bcfb0263b21b553760a3bdce542452db3184820`, input SHA-256 `59e9e8cb37226cf3b25400e3180f6a0ab8d96ceada3164a0b3fa5a89156afac5`).
+   - 1195 bytes (3 tables: global, `2304x1728 @ 60 fps`, dualsync master; 113 ops; 1 burst), output SHA-256 `23632888525d5cb24cf3a4fdb5cede3065eb7f445e291a9aa3f3bf7dde662a9c`, matching `S5K3P9_FW_SHA256` in `s5k-fw-manifest.h`, validated against `s5k-fw.h`, and documented in `firmware/samsung/s10/README`.
+2. **PERIC1 `I2C_CAM1` clocks (`drivers/clk/samsung/clk-exynos9820.c`, `include/dt-bindings/clock/exynos9820.h`)**:
+   - Added `CLK_MOUT_PERIC1_I2C_CAM1_USER` (`30`, reg `0x0140`), `CLK_DOUT_PERIC1_I2C_CAM1` (`31`, reg `0x1804`), `CLK_GOUT_PERIC1_I2C_CAM1_IPCLK` (`32`, reg `0x203c`), and `CLK_GOUT_PERIC1_I2C_CAM1_PCLK` (`33`, reg `0x2040`), advancing `CLK_NR_PERIC1` to `34` without renumbering existing IDs.
+3. **Sensor driver (`drivers/media/platform/samsung/exynos9820-camera/s5k-cis.c`)**:
+   - Already carries `samsung,s5k3p9`, `s5k3p9_model` (`0x3109`/`0xa101`, `reset_before_clk = true`, `has_master = true`, `mux_state = -1`), CMA-safe `2304x1728 @ 60 fps` mode (`~38.0 MiB` for 4 buffers + 1 scratch), exposure `[7, 1824]` and analogue gain `[32, 512]` controls, and `MODULE_FIRMWARE("samsung/s10/s5k3p9.s5k")`.
+4. **Device tree (`arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`)**:
+   - Added `s10_uw_i2c_{idle,active}` (`gpc0-2/3`), `s10_mclk3_{idle,active}` (`gpc1-7`), `camera_clock_cis3` (`0x1a243014`, `CLK_DOUT_CMU_CIS_CLK3`), `s2mpb02_{ldo4,ldo8,ldo15}` (reusing `s2mpb02_buck2` and `s2mpb02_ldo6`), `usi_cam1`/`hsi2c_cam1` (`0x108700c0`/`0x10870000`, SPI 411, sysreg `0x100c`, PERIC1 `I2C_CAM1` clocks), `s5k3p9` (`0x2d`, reset `gpg0-3` active-low, rear `1`, rotation `270°`, 4 lanes @ 1027 MHz), and `camera_csis1` (`0x17040000`, D-PHY `0x19162b00`, DMA `0x170b0000`, SPI 310/316, PMU `0x730` bit 2, ISPPRE clk idx 3).
+   - All rear main (`s5k2l4`/`camera_csis0`) and front (`s5k3j1`/`camera_csis2`) nodes are untouched; `exynos9820-beyond1lte.dts` is tracked separately (#126) and left unchanged.
+5. **Capture helper (`tools/s10-camera/`)**:
+   - Added `s5k3p9-capture.c` and `s5k3p9-capture-onboot` and extended `Makefile` (`all`/`install`/`clean`).
+   - Strictly binds to `s5k3p9 ` + `csis-17040000.camera-csis` + `/dev/video*` backed by `platform:17040000.camera-csis` + matching `/dev/media*`, defaults to `2304x1728` RAW10, and supports `--check-only`.
+6. **Compile checks performed (no full kernel build, no install, no reboot)**:
+   - All 7 camera module objects under `drivers/media/platform/samsung/exynos9820-camera/*.o` and `drivers/clk/samsung/clk-exynos9820.o` (clean, LLVM 21)
+   - `exynos/exynos9820-beyond2lte.dtb` (60,977 B) and `exynos/exynos9820-beyond1lte.dtb` (52,559 B) with `W=1` (no new warnings)
+   - `tools/s10-camera/s5k3p9-capture` with `-O2 -Wall -Wextra -Werror` (clean)
+   - `sh -n` on `s5k3p9-capture-onboot` and host C `s5k_fw_validate()` check on `s5k3p9.s5k` (clean)
 
 ---
 
@@ -160,15 +181,45 @@ sudo /usr/local/bin/s5k3j1-capture-onboot
 cat /root/s5k3j1-capture.log
 ```
 
+### 4.5 S5K3P9 Ultra-Wide Capture Commands (Prepared, Next Camera-Kernel Boot)
+
+Requires a kernel, DTB, and initramfs/rootfs firmware built after Part 3 merges
+(`/lib/firmware/samsung/s10/s5k3p9.s5k`):
+
+```sh
+# Build and install helper + runtime table:
+make -C tools/s10-camera s5k3p9-capture
+sudo install -m 755 tools/s10-camera/s5k3p9-capture /usr/local/bin/
+sudo install -m 755 tools/s10-camera/s5k3p9-capture-onboot /usr/local/bin/
+sudo install -d /lib/firmware/samsung/s10
+sudo install -m 644 firmware/samsung/s10/s5k3p9.s5k /lib/firmware/samsung/s10/
+
+# Verify probe and media/V4L2 binding (expected: s5k3p9 <bus>-002d + csis-17040000.camera-csis):
+dmesg | grep -iE "s5k3p9|17040000|s2mpb02|cis3"
+sudo s5k3p9-capture --check-only
+
+# Illuminated frame (max exposure/gain for 2304x1728 @ 60 fps):
+sudo S5K3P9_SKIP=3 S5K3P9_EXPOSURE=1824 S5K3P9_GAIN=512 \
+    s5k3p9-capture /root/s5k3p9-frame.raw 2304 1728 4
+
+# Minimum-settings dark control comparison:
+sudo S5K3P9_SKIP=3 S5K3P9_EXPOSURE=7 S5K3P9_GAIN=32 \
+    s5k3p9-capture /root/s5k3p9-dark.raw 2304 1728 4
+
+# Or run the prepared wrapper script:
+sudo /usr/local/bin/s5k3p9-capture-onboot
+cat /root/s5k3p9-capture.log
+```
+
 ---
 
 ## 5. Next Steps (#17)
 
-1. Boot a camera kernel carrying Part 1 + Part 2 (one-shot entry), confirm
-   `s5k3j1` chip ID (`0x30a1` / `0xa101`) and capture one illuminated + one
-   dark-control raw frame (`1824x1368`), then record measured results here.
-2. Add rear ultra-wide (`S5K3P9` on `I2C_CAM1` / `CSIS1`) in a separate PR
-   (PERIC1 `I2C_CAM1` clocks, `s5k3p9.s5k`, DT nodes, capture check).
+1. ~~Front `S5K3J1` probe + illuminated/dark raw capture~~ — **measured** (see §6).
+2. Boot a camera kernel carrying Part 3 (`S5K3P9` on `I2C_CAM1` / `CSIS1`, one-shot
+   entry), confirm `s5k3p9` chip ID (`0x3109` / `0xa101`) and capture one
+   illuminated + one dark-control raw frame (`2304x1728`), then record measured
+   results here.
 3. Add rear telephoto (`S5K3M3` on `USI07_I2C` / shared `CSIS2` via
    `camera-subcam-mux`) in a separate PR, verifying link switching between
    `S5K3J1` and `S5K3M3` on `CSIS2`.

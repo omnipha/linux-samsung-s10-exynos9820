@@ -375,6 +375,33 @@
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
 	};
 
+	s10_uw_i2c_idle: s10-uw-i2c-idle {
+		samsung,pins = "gpc0-2", "gpc0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	s10_uw_i2c_active: s10-uw-i2c-active {
+		samsung,pins = "gpc0-2", "gpc0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
+	s10_mclk3_idle: s10-mclk3-idle {
+		samsung,pins = "gpc1-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-val = <0>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+	};
+
+	s10_mclk3_active: s10-mclk3-active {
+		samsung,pins = "gpc1-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
 	nfc_en: nfc-en-pins {
 		samsung,pins = "gpp6-2";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
@@ -420,6 +447,13 @@
 		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
 	};
 
+	camera_clock_cis3: camera-clock@1a243014 {
+		compatible = "samsung,exynos9820-cis-clock-test";
+		reg = <0x1a243014 0x4>;
+		#clock-cells = <0>;
+		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK3>;
+	};
+
 	camera_csis0: camera-csis@17030000 {
 		compatible = "samsung,exynos9820-csis";
 		reg = <0x17030000 0x1000>,
@@ -451,6 +485,42 @@
 
 				csis0_ep: endpoint {
 					remote-endpoint = <&s5k2l4_ep>;
+					data-lanes = <1 2 3 4>;
+				};
+			};
+		};
+	};
+
+	camera_csis1: camera-csis@17040000 {
+		compatible = "samsung,exynos9820-csis";
+		reg = <0x17040000 0x1000>,
+		      <0x170e0000 0x100>,
+		      <0x17020500 0x4>,
+		      <0x19162b00 0x500>,
+		      <0x170b0000 0x500>;
+		reg-names = "csis", "dma-top", "phy-reset", "phy", "dma";
+		interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 316 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "csis", "dma";
+		samsung,pmu-syscon = <&pmu_system_controller>;
+		samsung,pmu-phy-offset = <0x730>;
+		samsung,phy-reset-bit = <2>;
+		power-domains = <&pd_isppre>;
+		clock-names = "csis", "dma", "mmu", "bus";
+		clocks = <&camera_clock_isppre 3>,
+			 <&camera_clock_isppre 4>,
+			 <&camera_clock_isppre 5>,
+			 <&cmu_top CLK_DOUT_CMU_ISPPRE_BUS>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				csis1_ep: endpoint {
+					remote-endpoint = <&s5k3p9_ep>;
 					data-lanes = <1 2 3 4>;
 				};
 			};
@@ -552,6 +622,12 @@
 						regulator-max-microvolt = <1300000>;
 					};
 
+					s2mpb02_ldo4: s2mpb02-ldo4 {
+						regulator-name = "VDDD_1.05V_WIDESUB";
+						regulator-min-microvolt = <1050000>;
+						regulator-max-microvolt = <1050000>;
+					};
+
 					s2mpb02_ldo5: s2mpb02-ldo5 {
 						regulator-name = "VDDD_1.05V_VT";
 						regulator-min-microvolt = <1050000>;
@@ -564,10 +640,22 @@
 						regulator-max-microvolt = <1800000>;
 					};
 
+					s2mpb02_ldo8: s2mpb02-ldo8 {
+						regulator-name = "VDDIO_1.8V_WIDESUB";
+						regulator-min-microvolt = <1800000>;
+						regulator-max-microvolt = <1800000>;
+					};
+
 					s2mpb02_ldo13: s2mpb02-ldo13 {
 						regulator-name = "VDDA_2.95V_VT";
 						regulator-min-microvolt = <2950000>;
 						regulator-max-microvolt = <2950000>;
+					};
+
+					s2mpb02_ldo15: s2mpb02-ldo15 {
+						regulator-name = "VDDA_2.8V_WIDESUB";
+						regulator-min-microvolt = <2800000>;
+						regulator-max-microvolt = <2800000>;
 					};
 				};
 			};
@@ -584,6 +672,18 @@
 		clocks = <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM0_PCLK>,
 			 <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM0_IPCLK>;
 		samsung,sysreg = <&sysreg_peric1 0x1008>;
+	};
+
+	usi_cam1: usi@108700c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x108700c0 0x20>;
+		ranges;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		clock-names = "pclk", "ipclk";
+		clocks = <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM1_PCLK>,
+			 <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM1_IPCLK>;
+		samsung,sysreg = <&sysreg_peric1 0x100c>;
 	};
 
 	usi_cam2: usi@108800c0 {
@@ -704,6 +804,51 @@
 					remote-endpoint = <&csis0_ep>;
 					data-lanes = <1 2 3 4>;
 					link-frequencies = /bits/ 64 <923000000 676000000>;
+				};
+			};
+		};
+	};
+};
+
+&usi_cam1 {
+	samsung,mode = <USI_MODE_I2C>;
+	samsung,clkreq-on;
+	status = "okay";
+
+	hsi2c_cam1: i2c@10870000 {
+		compatible = "samsung,exynos9820-hsi2c";
+		reg = <0x10870000 0xc0>;
+		clock-names = "hsi2c", "hsi2c_pclk";
+		clocks = <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM1_IPCLK>,
+			 <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM1_PCLK>;
+		interrupts = <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default", "camera-on";
+		pinctrl-0 = <&s10_uw_i2c_idle &s10_mclk3_idle>;
+		pinctrl-1 = <&s10_uw_i2c_active &s10_mclk3_active>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clock-frequency = <100000>;
+		status = "okay";
+
+		s5k3p9: sensor@2d {
+			compatible = "samsung,s5k3p9";
+			reg = <0x2d>;
+			reset-gpios = <&gpg0 3 GPIO_ACTIVE_LOW>;
+			clocks = <&camera_clock_cis3>;
+			clock-names = "mclk";
+			pre-supply = <&s2mpb02_buck2>;
+			avdd-supply = <&s2mpb02_ldo15>;
+			dvdd-supply = <&s2mpb02_ldo4>;
+			iovdd-supply = <&s2mpb02_ldo8>;
+			vtio-supply = <&s2mpb02_ldo6>;
+			orientation = <1>;
+			rotation = <270>;
+
+			port {
+				s5k3p9_ep: endpoint {
+					remote-endpoint = <&csis1_ep>;
+					data-lanes = <1 2 3 4>;
+					link-frequencies = /bits/ 64 <1027000000>;
 				};
 			};
 		};
