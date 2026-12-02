@@ -75,4 +75,18 @@ config SAMSUNG_PM_CHECK_CHUNKSIZE
 config EXYNOS_REGULATOR_COUPLER
 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
 	depends on ARCH_EXYNOS || COMPILE_TEST
+
+config EXYNOS9820_G3D_PD
+	tristate "Exynos9820/9825 G3D (Mali-G76) power domain"
+	default ARCH_EXYNOS && ARM64
+	depends on (ARCH_EXYNOS && ARM64) || COMPILE_TEST
+	depends on PM_GENERIC_DOMAINS
+	depends on HAVE_ARM_SMCCC
+	depends on EXYNOS_PMU || COMPILE_TEST
+	select MFD_SYSCON
+	help
+	  Support for the G3D power domain found on Samsung Exynos9820/9825
+	  SoCs. This domain contains the Mali-G76 GPU core and its CMU_G3D
+	  clock controller, and requires a multi-step PMU sequence, EL3 DTZPC
+	  unlock SMC, and CMU_G3D clock restoration on power-on.
 endif

@@ -1328,20 +1328,11 @@
 			label = "DSPS";
 		};
 
-		pd_embedded_g3d: power-domain@15862100 {
-			compatible = "samsung,exynos9820-pd";
-			reg = <0x15862100 0x20>;
-			#power-domain-cells = <0>;
-			label = "G3D";
-			/*
-			 * The bootloader leaves this domain on. The generic
-			 * Exynos power-domain driver only toggles the PMU bit
-			 * and does not run Samsung's G3D sequence or the EL3
-			 * TZPC call, so letting genpd switch it off makes a
-			 * later GPU access fault. Keep the bootloader state.
-			 */
-			status = "disabled";
-		};
+		/*
+		 * G3D power domain is handled by pd_embedded_g3d@18400000
+		 * (samsung,exynos9820-g3d-pd), which runs Samsung's outer/embedded
+		 * PMU sequence, EL3 DTZPC unlock SMC, and CMU_G3D restoration.
+		 */
 
 		pd_fsys0a: power-domain@15862200 {
 			compatible = "samsung,exynos9820-pd";
@@ -1527,6 +1518,20 @@
 			clock-names = "oscclk";
 			clocks = <&oscclk>;
 			samsung,sysreg = <&sysreg_g3d>;
+			/*
+			 * CMU_G3D registers no clocks in clk-exynos9820.c and
+			 * its syscore suspend hook would fault if G3D is off.
+			 * pd_embedded_g3d owns 0x18400000 across power cycles.
+			 */
+			status = "disabled";
+		};
+
+		pd_embedded_g3d: power-domain@18400000 {
+			compatible = "samsung,exynos9820-g3d-pd";
+			reg = <0x18400000 0x8000>;
+			#power-domain-cells = <0>;
+			label = "G3D";
+			samsung,pmu-syscon = <&pmu_system_controller>;
 		};
 
 		sysreg_g3d: syscon@18420000 {
@@ -1543,6 +1548,7 @@
 				     <GIC_SPI 289 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "job", "mmu", "gpu";
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_G3D>;
+			power-domains = <&pd_embedded_g3d>;
 			samsung,pmu-syscon = <&pmu_system_controller 0x2104>;
 			operating-points-v2 = <&gpu_opp_table>;
 			#cooling-cells = <2>;
