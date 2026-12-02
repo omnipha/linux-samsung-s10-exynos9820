@@ -28,6 +28,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -139,6 +140,9 @@
 #define POLL_TIMEOUT_US				100000
 #define PMU_PD_OFF_DELAY_US_MIN			150
 #define PMU_PD_OFF_DELAY_US_MAX			200
+#define G3D_POST_ON_SETTLE_MS			200
+#define G3D_OFF_RETRY_COOLDOWN_MS		1000
+#define G3D_MAX_OFF_RETRIES			2
 
 static const u32 exynos9820_g3d_gate_regs[] = {
 	CMU_GATE_G3D_CMU_G3D_PCLK,
@@ -191,10 +195,22 @@ struct exynos9820_g3d_pd {
 	void __iomem *cmu;
 	void __iomem *pll_top;
 	struct exynos9820_g3d_cmu_save cmu_save;
+	ktime_t last_power_on;
+	ktime_t next_off_retry;
+	unsigned int off_failures;
+	bool has_powered_on;
 	bool logged_first_off;
 	bool logged_first_on;
 	bool off_failed;
+	bool off_deferred_logged;
 };
+
+static void exynos9820_g3d_reset_off_retry(struct exynos9820_g3d_pd *pd)
+{
+	pd->off_failures = 0;
+	pd->next_off_retry = 0;
+	pd->off_deferred_logged = false;
+}
 
 static void exynos9820_g3d_cmu_set_gates(struct exynos9820_g3d_pd *pd,
 					 enum exynos9820_g3d_gate_mode mode)
@@ -317,6 +333,16 @@ static int exynos9820_g3d_pll_enable(struct exynos9820_g3d_pd *pd)
 
 static void exynos9820_g3d_dump(struct exynos9820_g3d_pd *pd)
 {
+	u32 outer_cfg = 0, outer_st = 0, emb_cfg = 0, emb_st = 0, emb_out = 0;
+
+	regmap_read(pd->pmu, PMU_G3D_CONFIGURATION, &outer_cfg);
+	regmap_read(pd->pmu, PMU_G3D_STATUS, &outer_st);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_CONFIGURATION, &emb_cfg);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_STATUS, &emb_st);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_OUT, &emb_out);
+
+	dev_dbg(pd->dev, "pmu outer cfg=%08x st=%08x emb cfg=%08x st=%08x out=%08x\n",
+		outer_cfg, outer_st, emb_cfg, emb_st, emb_out);
 	dev_dbg(pd->dev, "cmu mux 0x100=%08x 0x120=%08x 0x140=%08x 0x1000=%08x opt 0x800=%08x\n",
 		readl_relaxed(pd->cmu + CMU_MUX_EMBEDDED_G3D_USER),
 		readl_relaxed(pd->cmu + CMU_MUX_G3D_BUS_USER),
@@ -464,7 +490,6 @@ static int exynos9820_g3d_cmu_restore_saved(struct exynos9820_g3d_pd *pd,
 	}
 
 	writel_relaxed(s->qch_hpm, pd->cmu + CMU_QCH_BUSIF_HPMG3D);
-	writel_relaxed(s->option, pd->cmu + CMU_G3D_CONTROLLER_OPTION);
 
 	ret = exynos9820_g3d_apply_muxes(pd, muxes, ARRAY_SIZE(muxes),
 					 abort_on_err);
@@ -474,6 +499,11 @@ static int exynos9820_g3d_cmu_restore_saved(struct exynos9820_g3d_pd *pd,
 		err = ret;
 	}
 
+	/*
+	 * Restore controller auto-gating options after mux switches complete,
+	 * mirroring exynos9820_g3d_cmu_park() in reverse.
+	 */
+	writel_relaxed(s->option, pd->cmu + CMU_G3D_CONTROLLER_OPTION);
 	exynos9820_g3d_cmu_restore_gates(pd);
 	return err;
 }
@@ -642,10 +672,16 @@ static void exynos9820_g3d_power_off_rollback(struct exynos9820_g3d_pd *pd,
 	}
 
 	exynos9820_g3d_cmu_restore_saved(pd, false);
-	pd->off_failed = true;
-	dev_err_ratelimited(pd->dev,
-			    "failed to power off %s domain (%d: outer=0x%x emb=0x%x); restored clocks so GPU stays active\n",
-			    pd->genpd.name, off_ret, outer_status, emb_status);
+	if (!pd->off_failed) {
+		pd->off_failed = true;
+		dev_err(pd->dev,
+			"failed to power off %s domain (%d: outer=0x%x emb=0x%x); restored clocks so GPU stays active\n",
+			pd->genpd.name, off_ret, outer_status, emb_status);
+	} else {
+		dev_dbg(pd->dev,
+			"failed to power off %s domain (%d: outer=0x%x emb=0x%x); restored clocks so GPU stays active\n",
+			pd->genpd.name, off_ret, outer_status, emb_status);
+	}
 }
 
 static int exynos9820_g3d_power_off_hw(struct exynos9820_g3d_pd *pd,
@@ -695,8 +731,54 @@ static int exynos9820_g3d_pd_power_off(struct generic_pm_domain *genpd)
 	struct exynos9820_g3d_pd *pd = container_of(genpd,
 						    struct exynos9820_g3d_pd,
 						    genpd);
+	ktime_t now = ktime_get();
+	int ret;
 
-	return exynos9820_g3d_power_off_hw(pd, true);
+	/*
+	 * Allow a brief settle window after power-on so runtime autosuspend
+	 * does not immediately race the tail of the wake handshake.
+	 */
+	if (pd->has_powered_on &&
+	    ktime_before(now, ktime_add_ms(pd->last_power_on,
+					   G3D_POST_ON_SETTLE_MS))) {
+		dev_dbg(pd->dev,
+			"deferring %s power-off during post-wake settle window\n",
+			pd->genpd.name);
+		return -EAGAIN;
+	}
+
+	/*
+	 * Bound retries after PMU power-off timeouts so repeated 50 ms
+	 * autosuspends do not stall on 100 ms polls or spam -110 errors while
+	 * keeping the GPU clocked and active.
+	 */
+	if (pd->off_failures >= G3D_MAX_OFF_RETRIES) {
+		if (!pd->off_deferred_logged) {
+			pd->off_deferred_logged = true;
+			dev_warn(pd->dev,
+				 "%s power-off timed out %u times; deferring further runtime power-off (-EAGAIN) while keeping GPU active\n",
+				 pd->genpd.name, pd->off_failures);
+		}
+		return -EAGAIN;
+	}
+
+	if (pd->off_failures && ktime_before(now, pd->next_off_retry)) {
+		dev_dbg(pd->dev,
+			"deferring %s power-off during retry cooldown\n",
+			pd->genpd.name);
+		return -EAGAIN;
+	}
+
+	ret = exynos9820_g3d_power_off_hw(pd, true);
+	if (ret) {
+		pd->off_failures++;
+		pd->next_off_retry = ktime_add_ms(ktime_get(),
+						  G3D_OFF_RETRY_COOLDOWN_MS);
+		return ret;
+	}
+
+	exynos9820_g3d_reset_off_retry(pd);
+	return 0;
 }
 
 static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
@@ -801,6 +883,10 @@ static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
 		dev_dbg(pd->dev, "%s domain powered on via %s\n",
 			pd->genpd.name, clk_src);
 	}
+
+	pd->last_power_on = ktime_get();
+	pd->has_powered_on = true;
+	exynos9820_g3d_reset_off_retry(pd);
 
 	return 0;
 
@@ -911,7 +997,7 @@ static void exynos9820_g3d_pd_remove(struct platform_device *pdev)
 	}
 
 	if (pd->genpd.status == GENPD_STATE_ON) {
-		ret = exynos9820_g3d_pd_power_off(&pd->genpd);
+		ret = exynos9820_g3d_power_off_hw(pd, true);
 		if (ret)
 			dev_warn(&pdev->dev, "failed to power off domain: %d\n",
 				 ret);
