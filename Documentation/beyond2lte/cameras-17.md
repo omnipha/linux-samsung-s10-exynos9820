@@ -172,3 +172,33 @@ cat /root/s5k3j1-capture.log
 3. Add rear telephoto (`S5K3M3` on `USI07_I2C` / shared `CSIS2` via
    `camera-subcam-mux`) in a separate PR, verifying link switching between
    `S5K3J1` and `S5K3M3` on `CSIS2`.
+
+---
+
+## 6. First S5K3J1 Raw Frames Measured (2026-12-02, `7.2.0-rc2-g5d2f7ac6e18d`, Coordinator)
+
+One-shot kernel `5d2f7ac6e18d` (contains Part 1 `36359ca07` + Part 2
+`38b0e16cd`), live capture ~11:59 UTC, no install/reboot side effects beyond
+the tooling itself. `s5k3j1-capture` built from `tools/s10-camera/` on-device
+(host gcc, `cc -O2 -Wall`, no warnings shown) and installed to
+`/usr/local/bin/`.
+
+- **Probe:** `s5k3j1 7-0010: model 0x30a1 revision 0xa101` at boot;
+  `--check-only`: media `/dev/media1` (platform:17050000.camera-csis),
+  sensor `/dev/v4l-subdev3`, CSIS `/dev/v4l-subdev2`, capture `/dev/video1`,
+  link `s5k3j1:0 -> csis:0` enabled (immutable), formats 1824x1368 code
+  `0x300a`, exposure range [2,1427], gain [32,512].
+- **Illuminated frame** (`S5K3J1_EXPOSURE=1427 S5K3J1_GAIN=512`, max settings,
+  1824x1368, 4 buffers, 3 warmup frames skipped): 4,990,464 bytes BA10,
+  10-bit stats **mean 68.473**, min 49, max 311, std 5.243, 30.735 % samples
+  > 70; SHA-256 `d5eea6f5b320d34bbe5245876efa91203d873835aaf50c8d2394a0d127852f0e`.
+- **Dark control** (`EXPOSURE=2 GAIN=32`): **mean 64.002**, min 62, max 67,
+  std 0.499, 0 % > 70; SHA-256
+  `2b42d2e2ae4d513cc917441bb81b4475f656336cb678c552c5fca2c90c090817`.
+- **Verdict:** signal sits 4.5 LSB mean / up to +247 LSB above the measured
+  black pedestal — the pedestal matches the rear-main value (64.012, #4), so
+  the S5K3J1 path (table load, S2MPB02 rails, I2C_CAM2 clocks, CSIS2 link)
+  delivers real image data. **Front camera done-when met** (probe + raw frame
+  above black level + mapping table §1).
+- Remaining #17 scope: rear ultra-wide `S5K3P9` and telephoto `S5K3M3`
+  (§5 items 2–3), then libcamera/preview/AF/OIS.
