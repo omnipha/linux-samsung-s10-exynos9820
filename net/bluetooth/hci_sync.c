@@ -5483,10 +5483,21 @@ static int hci_power_on_sync(struct hci_dev *hdev)
 	int err;
 
 	if (test_bit(HCI_UP, &hdev->flags) &&
+	    !hci_dev_test_flag(hdev, HCI_CONFIG) &&
 	    hci_dev_test_flag(hdev, HCI_MGMT) &&
 	    hci_dev_test_and_clear_flag(hdev, HCI_AUTO_OFF)) {
 		cancel_delayed_work(&hdev->power_off);
 		return hci_powered_update_sync(hdev);
+	}
+
+	if (test_bit(HCI_UP, &hdev->flags) &&
+	    hci_dev_test_flag(hdev, HCI_CONFIG)) {
+		bool auto_off = hci_dev_test_flag(hdev, HCI_AUTO_OFF);
+
+		cancel_delayed_work(&hdev->power_off);
+		hci_dev_close_sync(hdev);
+		if (auto_off)
+			hci_dev_set_flag(hdev, HCI_AUTO_OFF);
 	}
 
 	err = hci_dev_open_sync(hdev);
