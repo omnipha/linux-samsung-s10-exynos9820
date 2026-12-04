@@ -26,7 +26,7 @@ config IIO_SSP_SENSORHUB
 
 config IIO_SSP_BCM477X
 	tristate "Broadcom BCM4773/BCM47752 SPI SSI sensor hub / GNSS transport"
-	depends on SPI
+	depends on SPI && IIO
 	help
 	  Transport driver for the Broadcom BCM4773/BCM47752 GNSS receiver
 	  and Cortex-M4 sensor hub over SPI using the Broadcom SSI streaming

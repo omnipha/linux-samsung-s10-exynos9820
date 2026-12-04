@@ -53,9 +53,11 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
+#include "ssp_bcm477x_iio.h"
 #include "ssp_bcm477x_tl.h"
 
 /*
@@ -104,7 +106,7 @@
 #define BCM477X_BBD_CTRL_LHD_STOP	"LHD:STOP"
 
 static char *patch_firmware = "";
-module_param(patch_firmware, charp, 0444);
+module_param(patch_firmware, charp, 0644);
 MODULE_PARM_DESC(patch_firmware,
 		 "Optional device-local firmware filename under /lib/firmware served via /dev/bbd_patch (default empty = EOF)");
 
@@ -200,6 +202,8 @@ struct bcm477x_ssi {
 
 	struct mutex patch_lock;
 	const struct firmware *patch_fw;
+
+	struct bcm477x_ssp_iio *iio;
 };
 
 static inline struct bcm477x_ssi *misc_to_bcm(struct file *filp)
@@ -264,13 +268,35 @@ static int bcm477x_bbd_request_reset(struct bcm477x_ssi *priv)
 	return 0;
 }
 
+static int bcm477x_iio_send_ssp(void *ctx, const u8 *payload, size_t len)
+{
+	struct bcm477x_ssi *priv = ctx;
+	u8 pkt[258];
+	ssize_t ret;
+
+	if (!priv || priv->removing || !len || len > 256)
+		return -EINVAL;
+	if (!READ_ONCE(priv->esw_ready) ||
+	    atomic_read(&priv->bbd[BCM477X_BBD_SENSOR].open_cnt) <= 0)
+		return -ENODEV;
+
+	put_unaligned_le16((u16)len, pkt);
+	memcpy(pkt + 2, payload, len);
+	ret = bcm477x_bbd_chan_enqueue(&priv->bbd[BCM477X_BBD_SENSOR],
+				       pkt, 2 + len);
+	return ret < 0 ? (int)ret : 0;
+}
+
 static void bcm477x_tl_on_rpc(void *ctx, u16 rpc_id,
 			      const u8 *body, size_t body_len)
 {
 	struct bcm477x_ssi *priv = ctx;
 
-	if (rpc_id == BCM477X_RPC_SENSOR_RESPONSE)
+	if (rpc_id == BCM477X_RPC_SENSOR_RESPONSE) {
 		priv->tl_parser->stats.rx_sensor_rpcs++;
+		if (priv->iio)
+			bcm477x_iio_on_rpc_response(priv->iio, body, body_len);
+	}
 }
 
 static void bcm477x_tl_on_frame(void *ctx, const struct bcm477x_tl_frame *frame)
@@ -742,6 +768,9 @@ static int bcm477x_bbd_fifo_open(struct inode *inode, struct file *filp)
 	stream_open(inode, filp);
 	dev_dbg(&priv->spi->dev, "%s: opened (open_cnt=%d)\n",
 		chan->name, atomic_read(&chan->open_cnt));
+	if (chan == &priv->bbd[BCM477X_BBD_SENSOR] && priv->iio &&
+	    READ_ONCE(priv->esw_ready))
+		bcm477x_iio_on_esw_ready(priv->iio);
 	return 0;
 }
 
@@ -754,6 +783,9 @@ static int bcm477x_bbd_fifo_release(struct inode *inode, struct file *filp)
 		atomic_set(&chan->open_cnt, 0);
 	else
 		atomic_dec(&chan->open_cnt);
+
+	if (chan == &priv->bbd[BCM477X_BBD_SENSOR] && priv->iio)
+		bcm477x_iio_on_esw_down(priv->iio);
 
 	wake_up_interruptible_all(&chan->read_wait);
 	dev_dbg(&priv->spi->dev, "%s: released (open_cnt=%d)\n",
@@ -860,8 +892,13 @@ static void bcm477x_handle_bbd_control(struct bcm477x_ssi *priv,
 	if (strstr(cmd, BCM477X_ESW_CTRL_READY)) {
 		priv->esw_ready = true;
 		dev_info(&priv->spi->dev, "bbd_control: %s\n", cmd);
+		if (priv->iio &&
+		    atomic_read(&priv->bbd[BCM477X_BBD_SENSOR].open_cnt) > 0)
+			bcm477x_iio_on_esw_ready(priv->iio);
 	} else if (strstr(cmd, BCM477X_ESW_CTRL_NOTREADY)) {
 		priv->esw_ready = false;
+		if (priv->iio)
+			bcm477x_iio_on_esw_down(priv->iio);
 		bcm477x_bbd_chan_reset_fifo(&priv->bbd[BCM477X_BBD_SENSOR]);
 		mutex_lock(&priv->tl_lock);
 		if (priv->tl_parser)
@@ -870,6 +907,8 @@ static void bcm477x_handle_bbd_control(struct bcm477x_ssi *priv,
 		dev_info(&priv->spi->dev, "bbd_control: %s\n", cmd);
 	} else if (strstr(cmd, BCM477X_ESW_CTRL_CRASHED)) {
 		priv->esw_ready = false;
+		if (priv->iio)
+			bcm477x_iio_on_esw_down(priv->iio);
 		atomic64_inc(&priv->esw_crash_count);
 		bcm477x_bbd_chan_reset_fifo(&priv->bbd[BCM477X_BBD_SENSOR]);
 		mutex_lock(&priv->tl_lock);
@@ -920,6 +959,8 @@ static void bcm477x_handle_bbd_control(struct bcm477x_ssi *priv,
 		dev_info(&priv->spi->dev, "bbd_control: %s\n", cmd);
 	} else if (strstr(cmd, BCM477X_BBD_CTRL_LHD_STOP)) {
 		priv->esw_ready = false;
+		if (priv->iio)
+			bcm477x_iio_on_esw_down(priv->iio);
 		dev_info(&priv->spi->dev, "bbd_control: %s\n", cmd);
 	} else if (strstr(cmd, BCM477X_BBD_CTRL_RESET_REQ)) {
 		/*
@@ -1148,6 +1189,7 @@ static int bcm477x_bbd_patch_open(struct inode *inode, struct file *filp)
 	 * cleanly to EOF if absent.
 	 */
 	mutex_lock(&priv->patch_lock);
+	kernel_param_lock(THIS_MODULE);
 	if (patch_firmware && patch_firmware[0] != '\0') {
 		ret = request_firmware_direct(&priv->patch_fw, patch_firmware,
 					      &priv->spi->dev);
@@ -1162,6 +1204,7 @@ static int bcm477x_bbd_patch_open(struct inode *inode, struct file *filp)
 				 patch_firmware, priv->patch_fw->size);
 		}
 	}
+	kernel_param_unlock(THIS_MODULE);
 	mutex_unlock(&priv->patch_lock);
 
 	return 0;
@@ -1957,9 +2000,16 @@ static int bcm477x_probe(struct spi_device *spi)
 		goto err_destroy_wq;
 	}
 
+	priv->iio = bcm477x_iio_create(&spi->dev, bcm477x_iio_send_ssp, priv);
+	if (IS_ERR(priv->iio)) {
+		ret = PTR_ERR(priv->iio);
+		priv->iio = NULL;
+		goto err_deregister_tty;
+	}
+
 	ret = bcm477x_bbd_register_devs(priv);
 	if (ret)
-		goto err_deregister_tty;
+		goto err_destroy_iio;
 
 	bcm477x_primary_priv = priv;
 	priv->lk_enabled = false;
@@ -1983,6 +2033,9 @@ static int bcm477x_probe(struct spi_device *spi)
 
 	return 0;
 
+err_destroy_iio:
+	bcm477x_iio_destroy(priv->iio);
+	priv->iio = NULL;
 err_deregister_tty:
 	misc_deregister(&priv->misc);
 err_destroy_wq:
@@ -2017,6 +2070,8 @@ static void bcm477x_remove(struct spi_device *spi)
 	misc_deregister(&priv->misc);
 
 	cancel_work_sync(&priv->rx_work);
+	bcm477x_iio_destroy(priv->iio);
+	priv->iio = NULL;
 	destroy_workqueue(priv->wq);
 
 	gpiod_set_value_cansleep(priv->mcu_req, 0);
