@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Unit tests for beyond1lte-wifi-watchdog, NM config, systemd unit, and installer."""
+
+import configparser
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPT_PATH = HERE / "beyond1lte-wifi-watchdog"
+NM_CONF_PATH = HERE / "90-beyond1lte-wifi.conf"
+SERVICE_PATH = HERE / "beyond1lte-wifi-watchdog.service"
+INSTALLER_PATH = HERE / "install-beyond1lte-wifi-watchdog"
+
+
+def load_module():
+    loader = importlib.machinery.SourceFileLoader("beyond1lte_wifi_watchdog", str(SCRIPT_PATH))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class TestConfigAndUnits(unittest.TestCase):
+    def test_nm_conf_settings(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(NM_CONF_PATH, encoding="utf-8")
+        self.assertEqual(cfg.get("device", "wifi.scan-rand-mac-address"), "no")
+        self.assertEqual(cfg.get("connection", "wifi.powersave"), "2")
+
+    def test_systemd_unit(self):
+        text = SERVICE_PATH.read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/local/sbin/beyond1lte-wifi-watchdog --watch", text)
+        self.assertIn("Restart=always", text)
+        self.assertIn("WantedBy=multi-user.target", text)
+
+
+class TestScanStallDetector(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_module()
+
+    def test_coalesces_same_scan_and_triggers_on_third(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=180, cooldown_sec=180, coalesce_sec=1.5)
+        # First scan: kernel + wpa_supplicant log within 0.2s -> counts as 1
+        self.assertFalse(det.process_line("ieee80211 phy0: brcmf_cfg80211_scan: scan error (-12)", 10.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 10.2))
+        # Second scan at 15s -> counts as 2
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 15.0))
+        # Third scan at 22s -> triggers reload
+        self.assertTrue(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 22.0))
+        # Cooldown suppresses immediate subsequent -12
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 30.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 35.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 40.0))
+
+    def test_resets_on_recovery(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=180, cooldown_sec=180, coalesce_sec=1.5)
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 10.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 15.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-RESULTS", 20.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 25.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 30.0))
+        self.assertTrue(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 35.0))
+
+    def test_window_expiry(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=60, cooldown_sec=180, coalesce_sec=1.5)
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 10.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 20.0))
+        # First two events expired at t=100 (cutoff=40); need 3 fresh events
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 100.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 105.0))
+        self.assertTrue(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-12", 110.0))
+
+    def test_ignores_other_ret_codes(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=180, cooldown_sec=180, coalesce_sec=1.5)
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-5", 10.0))
+        self.assertFalse(det.process_line("wlan0: CTRL-EVENT-SCAN-FAILED ret=-16", 15.0))
+        self.assertFalse(det.process_line("brcmf_cfg80211_scan: scan error (-5)", 20.0))
+        self.assertEqual(len(det.events), 0)
+
+
+class TestReloadAndCLI(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_module()
+        self.tmp = tempfile.TemporaryDirectory(prefix="beyond1lte-wifi-test.")
+        self.root = Path(self.tmp.name)
+        self.proc_modules = self.root / "modules"
+        self.sys_net = self.root / "sys_net"
+        self.dt_compat = self.root / "compatible"
+        self.nm_conf = self.root / "90-beyond1lte-wifi.conf"
+        self.sys_net.mkdir()
+        (self.sys_net / "wlan0").mkdir()
+        (self.sys_net / "wlan0" / "operstate").write_text("up\n", encoding="utf-8")
+        self.dt_compat.write_bytes(b"samsung,beyond1lte\x00samsung,exynos9820\x00")
+        self.nm_conf.write_text(NM_CONF_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+        self.proc_modules.write_text(
+            "brcmfmac_wcc 12288 0 - Live 0x0\n"
+            "brcmfmac 282624 1 brcmfmac_wcc, Live 0x0\n"
+            "brcmutil 20480 1 brcmfmac, Live 0x0\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reload_unloads_vendor_submodule_before_brcmfmac(self):
+        calls = []
+
+        class FakeRes:
+            def __init__(self, rc=0):
+                self.returncode = rc
+                self.stdout = ""
+                self.stderr = ""
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[1] == "-r":
+                shutil.rmtree(self.sys_net / "wlan0", ignore_errors=True)
+            else:
+                (self.sys_net / "wlan0").mkdir(exist_ok=True)
+            return FakeRes(0)
+
+        t = [0.0]
+
+        def fake_mono():
+            t[0] += 0.1
+            return t[0]
+
+        ok = self.mod.reload_brcmfmac(
+            modprobe_bin="/sbin/modprobe",
+            proc_modules_path=str(self.proc_modules),
+            sysfs_net_dir=str(self.sys_net),
+            settle_sec=0,
+            wait_iface_sec=2.0,
+            run_cmd=fake_run,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=fake_mono,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(
+            calls,
+            [
+                ["/sbin/modprobe", "-r", "brcmfmac_wcc", "brcmfmac"],
+                ["/sbin/modprobe", "brcmfmac"],
+            ],
+        )
+
+    def test_status_and_destdir_install(self):
+        destdir = self.root / "destdir"
+        res = subprocess.run(
+            [str(INSTALLER_PATH), "--no-enable"],
+            env={**os.environ, "DESTDIR": str(destdir)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        installed_nm = destdir / "etc/NetworkManager/conf.d/90-beyond1lte-wifi.conf"
+        installed_bin = destdir / "usr/local/sbin/beyond1lte-wifi-watchdog"
+        installed_svc = destdir / "etc/systemd/system/beyond1lte-wifi-watchdog.service"
+        self.assertTrue(installed_nm.is_file())
+        self.assertTrue(installed_bin.is_file())
+        self.assertTrue(installed_svc.is_file())
+        self.assertTrue(bool(installed_bin.stat().st_mode & stat.S_IXUSR))
+
+        status_res = subprocess.run(
+            [sys.executable, str(installed_bin), "--status"],
+            env={
+                **os.environ,
+                "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND1LTE_NM_CONF": str(installed_nm),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(status_res.returncode, 0, status_res.stderr)
+        self.assertIn("beyond1lte_dt=yes", status_res.stdout)
+        self.assertIn("nm_conf=configured", status_res.stdout)
+        self.assertIn("brcm_modules=brcmfmac_wcc,brcmfmac,brcmutil", status_res.stdout)
+        self.assertIn("iface_present=yes", status_res.stdout)
+        self.assertIn("iface_operstate=up", status_res.stdout)
+
+    def test_watch_mode_mock_journal_triggers_reload(self):
+        mock_bin = self.root / "bin"
+        mock_bin.mkdir()
+        modprobe_log = self.root / "modprobe.log"
+
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text(
+            "#!/bin/sh\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-12\\n'\n"
+            "sleep 0.05\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-12\\n'\n"
+            "sleep 0.05\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-12\\n'\n"
+            "sleep 0.2\n",
+            encoding="utf-8",
+        )
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {modprobe_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_mp.chmod(0o755)
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env={
+                **os.environ,
+                "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND1LTE_NM_CONF": str(self.nm_conf),
+                "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
+                "BEYOND1LTE_MODPROBE": str(fake_mp),
+                "BEYOND1LTE_COALESCE": "0.01",
+                "BEYOND1LTE_SETTLE": "0",
+                "BEYOND1LTE_WAIT_IFACE": "1",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            # Wait briefly for mock journal stream to trigger reload, then terminate cleanly.
+            for _ in range(30):
+                if modprobe_log.exists() and "modprobe" in modprobe_log.read_text(encoding="utf-8") or (
+                    modprobe_log.exists() and len(modprobe_log.read_text(encoding="utf-8").splitlines()) >= 2
+                ):
+                    break
+                import time
+
+                time.sleep(0.1)
+            proc.terminate()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertTrue(modprobe_log.exists(), f"stdout={out} stderr={err}")
+        lines = modprobe_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
