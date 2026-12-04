@@ -912,6 +912,7 @@ static void hci_power_on(struct work_struct *work)
 	BT_DBG("%s", hdev->name);
 
 	if (test_bit(HCI_UP, &hdev->flags) &&
+	    !hci_dev_test_flag(hdev, HCI_CONFIG) &&
 	    hci_dev_test_flag(hdev, HCI_MGMT) &&
 	    hci_dev_test_and_clear_flag(hdev, HCI_AUTO_OFF)) {
 		cancel_delayed_work(&hdev->power_off);
@@ -920,6 +921,23 @@ static void hci_power_on(struct work_struct *work)
 		hci_req_sync_unlock(hdev);
 		mgmt_power_on(hdev, err);
 		return;
+	}
+
+	/*
+	 * If HCI_CONFIG is pending (e.g. MGMT_OP_SET_PUBLIC_ADDRESS arrived
+	 * during the HCI_AUTO_OFF grace period before power_off closed the
+	 * controller), close the open instance first so hci_dev_do_open()
+	 * runs hci_dev_init_sync() -> set_bdaddr(), clears HCI_CONFIG, and
+	 * re-adds the MGMT index. Preserve HCI_AUTO_OFF across close.
+	 */
+	if (test_bit(HCI_UP, &hdev->flags) &&
+	    hci_dev_test_flag(hdev, HCI_CONFIG)) {
+		bool auto_off = hci_dev_test_flag(hdev, HCI_AUTO_OFF);
+
+		cancel_delayed_work(&hdev->power_off);
+		hci_dev_do_close(hdev);
+		if (auto_off)
+			hci_dev_set_flag(hdev, HCI_AUTO_OFF);
 	}
 
 	err = hci_dev_do_open(hdev);
