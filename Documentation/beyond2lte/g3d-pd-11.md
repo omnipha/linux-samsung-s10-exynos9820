@@ -334,6 +334,63 @@ No hardware measurement was made for round 10 (no kernel change); the
 one-shot `7.2.0-rc2-gd2eb6a0e73a0` state from §9.11 stands and this kernel
 stays one-shot only.
 
+## 9.13 Round 11: upstream off-sequence ordering ported — verdict PARTIAL (2026-12-04)
+
+Round 11 (`8836e9c6b`, PR #181, squash-merged `2026-12-04 10:41:15 UTC`)
+ported the upstream off-sequence ordering from
+`Documentation/beyond2lte/recovery/reference/exynos9820-g3d.c.upstream-ref`
+into `exynos9820_g3d_cmu_park()` / `exynos9820_g3d_cmu_set_gates()` /
+`exynos9820_g3d_pmu_power_off()`: clear `QCH_ENABLE` (`BIT(2)`) in
+`CMU_QCH_BUSIF_HPMG3D` (`0x303c`) and gate off the HPM/ASB/TZPC/GPU leaf
+gates **before** clearing `PMU_EMBEDDED_G3D_CONFIGURATION` (`0x2100`),
+then two-phase embedded->outer with the 130-160 us inter-phase delay
+(`PMU_PD_OFF_DELAY_US_MIN/MAX`), while keeping our telemetry, bounded
+retries and the rollback invariants.
+
+Measured on one-shot `7.2.0-rc2-g8836e9c6b631` (origin/main `8836e9c6b`,
+booted `2026-12-04 10:49:34 UTC`, `boot_id 9decd003-02a4-4efd-8e52-a3eed2f12eac`,
+prod default `84a2f739` untouched; `s10-g3d-pd-measure.sh` run manually
+`10:57:49-10:59:11 UTC`, 10 idle->render->idle cycles):
+
+- **No boot regression; GPU fully functional:** boot `power_off` at
+  `2.455292 s` `entry-ok (ret=0 retries=0 elapsed=270us)` with a clean
+  embedded snapshot (`0x2108=0x10 0x2124=0x0`) and
+  `G3D domain powered off (outer=0x0 embedded=0x0 out=0x8)`; wake at
+  `12.369518 s` `powered on via saved CMU` with `pmu_on first-wake
+  (ret=0)`; 10/10 cycles `rc=0`, `runtime_status` suspended at every
+  cycle end, `irq_delta` 273-283, renderer 67.8-70.3 fps, devfreq
+  156->433 MHz, 0 dtzpc SMC failures, 0 GPU/MMU/job faults, 0 oops.
+- **The post-wake stall is unchanged:** the first runtime `power_off`
+  at `12.529864 s` enters with a snapshot **bit-identical to the working
+  boot-off entry** (`emb[0x2104=0x1 0x2108=0x10 0x2120=0x24 0x2124=0x0]`),
+  then times out `-110` after `100091 us` with the same stall bits
+  (`emb[0x2108=0x15 0x2124=0x40]`, outer block unchanged), the second
+  attempt fails identically, and at `12.690116 s` the driver pins the
+  domain always-on — exactly the round-8 failure signature.
+
+**Conclusion:** the HPM QCH / gate-closure ordering is **not** the missing
+input — closing the CMU activity path before the embedded `0x2100` clear
+does not stop `PMU_EMBEDDED_G3D_IN` bit 6 from being asserted during the
+handshake, and entry telemetry stays exhausted (entry is clean in both
+paths). Combined with §9.9/§9.12 this leaves, as measured facts: the
+stall input is asserted only while our code owns the handshake; the
+boot-time off of the *same* code path succeeds twice per boot; the
+remaining semantic deltas against the upstream ref are (a) our
+saved-CMU/HWACG/mux-parking wake path that the upstream driver does not
+have, (b) our OUT/`0x2120` withdrawal sequencing, and (c) the absence of
+any TZPC/EL3 prepare call on the runtime off path. Round 12 must work
+from that diff, not from more entry telemetry.
+
+**Done-when still unmet:** no runtime `power_off` reaches
+`outer=0x0 embedded=0x0` after a completed OFF->ON cycle.
+Log copies `/root/g3d-pd-11/` (this boot's run is the last
+`=== ... start 2026-12-04T10:57:49Z` block) and
+dmesg snapshot in `/home/user/g3d-pd-11-round11-8836e9c6b/`;
+loader restored after the measurement: `pmos-mb007.conf` removed
+(exactly 3 entries: prod `84a2f739` default, `4335ac7b` fallback,
+safemode; `ubootefi.var == .orig`), `s10-g3d-pd-measure.service`
+disabled; return timer reboots to prod; this kernel stays one-shot only.
+
 ## 10. Measurement tooling: shutdown safety (2026-12-04)
 
 The measurement renderer is plain userspace, but a hung GPU job puts it in an
