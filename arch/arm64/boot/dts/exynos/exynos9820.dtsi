@@ -1578,6 +1578,28 @@
 			clocks = <&cmu_dpu CLK_GOUT_DPU_SYSREG_DPU_PCLK>;
 		};
 
+		decon0: display-controller@19030000 {
+			compatible = "samsung,exynos9820-decon-takeover";
+			reg = <0x19030000 0x10000>,
+			      <0x19071000 0x1000>,
+			      <0x19080000 0x300>;
+			reg-names = "decon", "dma", "dsim";
+			interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "frame-done", "frame-start";
+			iommus = <&sysmmu_dpu0>;
+			status = "disabled";
+		};
+
+		sysmmu_dpu0: sysmmu@190a0000 {
+			compatible = "samsung,exynos-sysmmu";
+			reg = <0x190a0000 0x9000>;
+			interrupts = <GIC_SPI 212 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_dpu CLK_GOUT_DPU_SYSMMU_DPUD0_CLK>;
+			clock-names = "sysmmu";
+			#iommu-cells = <0>;
+		};
+
 		sysreg_core: syscon@1a020000 {
 			compatible = "samsung,exynos9820-core-sysreg", "syscon";
 			reg = <0x1a020000 0x10000>;
