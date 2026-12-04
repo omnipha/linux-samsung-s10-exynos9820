@@ -77,6 +77,8 @@ enum {
 static void __iomem *reg_base;
 static unsigned long clk_rate;
 static unsigned int mct_int_type;
+/* Always-on MCT local timers keep running across CPU C2 unlike arch_sys_timer. */
+static unsigned int mct_local_rating = MCT_CLKEVENTS_RATING;
 static int mct_irqs[MCT_NR_IRQS];
 
 struct mct_clock_event_device {
@@ -419,6 +421,17 @@ static int set_state_shutdown(struct clock_event_device *evt)
 	return 0;
 }
 
+/* Reprogram TCNTB on sleep resume so the first tick does not fire on 0. */
+static int set_state_resume(struct clock_event_device *evt)
+{
+	struct mct_clock_event_device *mevt =
+		container_of(evt, struct mct_clock_event_device, evt);
+
+	set_state_shutdown(evt);
+	exynos4_mct_write(TICK_BASE_CNT, mevt->base + MCT_L_TCNTB_OFFSET);
+	return 0;
+}
+
 static int set_state_periodic(struct clock_event_device *evt)
 {
 	struct mct_clock_event_device *mevt;
@@ -467,10 +480,10 @@ static int exynos4_mct_starting_cpu(unsigned int cpu)
 	evt->set_state_shutdown = set_state_shutdown;
 	evt->set_state_oneshot = set_state_shutdown;
 	evt->set_state_oneshot_stopped = set_state_shutdown;
-	evt->tick_resume = set_state_shutdown;
+	evt->tick_resume = set_state_resume;
 	evt->features = CLOCK_EVT_FEAT_PERIODIC | CLOCK_EVT_FEAT_ONESHOT |
 			CLOCK_EVT_FEAT_PERCPU;
-	evt->rating = MCT_CLKEVENTS_RATING;
+	evt->rating = mct_local_rating;
 
 	exynos4_mct_write(TICK_BASE_CNT, mevt->base + MCT_L_TCNTB_OFFSET);
 
@@ -542,6 +555,8 @@ static int __init exynos4_timer_interrupts(struct device_node *np,
 	int nr_irqs, i, err, cpu;
 
 	mct_int_type = int_type;
+	if (of_property_read_bool(np, "samsung,prefer-local-timers"))
+		mct_local_rating = 500;
 
 	/* This driver uses only one global timer interrupt */
 	mct_irqs[MCT_G0_IRQ] = irq_of_parse_and_map(np, MCT_G0_IRQ);
