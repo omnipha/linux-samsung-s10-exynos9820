@@ -140,39 +140,44 @@
 
 #define POLL_SLEEP_US				10
 #define POLL_TIMEOUT_US				100000
-#define PMU_PD_OFF_DELAY_US_MIN			150
-#define PMU_PD_OFF_DELAY_US_MAX			200
+#define PMU_PD_OFF_DELAY_US_MIN			130
+#define PMU_PD_OFF_DELAY_US_MAX			160
 #define G3D_MAX_OFF_RETRIES			2
 
-static const u32 exynos9820_g3d_gate_regs[] = {
-	CMU_GATE_G3D_CMU_G3D_PCLK,
-	CMU_GATE_GPU_CLK,
-	CMU_GATE_HPM_G3D0,
-	CMU_GATE_RSTNSYNC_G3D_OSCCLK,
-	CMU_GATE_ASB_QE_G3D0,
-	CMU_GATE_ASB_QE_G3D1,
-	CMU_GATE_ASB_QE_G3D2,
-	CMU_GATE_ASB_QE_G3D3,
-	CMU_GATE_ASB_PPMU_G3D0,
-	CMU_GATE_ASB_PPMU_G3D1,
-	CMU_GATE_ASB_PPMU_G3D2,
-	CMU_GATE_ASB_PPMU_G3D3,
-	CMU_GATE_AXI2APB_G3D,
-	CMU_GATE_BUSIF_HPMG3D,
-	CMU_GATE_D_TZPC_G3D,
-	CMU_GATE_GRAY2BIN_G3D,
-	CMU_GATE_LHM_AXI_G3DSFR,
-	CMU_GATE_LHM_AXI_P_G3D,
-	CMU_GATE_LHS_AXI_G3DSFR,
-	CMU_GATE_RSTNSYNC_G3D_BUSP,
-	CMU_GATE_SYSREG_G3D,
-	CMU_GATE_VGEN_LITE_G3D,
-	CMU_GATE_XIU_P_G3D,
+struct exynos9820_g3d_gate {
+	u32 off;
+	bool infra;
+};
+
+static const struct exynos9820_g3d_gate exynos9820_g3d_gate_regs[] = {
+	{ CMU_GATE_G3D_CMU_G3D_PCLK, true },
+	{ CMU_GATE_GPU_CLK, false },
+	{ CMU_GATE_HPM_G3D0, false },
+	{ CMU_GATE_RSTNSYNC_G3D_OSCCLK, true },
+	{ CMU_GATE_ASB_QE_G3D0, false },
+	{ CMU_GATE_ASB_QE_G3D1, false },
+	{ CMU_GATE_ASB_QE_G3D2, false },
+	{ CMU_GATE_ASB_QE_G3D3, false },
+	{ CMU_GATE_ASB_PPMU_G3D0, false },
+	{ CMU_GATE_ASB_PPMU_G3D1, false },
+	{ CMU_GATE_ASB_PPMU_G3D2, false },
+	{ CMU_GATE_ASB_PPMU_G3D3, false },
+	{ CMU_GATE_AXI2APB_G3D, true },
+	{ CMU_GATE_BUSIF_HPMG3D, false },
+	{ CMU_GATE_D_TZPC_G3D, false },
+	{ CMU_GATE_GRAY2BIN_G3D, false },
+	{ CMU_GATE_LHM_AXI_G3DSFR, true },
+	{ CMU_GATE_LHM_AXI_P_G3D, true },
+	{ CMU_GATE_LHS_AXI_G3DSFR, true },
+	{ CMU_GATE_RSTNSYNC_G3D_BUSP, true },
+	{ CMU_GATE_SYSREG_G3D, true },
+	{ CMU_GATE_VGEN_LITE_G3D, false },
+	{ CMU_GATE_XIU_P_G3D, true },
 };
 
 enum exynos9820_g3d_gate_mode {
 	G3D_GATES_MANUAL_ON,
-	G3D_GATES_AUTO_HWACG,
+	G3D_GATES_OFF_HANDSHAKE,
 };
 
 struct exynos9820_g3d_cmu_save {
@@ -212,25 +217,51 @@ static void exynos9820_g3d_cmu_set_gates(struct exynos9820_g3d_pd *pd,
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(exynos9820_g3d_gate_regs); i++) {
-		u32 off = exynos9820_g3d_gate_regs[i];
-		u32 val = readl_relaxed(pd->cmu + off);
+	if (mode == G3D_GATES_MANUAL_ON) {
+		for (i = 0; i < ARRAY_SIZE(exynos9820_g3d_gate_regs); i++) {
+			u32 off = exynos9820_g3d_gate_regs[i].off;
+			u32 val = readl_relaxed(pd->cmu + off);
 
-		if (mode == G3D_GATES_MANUAL_ON) {
 			val |= GATE_MANUAL | GATE_ENABLE;
 			val &= ~GATE_ENABLE_HWACG;
-		} else {
-			/*
-			 * Hand gates back to HWACG without gating off the CMU,
-			 * AXI LHM/LHS bridges, or OSCCLK reset sync so the
-			 * PMU CLKSTOP/LPI handshake can complete cleanly.
-			 */
-			val &= ~GATE_MANUAL;
-			val |= GATE_ENABLE | GATE_ENABLE_HWACG;
+			writel_relaxed(val, pd->cmu + off);
 		}
+		/* Ensure gate writes complete before subsequent accesses. */
+		wmb();
+		return;
+	}
+
+	/*
+	 * Close leaf/HPM/ASB/TZPC/GPU gates first while CMU_G3D_PCLK and
+	 * AXI/APB bridges stay manually open, then hand the infrastructure
+	 * gates to HWACG so the PMU CLKSTOP/LPI handshake can proceed without
+	 * gating off CMU bus clocks prematurely.
+	 */
+	for (i = 0; i < ARRAY_SIZE(exynos9820_g3d_gate_regs); i++) {
+		u32 off = exynos9820_g3d_gate_regs[i].off;
+		u32 val;
+
+		if (exynos9820_g3d_gate_regs[i].infra)
+			continue;
+
+		val = readl_relaxed(pd->cmu + off);
+		val &= ~(GATE_MANUAL | GATE_ENABLE | GATE_ENABLE_HWACG);
 		writel_relaxed(val, pd->cmu + off);
 	}
-	/* Ensure gate writes complete before subsequent mux or PMU accesses. */
+
+	for (i = 0; i < ARRAY_SIZE(exynos9820_g3d_gate_regs); i++) {
+		u32 off = exynos9820_g3d_gate_regs[i].off;
+		u32 val;
+
+		if (!exynos9820_g3d_gate_regs[i].infra)
+			continue;
+
+		val = readl_relaxed(pd->cmu + off);
+		val &= ~GATE_MANUAL;
+		val |= GATE_ENABLE | GATE_ENABLE_HWACG;
+		writel_relaxed(val, pd->cmu + off);
+	}
+	/* Ensure gate writes complete before subsequent PMU accesses. */
 	wmb();
 }
 
@@ -276,7 +307,7 @@ static void exynos9820_g3d_cmu_save(struct exynos9820_g3d_pd *pd)
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(exynos9820_g3d_gate_regs); i++)
-		s->gates[i] = readl_relaxed(pd->cmu + exynos9820_g3d_gate_regs[i]);
+		s->gates[i] = readl_relaxed(pd->cmu + exynos9820_g3d_gate_regs[i].off);
 
 	/*
 	 * Open all CMU_G3D gates (including CMU PCLK, SYSREG_G3D, and APB
@@ -417,8 +448,8 @@ static int exynos9820_g3d_apply_muxes(struct exynos9820_g3d_pd *pd,
 }
 
 /*
- * Park CMU_G3D muxes on OSCCLK while gates are open, then enable global HWACG
- * and power-management handshaking before PMU asserts domain power-off.
+ * Park CMU_G3D muxes on OSCCLK while gates are open, enable global HWACG,
+ * and close the HPM QCH and leaf/HPM/ASB/TZPC gates before PMU power-off.
  */
 static int exynos9820_g3d_cmu_park(struct exynos9820_g3d_pd *pd)
 {
@@ -432,7 +463,7 @@ static int exynos9820_g3d_cmu_park(struct exynos9820_g3d_pd *pd)
 		{ CMU_MUX_CLK_G3D_BUSD, MUX_BUSD_SEL, 0, BUSY,
 		  "G3D busd park" },
 	};
-	u32 opt;
+	u32 opt, qch;
 	int ret;
 
 	exynos9820_g3d_cmu_set_gates(pd, G3D_GATES_MANUAL_ON);
@@ -446,7 +477,15 @@ static int exynos9820_g3d_cmu_park(struct exynos9820_g3d_pd *pd)
 	opt |= CMU_OPT_GLOBAL_EN_AUTO_GATING;
 	writel_relaxed(opt, pd->cmu + CMU_G3D_CONTROLLER_OPTION);
 
-	exynos9820_g3d_cmu_set_gates(pd, G3D_GATES_AUTO_HWACG);
+	/*
+	 * Read and close HPM QCH while all gates are still manually open so
+	 * no register read occurs after any gate closes.
+	 */
+	qch = readl_relaxed(pd->cmu + CMU_QCH_BUSIF_HPMG3D);
+	qch &= ~QCH_ENABLE;
+	writel_relaxed(qch, pd->cmu + CMU_QCH_BUSIF_HPMG3D);
+
+	exynos9820_g3d_cmu_set_gates(pd, G3D_GATES_OFF_HANDSHAKE);
 	return 0;
 }
 
@@ -463,7 +502,7 @@ static void exynos9820_g3d_cmu_restore_gates(struct exynos9820_g3d_pd *pd)
 
 		if (val & GATE_MANUAL)
 			val |= GATE_ENABLE;
-		writel_relaxed(val, pd->cmu + exynos9820_g3d_gate_regs[i]);
+		writel_relaxed(val, pd->cmu + exynos9820_g3d_gate_regs[i].off);
 	}
 	/* Ensure restored gate values take effect before subsequent accesses. */
 	wmb();
@@ -647,10 +686,10 @@ static void exynos9820_g3d_pmu_log_telemetry(struct exynos9820_g3d_pd *pd,
 }
 
 /*
- * PMU-only power-off sequence.  Safe to call during power-on rollback before
- * DTZPC is unlocked or when CMU_G3D must not be touched.  Withdraws the
- * EMBEDDED_G3D_OUT request before clearing embedded/outer power configuration
- * and sets *emb_off once embedded G3D status clears.
+ * PMU-only two-phase power-off sequence (embedded then outer with inter-phase
+ * delay).  Safe to call during power-on rollback before DTZPC is unlocked or
+ * when CMU_G3D must not be touched.  Sets *emb_off once embedded G3D status
+ * clears.
  */
 static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 					bool *emb_off)
@@ -669,14 +708,6 @@ static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 	start = ktime_get();
 	if (capture_entry)
 		exynos9820_g3d_pmu_read_snap(pd, &entry_snap);
-
-	ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_OUT,
-				 PMU_EMBEDDED_G3D_OUT_EN, 0);
-	if (ret) {
-		fail_step = "fail-out";
-		goto err_telemetry;
-	}
-	usleep_range(PMU_PD_OFF_DELAY_US_MIN, PMU_PD_OFF_DELAY_US_MAX);
 
 	ret = exynos9820_g3d_pmu_set_cfg(pd, PMU_EMBEDDED_G3D_CONFIGURATION,
 					 PMU_EMBEDDED_G3D_STATUS, false);
@@ -736,19 +767,19 @@ static void exynos9820_g3d_power_off_rollback(struct exynos9820_g3d_pd *pd,
 	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_STATUS, &emb_status);
 	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_OUT, &emb_out);
 
-	ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_OUT,
-				 PMU_EMBEDDED_G3D_OUT_EN,
-				 PMU_EMBEDDED_G3D_OUT_EN);
-	if (ret) {
-		dev_err_ratelimited(pd->dev,
-				    "G3D power-off failed (%d, outer=0x%x emb=0x%x out=0x%x) and OUT restore failed: %d\n",
-				    off_ret, outer_status, emb_status, emb_out,
-				    ret);
-		return;
-	}
-	usleep_range(250, 300);
-
 	if (emb_off) {
+		ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_OUT,
+					 PMU_EMBEDDED_G3D_OUT_EN,
+					 PMU_EMBEDDED_G3D_OUT_EN);
+		if (ret) {
+			dev_err_ratelimited(pd->dev,
+					    "G3D power-off failed (%d, outer=0x%x emb=0x%x out=0x%x) and OUT restore failed: %d\n",
+					    off_ret, outer_status, emb_status,
+					    emb_out, ret);
+			return;
+		}
+		usleep_range(250, 300);
+
 		ret = exynos9820_g3d_pmu_set_cfg(pd, PMU_G3D_CONFIGURATION,
 						 PMU_G3D_STATUS, true);
 		if (ret) {
@@ -922,12 +953,6 @@ static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
 		if (ret)
 			goto err_pll;
 		if (outer_status & PMU_LOCAL_PWR_CFG) {
-			ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_OUT,
-						 PMU_EMBEDDED_G3D_OUT_EN, 0);
-			if (ret)
-				goto err_pll;
-			usleep_range(PMU_PD_OFF_DELAY_US_MIN,
-				     PMU_PD_OFF_DELAY_US_MAX);
 			ret = exynos9820_g3d_pmu_set_cfg(pd,
 							 PMU_G3D_CONFIGURATION,
 							 PMU_G3D_STATUS, false);
