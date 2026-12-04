@@ -229,11 +229,10 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 	/*
 	 * Fall back to WFI when a CPU_PM_ENTER notifier vetoes deeper idle
 	 * (e.g. Exynos9820 C2 group exclusion or s2idle sys_insuspend).
+	 * RCU idle was already entered by cpuidle_enter_state().
 	 */
 	if (cpu_pm_enter()) {
-		ct_cpuidle_enter();
 		cpu_do_idle();
-		ct_cpuidle_exit();
 		return 0;
 	}
 
