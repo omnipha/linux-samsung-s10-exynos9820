@@ -109,6 +109,33 @@ static const char *exynos_get_domain_name(struct device *dev,
 	return devm_kstrdup_const(dev, name, GFP_KERNEL);
 }
 
+static bool exynos_pd_should_keep_on(struct device_node *np)
+{
+	struct resource res;
+
+	if (!of_device_is_compatible(np, "samsung,exynos9820-pd") ||
+	    of_address_to_resource(np, 0, &res))
+		return false;
+
+	if (IS_ENABLED(CONFIG_SND_SOC_S10_ABOX_SESSION) &&
+	    of_machine_is_compatible("samsung,beyond2lte") &&
+	    res.start == 0x15861900)
+		return true;
+
+	/*
+	 * Mainline exynos-pd does not save/restore the ISPPRE CMU across a
+	 * power cycle; keep ISPPRE on across s2idle too while s10-isppre-hold
+	 * is in use, otherwise camera capture after resume aborts on 0x17000000.
+	 */
+	if (IS_ENABLED(CONFIG_S10_ISPPRE_HOLD) &&
+	    (of_machine_is_compatible("samsung,beyond2lte") ||
+	     of_machine_is_compatible("samsung,beyond1lte")) &&
+	    res.start == 0x15862500)
+		return true;
+
+	return false;
+}
+
 static int exynos_pd_probe(struct platform_device *pdev)
 {
 	const struct exynos_pm_domain_config *pm_domain_cfg;
@@ -147,24 +174,17 @@ static int exynos_pd_probe(struct platform_device *pdev)
 
 	on = readl_relaxed(pd->base + 0x4) & pd->local_pwr_cfg;
 
-	if (IS_ENABLED(CONFIG_SND_SOC_S10_ABOX_SESSION) &&
-	    of_machine_is_compatible("samsung,beyond2lte") &&
-	    of_device_is_compatible(np, "samsung,exynos9820-pd")) {
-		struct resource res;
-
-		if (!of_address_to_resource(np, 0, &res) &&
-		    res.start == 0x15861900) {
-			if (!on) {
-				ret = exynos_pd_power_on(&pd->pd);
-				if (ret) {
-					iounmap(pd->base);
-					return ret;
-				}
-				on = true;
+	if (exynos_pd_should_keep_on(np)) {
+		if (!on) {
+			ret = exynos_pd_power_on(&pd->pd);
+			if (ret) {
+				iounmap(pd->base);
+				return ret;
 			}
-			pd->pd.flags |= GENPD_FLAG_ALWAYS_ON;
-			guarded = true;
+			on = true;
 		}
+		pd->pd.flags |= GENPD_FLAG_ALWAYS_ON;
+		guarded = true;
 	}
 
 	ret = pm_genpd_init(&pd->pd, NULL, !on);
