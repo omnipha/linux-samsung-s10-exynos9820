@@ -28,6 +28,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -218,6 +219,8 @@ struct max77705_usbc {
 	struct mutex lock;
 	struct completion cmd_done;
 	bool irq_ready;
+	bool suspended;
+	bool resync;
 
 	/* events queued by the handler, consumed in order by the work */
 	spinlock_t ev_lock;
@@ -562,7 +565,7 @@ static void max77705_usbc_vbus_work(struct work_struct *work)
 					       struct max77705_usbc, vbus_work);
 
 	mutex_lock(&u->lock);
-	if (u->ccstat == MAX77705_CC_SOURCE && !u->halted &&
+	if (!u->suspended && u->ccstat == MAX77705_CC_SOURCE && !u->halted &&
 	    max77705_usbc_vbus_set(u, true)) {
 		if (++u->vbus_retries < MAX77705_VBUS_RETRIES)
 			queue_delayed_work(u->wq, &u->vbus_work,
@@ -945,8 +948,17 @@ static void max77705_usbc_pd_ready(struct max77705_usbc *u)
 		return;
 
 	if (regmap_read(u->regmap, MAX77705_PD_STATUS1, &pd_status1) ||
-	    !(pd_status1 & MAX77705_PD_PSRDY_STAT))
+	    !(pd_status1 & MAX77705_PD_PSRDY_STAT)) {
+		if (u->pd_contract) {
+			max77705_usbc_pd_reset(u);
+			typec_set_pwr_opmode(u->port,
+					     max77705_usbc_opmode(u->cc_status0));
+			max77705_usbc_apply_cc_ilim(u);
+			u->voltage_uv = 5000000;
+			power_supply_changed(u->psy);
+		}
 		return;
+	}
 
 	ret = max77705_usbc_read_srccaps(u);
 	if (ret || !u->sel_pos)
@@ -990,7 +1002,8 @@ static void max77705_usbc_pd_retry_work(struct work_struct *work)
 					       struct max77705_usbc, pd_retry_work);
 
 	mutex_lock(&u->lock);
-	max77705_usbc_pd_request(u);
+	if (!u->suspended)
+		max77705_usbc_pd_request(u);
 	mutex_unlock(&u->lock);
 }
 
@@ -1276,7 +1289,7 @@ static void max77705_usbc_recover_work(struct work_struct *work)
 	struct max77705_usbc_ev ev = { };
 
 	mutex_lock(&u->lock);
-	if (u->halted) {
+	if (!u->suspended && u->halted) {
 		max77705_usbc_recover(u, "held after resets");
 		/* Pick up whatever is attached now. */
 		max77705_usbc_handle_ev(u, &ev);
@@ -1288,10 +1301,17 @@ static void max77705_usbc_work(struct work_struct *work)
 {
 	struct max77705_usbc *u = container_of(work, struct max77705_usbc, work);
 	struct max77705_usbc_ev ev;
-	bool overflow, reset_lost, got, any = false;
+	bool overflow, reset_lost, resync, got, any = false;
 	unsigned long flags;
 
 	mutex_lock(&u->lock);
+	if (u->suspended) {
+		mutex_unlock(&u->lock);
+		return;
+	}
+
+	resync = u->resync;
+	u->resync = false;
 
 	for (;;) {
 		spin_lock_irqsave(&u->ev_lock, flags);
@@ -1321,13 +1341,22 @@ static void max77705_usbc_work(struct work_struct *work)
 	}
 
 	/*
-	 * The first run after probe, an overflow and a recovery resync from
-	 * levels; the PD handlers are idempotent.
+	 * The first run after probe, an overflow, a resume resync and a
+	 * recovery resync from levels; the PD handlers are idempotent.
 	 */
-	if (!any || overflow) {
+	if (!any || overflow || resync) {
 		memset(&ev, 0, sizeof(ev));
+		if (resync)
+			ev.pd = MAX77705_PD_DATAROLE | MAX77705_PD_PSRDY;
 		max77705_usbc_handle_ev(u, &ev);
 	}
+
+	if (resync && u->ccstat == MAX77705_CC_SOURCE && !u->vbus_on && !u->halted)
+		max77705_usbc_vbus_source(u, 0);
+
+	if (resync && u->halted)
+		queue_delayed_work(u->wq, &u->recover_work,
+				   msecs_to_jiffies(MAX77705_RECOVERY_WINDOW_MS));
 
 	mutex_unlock(&u->lock);
 }
@@ -1513,6 +1542,7 @@ static int max77705_usbc_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	u->dev = dev;
+	i2c_set_clientdata(client, u);
 	mutex_init(&u->lock);
 	spin_lock_init(&u->ev_lock);
 	init_completion(&u->cmd_done);
@@ -1534,7 +1564,7 @@ static int max77705_usbc_probe(struct i2c_client *client)
 
 	dev_info(dev, "CCIC hw 0x%02x fw %02X.%02X\n", rev[0], rev[1], rev[2] & 0x7);
 
-	u->wq = devm_alloc_ordered_workqueue(dev, "%s", 0, dev_name(dev));
+	u->wq = devm_alloc_ordered_workqueue(dev, "%s", WQ_FREEZABLE, dev_name(dev));
 	if (!u->wq)
 		return -ENOMEM;
 
@@ -1654,6 +1684,40 @@ err_put_connector:
 	return ret;
 }
 
+static int max77705_usbc_suspend(struct device *dev)
+{
+	struct max77705_usbc *u = dev_get_drvdata(dev);
+
+	mutex_lock(&u->lock);
+	u->suspended = true;
+	mutex_unlock(&u->lock);
+
+	cancel_work_sync(&u->work);
+	cancel_delayed_work_sync(&u->pd_retry_work);
+	cancel_delayed_work_sync(&u->vbus_work);
+	cancel_delayed_work_sync(&u->recover_work);
+
+	return 0;
+}
+
+static int max77705_usbc_resume(struct device *dev)
+{
+	struct max77705_usbc *u = dev_get_drvdata(dev);
+
+	mutex_lock(&u->lock);
+	u->suspended = false;
+	u->resync = true;
+	mutex_unlock(&u->lock);
+
+	queue_work(u->wq, &u->work);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(max77705_usbc_pm_ops,
+				max77705_usbc_suspend,
+				max77705_usbc_resume);
+
 static const struct of_device_id max77705_usbc_of_match[] = {
 	{ .compatible = "maxim,max77705-usbc" },
 	{ }
@@ -1664,6 +1728,7 @@ static struct i2c_driver max77705_usbc_driver = {
 	.driver = {
 		.name = "max77705-usbc",
 		.of_match_table = max77705_usbc_of_match,
+		.pm = pm_sleep_ptr(&max77705_usbc_pm_ops),
 	},
 	.probe = max77705_usbc_probe,
 };
