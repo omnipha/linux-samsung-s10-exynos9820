@@ -176,17 +176,11 @@ static int ak7374_power_on(struct device *dev)
 	u8 id;
 	int ret;
 
-	ret = ak7374_bus_pins(vcm, true);
-	if (ret)
-		return ret;
-
-	/* Enable bus pull-up I/O rail before bringing up VCM actuator power. */
+	/* Power bus pull-up and VCM supply before switching pins out of idle. */
 	if (vcm->vddio) {
 		ret = regulator_enable(vcm->vddio);
-		if (ret) {
-			ak7374_bus_pins(vcm, false);
+		if (ret)
 			return ret;
-		}
 		usleep_range(1000, 1500);
 	}
 
@@ -194,7 +188,14 @@ static int ak7374_power_on(struct device *dev)
 	if (ret) {
 		if (vcm->vddio)
 			regulator_disable(vcm->vddio);
-		ak7374_bus_pins(vcm, false);
+		return ret;
+	}
+
+	ret = ak7374_bus_pins(vcm, true);
+	if (ret) {
+		regulator_disable(vcm->vdd);
+		if (vcm->vddio)
+			regulator_disable(vcm->vddio);
 		return ret;
 	}
 	usleep_range(AK7374_POWER_DELAY_US, AK7374_POWER_DELAY_US + 500);
@@ -231,10 +232,10 @@ static int ak7374_power_off(struct device *dev)
 			dev_err(dev, "standby write failed: %d\n", ret);
 		vcm->active = false;
 	}
+	ak7374_bus_pins(vcm, false);
 	regulator_disable(vcm->vdd);
 	if (vcm->vddio)
 		regulator_disable(vcm->vddio);
-	ak7374_bus_pins(vcm, false);
 	return 0;
 }
 

@@ -342,10 +342,25 @@ static void score_frame_roi(const uint16_t *pix, unsigned int w, unsigned int h,
 static int grab_settled_frame(int vid_fd, struct mmap_buf *bufs, unsigned int bufcount,
 			      unsigned int discard, void **out_ptr, size_t *out_bytes)
 {
-	unsigned int n, total = discard + 1;
+	unsigned int n, total = discard + 1, drained = 0;
 	int last_idx = -1;
 
-	(void)bufcount;
+	/* Flush frames already completed before/during lens settling. */
+	while (drained < bufcount * 2) {
+		struct v4l2_buffer buf;
+
+		memset(&buf, 0, sizeof(buf));
+		buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+		buf.memory = V4L2_MEMORY_MMAP;
+		if (ioctl(vid_fd, VIDIOC_DQBUF, &buf) < 0) {
+			if (errno == EAGAIN)
+				break;
+			return -1;
+		}
+		if (ioctl(vid_fd, VIDIOC_QBUF, &buf) < 0)
+			return -1;
+		drained++;
+	}
 
 	for (n = 0; n < total; n++) {
 		struct v4l2_buffer buf;
