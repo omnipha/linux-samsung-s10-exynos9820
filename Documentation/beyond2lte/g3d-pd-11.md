@@ -1,6 +1,6 @@
 # Issue #11 — Exynos 9820 G3D Power Domain (`samsung,exynos9820-g3d-pd`)
 
-Status: **driver, DT binding, and DT wiring ported and compile/DTB-verified; initial one-shot runtime-PM measurement on SM-G975F (`beyond2lte`) FAILED (§8); round-1 fix fixed the power-off but the GPU died on the first wake (§9.4, FAILED); round-2 fix (PR #164) restores the saved CMU state on wake — measured on hardware: GPU fully functional (67–69 fps, job IRQs every cycle, devfreq scales to 433 MHz, 0 faults), but a single `power_off` succeeded once and all later runtime power-offs time out `-110` with the rollback keeping the GPU running (§9.5, PARTIAL: wake fixed, power gating still not closing); round-3 fix (PR #166) bounds the failing retries and keeps the GPU fully functional (68–71 fps, 10/10 cycles, 0 faults), but only one real power-off per boot still succeeds, so runtime power gating of G3D remains open (§9.6, PARTIAL); round-4 fix (PR #168) pins the domain always-on after 2 honest -110s with the GPU fully functional (69.7-70.6 fps, 0 faults) - no runtime power-off ever reaches outer=0x0 (§9.7, PARTIAL); round-5 fix (PR #170, full QCH/PCH + SYSREG save) **regressed to a synchronous external abort at boot and wedged the GPU runtime PM** (§9.8, FAILED, reverted by PR #171); round-6 fix (PR #173) kept the GPU fully functional across a 36 h one-shot but the post-wake power_off still times out (§9.9, PARTIAL); round-8 PMU telemetry (PR #176) measured the stalling PMU input on the embedded G3D block: `0x2108=0x15` (states bit 2) and `0x2124=0x40` (IN bit 6) never clear while the working boot off shows `0x2108=0x10 0x2124=0x0` (§9.10, PARTIAL)**.
+Status: **FIXED & VERIFIED (Round 12, PR #185 -> `main` `1439f92d0`)**. Boot-time and runtime post-wake `power_off` both reach `outer=0x0 embedded=0x0 out=0x8` cleanly (`272 us` / `316 us`), and 10/10 idle -> render -> idle cycles pass with `0` faults, `0` DTZPC SMC failures, and `G3D` `off-0` (`Usage=33, Rejected=0` in `pm_genpd`) (§9.14). Earlier history: initial measurement FAILED (§8); round 1 fixed power-off but GPU died on wake (§9.4); round 2 fixed wake via saved CMU (§9.5); rounds 3–11 bounded retries, pinned always-on on `-110`, and diagnosed the post-wake stall on `0x2124` bit 6 (§9.6–§9.13).
 
 ## 8. One-Shot Verdict 2026-12-02 (Measured on `7.2.0-rc2-g22a55868e6db`)
 
@@ -390,6 +390,35 @@ loader restored after the measurement: `pmos-mb007.conf` removed
 (exactly 3 entries: prod `84a2f739` default, `4335ac7b` fallback,
 safemode; `ubootefi.var == .orig`), `s10-g3d-pd-measure.service`
 disabled; return timer reboots to prod; this kernel stays one-shot only.
+
+## 9.14 Round 12: embedded CMU options/QCHs + DTZPC save — verdict FIXED (2026-12-04)
+
+Round 12 (`5f4acf9f9`, PR #185, squash-merged into `main` as `1439f92d0`)
+closed the remaining deltas against Samsung's Exynos 9820 OSS
+(`flexpmu_cal_local_exynos9820.h`, `cmucal-sfr.c`, `pmucal_local.c`,
+`exynos-el3_mon.c`):
+
+1. Save and restore `CMU_EMBEDDED_G3D_CONTROLLER_OPTION` (`0x0804`),
+   `CMU_G3D_SHORTSTOP` (`0x0820`), `CMU_G3D_CLKDIV2PH` (`0x0824`), user-mux
+   CON2 (`0x0108`/`0x0128`/`0x0148`), and the full `CMU_QCH_*` bank
+   (`0x301c..0x306c`) inside the gates-open window, and enable
+   `CMU_OPT_GLOBAL_EN_AUTO_GATING` in `0x0804` inside `cmu_park()` and
+   `cmu_setup()`.
+2. Call `exynos9820_g3d_dtzpc_save()` (`SMC_CMD_PREPARE_PD_ONOFF` `0x82000410`,
+   `EXYNOS_GET_IN_PD_DOWN` = `0`, `0x18410204`, group `2`) before clearing
+   `PMU_EMBEDDED_G3D_CONFIGURATION` (`0x2100 = 0`), with matching
+   `exynos9820_g3d_dtzpc_unlock()` on rollback.
+
+Measured on `beyond2lte` (`mb007`, one-shot `7.2.0-rc2-g5f4acf9f9bdf`,
+`boot_id 89e4d21f-10be-4fc7-9a94-af3c23cd9606`, `s10-g3d-pd-measure.sh`
+`2026-12-04T13:10:18Z–13:11:40Z`, 10 idle->render->idle cycles):
+
+- **Boot & wake clean:** probe at `0.141015 s` (`boot state=on, outer=0x1 embedded=0x1 out=0x24`); boot `power_off` at `2.380863–2.387640 s` (`entry-ok ret=0 retries=0 elapsed=272us`, `outer=0x0 embedded=0x0 out=0x8`); first wake at `11.600462 s` (`powered on via saved CMU`, `first-wake ret=0`).
+- **Post-wake `power_off` FIXED:** first post-wake `power_off` at `11.662222–11.662246 s` completed in `316 us` (`post-wake-entry-ok ret=0 retries=0`, `emb[0x2104=0x1 0x2108=0x10 0x2120=0x24 0x2124=0x0]`) to **`G3D domain powered off (outer=0x0 embedded=0x0 out=0x8)`** — zero `-110` timeouts and zero `pinning domain always-on`.
+- **10/10 runtime-PM cycles PASS:** every cycle `rc=0`, `idle_status=suspended` and `after_status=suspended`, `susp_time` rose `115760 -> 170555` ms and `act_time` `5094 -> 24413` ms, `irq_delta` `277–283`, renderer `68.3–70.1` fps, devfreq `156 <-> 200..433 MHz`, `dtzpc_smc_failed: 0`, `oops_bug_panic: 0`, `gpu_faults: 0`, `panfrost_lines: 0`.
+- **Post-run `pm_genpd/G3D` summary:** `current_state=off-0`, `active_time=28879 ms`, `total_idle_time=198052 ms`, `idle_states S0 Usage=33 Rejected=0`, `18500000.gpu` `suspended`.
+
+**Issue #11 done-when MET.** Log copies saved in `/home/user/g3d-pd-11-round12-5f4acf9f9/` (`dmesg.txt`, `g3d-pd-11.log`).
 
 ## 10. Measurement tooling: shutdown safety (2026-12-04)
 
