@@ -471,6 +471,36 @@ static const struct regmap_config s2mps19_regmap_config_pmic = {
 	.cache_type = REGCACHE_FLAT,
 };
 
+static const struct regmap_range s2mps19_rtc_registers[] = {
+	regmap_reg_range(0x00, 0x1a), /* All RTC registers */
+};
+
+static const struct regmap_range s2mps19_rtc_volatile_registers[] = {
+	regmap_reg_range(0x02, 0x02), /* RTC_UPDATE */
+	regmap_reg_range(0x04, 0x0b), /* MSEC / Time / date */
+};
+
+static const struct regmap_access_table s2mps19_rtc_rd_table = {
+	.yes_ranges = s2mps19_rtc_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mps19_rtc_registers),
+};
+
+static const struct regmap_access_table s2mps19_rtc_volatile_table = {
+	.yes_ranges = s2mps19_rtc_volatile_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mps19_rtc_volatile_registers),
+};
+
+static const struct regmap_config s2mps19_regmap_config_rtc = {
+	.name = "rtc",
+	.reg_bits = ACPM_ADDR_BITS,
+	.val_bits = 8,
+	.max_register = S2MPS19_RTC_OSCCTRL,
+	.rd_table = &s2mps19_rtc_rd_table,
+	.volatile_table = &s2mps19_rtc_volatile_table,
+	.num_reg_defaults_raw = S2MPS19_RTC_OSCCTRL + 1,
+	.cache_type = REGCACHE_FLAT,
+};
+
 struct sec_pmic_acpm_shared_bus_context {
 	struct acpm_handle *acpm;
 	unsigned int acpm_chan_id;
@@ -674,6 +704,7 @@ static const struct sec_pmic_acpm_platform_data s2mps19_data = {
 	.speedy_channel = 0,
 	.regmap_cfg_common = &s2mps19_regmap_config_common,
 	.regmap_cfg_pmic = &s2mps19_regmap_config_pmic,
+	.regmap_cfg_rtc = &s2mps19_regmap_config_rtc,
 };
 
 static const struct of_device_id sec_pmic_acpm_of_match[] = {
