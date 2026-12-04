@@ -150,6 +150,14 @@ from the previous pmOS initramfs (11 modules + WLAN firmware, XZ with CRC32,
 modules from this build, `depmod` run for this release). Whether the boot menu
 can be operated by key press on the S10 has not been tested.
 
+**CMA headroom for full-resolution raw camera capture:** the default
+`CONFIG_CMA_SIZE_MBYTES=60` leaves too little contiguous DMA memory for full-res
+V4L2 capture (4 `REQBUFS` buffers plus 1 CSIS scratch buffer require ~116.3 MiB
+for rear S5K2L4 `4032x3024` and ~95.2 MiB for front S5K3J1 `3648x2736`, while
+Phosh/display already consumes part of the pool). Add `cma=256M` to the kernel
+`options` line in the systemd-boot entry when capturing full-resolution raw
+frames (binned modes `2016x1512` / `1824x1368` need ~29 MiB / ~23.8 MiB).
+
 Stage modules (safe, does not change the boot selection):
 
 ```sh
