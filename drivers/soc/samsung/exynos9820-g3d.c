@@ -203,6 +203,7 @@ struct exynos9820_g3d_pd {
 	bool logged_first_on;
 	bool logged_post_wake_off;
 	bool logged_pmu_off_entry;
+	bool logged_pmu_post_wake_entry;
 	bool off_failed;
 };
 
@@ -633,13 +634,14 @@ static void exynos9820_g3d_pmu_read_snap(struct exynos9820_g3d_pd *pd,
 }
 
 static void exynos9820_g3d_pmu_log_telemetry(struct exynos9820_g3d_pd *pd,
+					     const char *phase,
 					     const char *step, int ret,
 					     s64 elapsed_us,
 					     const struct exynos9820_g3d_pmu_snap *s)
 {
 	dev_warn(pd->dev,
-		 "%s pmu_off %s (ret=%d retries=%u elapsed=%lldus): g3d[0x2384=0x%x 0x2388=0x%x 0x23a4=0x%x] emb[0x2104=0x%x 0x2108=0x%x 0x2120=0x%x 0x2124=0x%x]\n",
-		 pd->genpd.name, step, ret, pd->off_failures, elapsed_us,
+		 "%s %s %s (ret=%d retries=%u elapsed=%lldus): g3d[0x2384=0x%x 0x2388=0x%x 0x23a4=0x%x] emb[0x2104=0x%x 0x2108=0x%x 0x2120=0x%x 0x2124=0x%x]\n",
+		 pd->genpd.name, phase, step, ret, pd->off_failures, elapsed_us,
 		 s->outer_status, s->outer_states, s->outer_in,
 		 s->emb_status, s->emb_states, s->emb_out, s->emb_in);
 }
@@ -653,8 +655,10 @@ static void exynos9820_g3d_pmu_log_telemetry(struct exynos9820_g3d_pd *pd,
 static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 					bool *emb_off)
 {
+	struct exynos9820_g3d_pmu_snap entry_snap = { };
 	struct exynos9820_g3d_pmu_snap snap;
-	bool capture_entry = !pd->logged_pmu_off_entry;
+	bool post_wake = pd->logged_first_on && !pd->logged_pmu_post_wake_entry;
+	bool capture_entry = !pd->logged_pmu_off_entry || post_wake;
 	const char *fail_step;
 	ktime_t start;
 	int ret;
@@ -664,7 +668,7 @@ static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 
 	start = ktime_get();
 	if (capture_entry)
-		exynos9820_g3d_pmu_read_snap(pd, &snap);
+		exynos9820_g3d_pmu_read_snap(pd, &entry_snap);
 
 	ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_OUT,
 				 PMU_EMBEDDED_G3D_OUT_EN, 0);
@@ -692,18 +696,30 @@ static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 		goto err_telemetry;
 	}
 
-	if (capture_entry) {
+	if (!pd->logged_pmu_off_entry) {
 		pd->logged_pmu_off_entry = true;
-		exynos9820_g3d_pmu_log_telemetry(pd, "entry-ok", 0,
+		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off", "entry-ok", 0,
 						 ktime_us_delta(ktime_get(), start),
-						 &snap);
+						 &entry_snap);
+	} else if (post_wake) {
+		pd->logged_pmu_post_wake_entry = true;
+		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off",
+						 "post-wake-entry-ok", 0,
+						 ktime_us_delta(ktime_get(), start),
+						 &entry_snap);
 	}
 
 	return 0;
 
 err_telemetry:
+	if (post_wake) {
+		pd->logged_pmu_post_wake_entry = true;
+		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off",
+						 "post-wake-entry", 0, 0,
+						 &entry_snap);
+	}
 	exynos9820_g3d_pmu_read_snap(pd, &snap);
-	exynos9820_g3d_pmu_log_telemetry(pd, fail_step, ret,
+	exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off", fail_step, ret,
 					 ktime_us_delta(ktime_get(), start),
 					 &snap);
 	return ret;
@@ -967,14 +983,19 @@ static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
 	exynos9820_g3d_dump(pd);
 	clk_src = pd->cmu_save.valid ? "saved CMU" : "G3D_SWITCH";
 	if (!pd->logged_first_on) {
+		struct exynos9820_g3d_pmu_snap snap;
+
 		pd->logged_first_on = true;
-		regmap_read(pd->pmu, PMU_G3D_STATUS, &outer_status);
-		regmap_read(pd->pmu, PMU_EMBEDDED_G3D_STATUS, &emb_status);
-		regmap_read(pd->pmu, PMU_EMBEDDED_G3D_OUT, &emb_out);
+		exynos9820_g3d_pmu_read_snap(pd, &snap);
+		outer_status = snap.outer_status;
+		emb_status = snap.emb_status;
+		emb_out = snap.emb_out;
 		dev_info(pd->dev,
 			 "%s domain powered on via %s (outer=0x%x embedded=0x%x out=0x%x)\n",
 			 pd->genpd.name, clk_src, outer_status, emb_status,
 			 emb_out);
+		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_on", "first-wake",
+						 0, 0, &snap);
 	} else {
 		dev_dbg(pd->dev, "%s domain powered on via %s\n",
 			pd->genpd.name, clk_src);
