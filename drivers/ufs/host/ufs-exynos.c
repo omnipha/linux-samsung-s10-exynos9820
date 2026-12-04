@@ -288,6 +288,11 @@ static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
 static int exynos9820_ufs_drv_init(struct exynos_ufs *ufs)
 {
 	ufs->pclk_avail_max = 333125000;
+	/*
+	 * System PM powers off ufs-vcc and isolates the UFS PHY; reset and
+	 * re-establish the link cleanly on system resume.
+	 */
+	ufs->hba->spm_lvl = UFS_PM_LVL_5;
 
 	exynos_ufs_disable_auto_ctrl_hcc(ufs);
 	exynos_ufs_ungate_clks(ufs);
@@ -2049,6 +2054,8 @@ static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	if (!ufshcd_is_link_active(hba))
 		phy_power_on(ufs->phy);
 
+	/* sysreg shareability is lost across SoC sleep */
+	exynos_ufs_shareability(ufs);
 	exynos_ufs_config_smu(ufs);
 	exynos_ufs_fmp_resume(hba);
 	return 0;
@@ -2447,7 +2454,8 @@ static const struct exynos_ufs_drv_data exynos9820_ufs_drvs = {
 				  UFSHCI_QUIRK_SKIP_MANUAL_WB_FLUSH_CTRL |
 				  UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING |
 				  UFSHCD_QUIRK_BROKEN_CRYPTO_ENABLE |
-				  UFSHCD_QUIRK_BROKEN_INTR_AGGR,
+				  UFSHCD_QUIRK_BROKEN_INTR_AGGR |
+				  UFSHCD_QUIRK_VCC_ON_DELAY,
 	.opts			= EXYNOS_UFS_OPT_SKIP_CONFIG_PHY_ATTR |
 				  EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL |
 				  EXYNOS_UFS_OPT_UFSPR_SECURE |

@@ -557,10 +557,25 @@ static int s6sy761_suspend(struct device *dev)
 static int s6sy761_resume(struct device *dev)
 {
 	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+	int ret;
+
+	ret = s6sy761_power_on(sdata);
+	if (ret)
+		return ret;
+
+	mutex_lock(&sdata->input->mutex);
+	if (input_device_enabled(sdata->input))
+		ret = s6sy761_input_open(sdata->input);
+	mutex_unlock(&sdata->input->mutex);
+	if (ret) {
+		regulator_bulk_disable(ARRAY_SIZE(sdata->regulators),
+				       sdata->regulators);
+		return ret;
+	}
 
 	enable_irq(sdata->client->irq);
 
-	return s6sy761_power_on(sdata);
+	return 0;
 }
 
 static const struct dev_pm_ops s6sy761_pm_ops = {
