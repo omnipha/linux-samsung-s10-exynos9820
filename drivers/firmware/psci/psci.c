@@ -18,6 +18,7 @@
 #include <linux/psci.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/suspend.h>
 
 #include <uapi/linux/psci.h>
@@ -126,8 +127,14 @@ __invoke_psci_fn_smc(unsigned long function_id,
 		     unsigned long arg2)
 {
 	struct arm_smccc_res res;
+	bool tr = (function_id == PSCI_0_2_FN64_CPU_SUSPEND && arg0 == 0x10000);
+	unsigned int cpu = tr ? raw_smp_processor_id() : 0;
 
+	if (tr)
+		s10c2_trace_mark(cpu, 6, 0, (u32)arg1);
 	arm_smccc_smc(function_id, arg0, arg1, arg2, 0, 0, 0, 0, &res);
+	if (tr)
+		s10c2_trace_mark(cpu, 7, 0, (u32)res.a0);
 	return res.a0;
 }
 

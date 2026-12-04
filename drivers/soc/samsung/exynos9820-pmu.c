@@ -7,7 +7,10 @@
 
 #include <linux/array_size.h>
 #include <linux/bits.h>
+#include <linux/debugfs.h>
+#include <linux/ktime.h>
 #include <linux/regmap.h>
+#include <linux/seq_file.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 
@@ -39,6 +42,103 @@ static const u32 exynos9820_cpu_int_en[] = {
  */
 static const u8 exynos9820_c2_group[] = { 0, 1, 0, 1, 0, 1, 1, 2 };
 static int exynos9820_c2_group_owner[3] = { -1, -1, -1 };
+
+struct s10c2_trace_cpu {
+	u64 enter_seq;
+	u64 exit_seq;
+	u64 enter_ns;
+	u64 exit_ns;
+	u32 stage;
+	int last_ret;
+	u32 last_val;
+	u32 smc_abort_cnt;
+	u32 veto_cnt;
+	u32 enter_ok_cnt;
+};
+
+static struct s10c2_trace_cpu s10c2_trace[8];
+
+void s10c2_trace_mark(unsigned int cpu, u32 stage, int ret, u32 val)
+{
+	struct s10c2_trace_cpu *t;
+
+	if (cpu >= ARRAY_SIZE(s10c2_trace))
+		return;
+	t = &s10c2_trace[cpu];
+	if (stage == 1) {
+		WRITE_ONCE(t->enter_seq, t->enter_seq + 1);
+		WRITE_ONCE(t->enter_ns, ktime_get_mono_fast_ns());
+	} else if (stage == 11) {
+		WRITE_ONCE(t->exit_seq, t->exit_seq + 1);
+		WRITE_ONCE(t->exit_ns, ktime_get_mono_fast_ns());
+		if (!ret)
+			WRITE_ONCE(t->enter_ok_cnt, t->enter_ok_cnt + 1);
+	} else if (stage == 4) {
+		WRITE_ONCE(t->veto_cnt, t->veto_cnt + 1);
+	} else if (stage == 7 && val != 0) {
+		WRITE_ONCE(t->smc_abort_cnt, t->smc_abort_cnt + 1);
+	}
+	WRITE_ONCE(t->last_ret, ret);
+	WRITE_ONCE(t->last_val, val);
+	WRITE_ONCE(t->stage, stage);
+	smp_wmb();
+}
+EXPORT_SYMBOL_GPL(s10c2_trace_mark);
+
+static int s10c2_trace_show(struct seq_file *m, void *v)
+{
+	static const u32 st_reg[8] = {
+		0x1004, 0x1084, 0x1104, 0x1184,
+		0x1304, 0x1384, 0x1504, 0x1584
+	};
+	int i;
+
+	seq_printf(m, "now_ns=%llu grp_owner=[%d,%d,%d]\n",
+		   ktime_get_mono_fast_ns(),
+		   READ_ONCE(exynos9820_c2_group_owner[0]),
+		   READ_ONCE(exynos9820_c2_group_owner[1]),
+		   READ_ONCE(exynos9820_c2_group_owner[2]));
+	if (pmu_base_addr && pmu_intr_base_addr) {
+		seq_printf(m, "pmu g2_en=%#x g1_up=%#x g2_up=%#x cl0_noncpu=%#x cl2_noncpu=%#x\n",
+			   readl_relaxed(pmu_intr_base_addr + EXYNOS_GRP2_INTR_BID_ENABLE),
+			   readl_relaxed(pmu_intr_base_addr + EXYNOS_GRP1_INTR_BID_UPEND),
+			   readl_relaxed(pmu_intr_base_addr + EXYNOS_GRP2_INTR_BID_UPEND),
+			   readl_relaxed(pmu_base_addr + 0x1204),
+			   readl_relaxed(pmu_base_addr + 0x1604));
+	}
+	for (i = 0; i < 8; i++) {
+		struct s10c2_trace_cpu t;
+		u32 inf = 0, st = 0, ien = 0;
+
+		t.stage = READ_ONCE(s10c2_trace[i].stage);
+		t.enter_seq = READ_ONCE(s10c2_trace[i].enter_seq);
+		t.exit_seq = READ_ONCE(s10c2_trace[i].exit_seq);
+		t.enter_ns = READ_ONCE(s10c2_trace[i].enter_ns);
+		t.exit_ns = READ_ONCE(s10c2_trace[i].exit_ns);
+		t.last_ret = READ_ONCE(s10c2_trace[i].last_ret);
+		t.last_val = READ_ONCE(s10c2_trace[i].last_val);
+		t.smc_abort_cnt = READ_ONCE(s10c2_trace[i].smc_abort_cnt);
+		t.veto_cnt = READ_ONCE(s10c2_trace[i].veto_cnt);
+		t.enter_ok_cnt = READ_ONCE(s10c2_trace[i].enter_ok_cnt);
+		if (pmu_base_addr) {
+			inf = readl_relaxed(pmu_base_addr + GS101_CPU_INFORM(i));
+			st = readl_relaxed(pmu_base_addr + st_reg[i]);
+			ien = readl_relaxed(pmu_base_addr + exynos9820_cpu_int_en[i]);
+		}
+		seq_printf(m, "cpu%d: stg=%u enq=%llu exq=%llu ok=%u ab=%u vt=%u ret=%d val=%#x ens=%llu xns=%llu inf=%#x st=%#x ien=%#x\n",
+			   i, t.stage, t.enter_seq, t.exit_seq,
+			   t.enter_ok_cnt, t.smc_abort_cnt, t.veto_cnt,
+			   t.last_ret, t.last_val, t.enter_ns, t.exit_ns,
+			   inf, st, ien);
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(s10c2_trace);
+
+static void exynos9820_pmu_init(void)
+{
+	debugfs_create_file("s10c2_trace", 0444, NULL, NULL, &s10c2_trace_fops);
+}
 
 static int exynos9820_clear_pending(struct exynos_pmu_context *ctx,
 				    unsigned int status_reg,
@@ -123,6 +223,7 @@ static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *ctx,
 			return -EBUSY;
 		exynos9820_c2_group_owner[regs.group] = cpu;
 	}
+	s10c2_trace_mark(cpu, 2, 0, regs.inform);
 
 	ret = regmap_write(ctx->pmureg, regs.inform, CPU_INFORM_C2);
 	if (ret)
@@ -141,8 +242,10 @@ static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *ctx,
 	if (ret)
 		goto restore;
 	ret = regmap_update_bits(ctx->pmureg, regs.int_en, BIT(3), BIT(3));
-	if (!ret)
+	if (!ret) {
+		s10c2_trace_mark(cpu, 3, 0, regs.int_en);
 		return 0;
+	}
 
 restore:
 	restore_ret = exynos9820_cpu_pmu_restore(ctx, &regs);
@@ -162,11 +265,15 @@ static int exynos9820_cpu_pmu_online(struct exynos_pmu_context *ctx,
 	if (ret)
 		return ret;
 
-	return exynos9820_cpu_pmu_restore(ctx, &regs);
+	s10c2_trace_mark(cpu, 9, 0, regs.inform);
+	ret = exynos9820_cpu_pmu_restore(ctx, &regs);
+	s10c2_trace_mark(cpu, 10, ret, regs.inform);
+	return ret;
 }
 
 const struct exynos_pmu_data exynos9820_pmu_data = {
 	.pmu_cpuhp = true,
+	.pmu_init = exynos9820_pmu_init,
 	.cpu_pmu_offline = exynos9820_cpu_pmu_offline,
 	.cpu_pmu_online = exynos9820_cpu_pmu_online,
 };

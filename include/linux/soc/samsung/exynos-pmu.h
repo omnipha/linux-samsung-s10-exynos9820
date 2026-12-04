@@ -24,7 +24,9 @@ extern void exynos_sys_powerdown_conf(enum sys_powerdown mode);
 struct regmap *exynos_get_pmu_regmap(void);
 struct regmap *exynos_get_pmu_regmap_by_phandle(struct device_node *np,
 						const char *propname);
+void s10c2_trace_mark(unsigned int cpu, u32 stage, int ret, u32 val);
 #else
+static inline void s10c2_trace_mark(unsigned int cpu, u32 stage, int ret, u32 val) {}
 static inline struct regmap *exynos_get_pmu_regmap(void)
 {
 	return ERR_PTR(-ENODEV);

@@ -26,6 +26,7 @@
 #include "exynos-pmu.h"
 
 void __iomem *pmu_base_addr;
+void __iomem *pmu_intr_base_addr;
 static struct exynos_pmu_context *pmu_context;
 /* forward declaration */
 static struct platform_driver exynos_pmu_driver;
@@ -441,6 +442,7 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 		of_node_put(intr_gen_node);
 		return -ENOMEM;
 	}
+	pmu_intr_base_addr = virt_addr;
 
 	pmu_context->pmuintrgen = devm_regmap_init_mmio(dev, virt_addr,
 							&regmap_pmu_intr);

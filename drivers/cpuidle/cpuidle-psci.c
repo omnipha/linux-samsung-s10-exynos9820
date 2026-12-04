@@ -11,6 +11,7 @@
 #include <linux/cpuhotplug.h>
 #include <linux/cpu_cooling.h>
 #include <linux/cpuidle.h>
+#include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/cpumask.h>
 #include <linux/cpu_pm.h>
 #include <linux/kernel.h>
@@ -231,13 +232,19 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 	 * (e.g. Exynos9820 C2 group exclusion or s2idle sys_insuspend).
 	 * RCU idle was already entered by cpuidle_enter_state().
 	 */
-	if (cpu_pm_enter()) {
+	s10c2_trace_mark(dev->cpu, 1, 0, state[idx]);
+	ret = cpu_pm_enter();
+	if (ret) {
+		s10c2_trace_mark(dev->cpu, 4, ret, state[idx]);
 		cpu_do_idle();
 		return 0;
 	}
 
+	s10c2_trace_mark(dev->cpu, 5, 0, state[idx]);
 	ret = psci_cpu_suspend_enter(state[idx]);
+	s10c2_trace_mark(dev->cpu, 8, ret, state[idx]);
 	cpu_pm_exit();
+	s10c2_trace_mark(dev->cpu, 11, ret, state[idx]);
 
 	return ret ? -1 : idx;
 }
