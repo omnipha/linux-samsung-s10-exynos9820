@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Install beyond1lte NetworkManager Wi-Fi stability config and brcmfmac watchdog.
+
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+DESTDIR=${DESTDIR:-}
+NM_CONF_DIR="${DESTDIR}/etc/NetworkManager/conf.d"
+SBIN_DIR="${DESTDIR}/usr/local/sbin"
+SYSTEMD_DIR="${DESTDIR}/etc/systemd/system"
+DT_COMPAT="/sys/firmware/devicetree/base/compatible"
+
+FORCE=0
+NO_ENABLE=0
+
+usage() {
+	cat <<'EOF'
+Usage: install-beyond1lte-wifi-watchdog [--force] [--no-enable]
+
+Installs:
+  - 90-beyond1lte-wifi.conf          -> /etc/NetworkManager/conf.d/
+  - beyond1lte-wifi-watchdog         -> /usr/local/sbin/
+  - beyond1lte-wifi-watchdog.service -> /etc/systemd/system/
+
+Options:
+  --force      Skip samsung,beyond1lte Device Tree check
+  --no-enable  Install files without reloading/starting services
+EOF
+}
+
+for arg in "$@"; do
+	case "$arg" in
+	--force)
+		FORCE=1
+		;;
+	--no-enable)
+		NO_ENABLE=1
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown option: $arg" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if [ "$FORCE" -eq 0 ] && [ -z "$DESTDIR" ]; then
+	if [ ! -r "$DT_COMPAT" ] || ! tr '\0' '\n' < "$DT_COMPAT" | grep -qx "samsung,beyond1lte"; then
+		echo "Error: host Device Tree is not samsung,beyond1lte (pass --force to override)" >&2
+		exit 1
+	fi
+fi
+
+install -d -m 0755 "$NM_CONF_DIR" "$SBIN_DIR" "$SYSTEMD_DIR"
+install -m 0644 "$SCRIPT_DIR/90-beyond1lte-wifi.conf" \
+	"$NM_CONF_DIR/90-beyond1lte-wifi.conf"
+install -m 0755 "$SCRIPT_DIR/beyond1lte-wifi-watchdog" \
+	"$SBIN_DIR/beyond1lte-wifi-watchdog"
+install -m 0644 "$SCRIPT_DIR/beyond1lte-wifi-watchdog.service" \
+	"$SYSTEMD_DIR/beyond1lte-wifi-watchdog.service"
+
+if [ -n "$DESTDIR" ] || [ "$NO_ENABLE" -eq 1 ]; then
+	echo "Installed files to ${DESTDIR:-/} (service reload skipped)."
+	exit 0
+fi
+
+nmcli general reload conf || true
+systemctl daemon-reload
+systemctl enable --now beyond1lte-wifi-watchdog.service
+"$SBIN_DIR/beyond1lte-wifi-watchdog" --status

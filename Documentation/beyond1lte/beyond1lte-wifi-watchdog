@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""
+beyond1lte-wifi-watchdog - Reload brcmfmac on repeated scan ret=-12 stalls on
+Samsung Galaxy S10 (beyond1lte, SM-G973F).
+
+On BCM4375/5 PCIe (brcmfmac), a firmware stall stops advancing r_ptr on the
+64-entry BRCMF_H2D_MSGRING_CONTROL_SUBMIT ring. After 63 timed-out dcmds (-5),
+brcmf_msgbuf_tx_ioctl() fails with "Failed to reserve space in commonring"
+(-ENOMEM / -12) and wpa_supplicant logs CTRL-EVENT-SCAN-FAILED ret=-12.
+
+This daemon monitors the systemd journal for repeated scan -12 failures and
+cleanly reloads brcmfmac (unloading brcmfmac vendor submodules first) to recover
+wlan0 without rebooting.
+"""
+
+import argparse
+from collections import deque
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+PROG = "beyond1lte-wifi-watchdog"
+
+DEFAULT_DT_COMPAT = "/sys/firmware/devicetree/base/compatible"
+DEFAULT_PROC_MODULES = "/proc/modules"
+DEFAULT_SYSFS_NET = "/sys/class/net"
+DEFAULT_NM_CONF = "/etc/NetworkManager/conf.d/90-beyond1lte-wifi.conf"
+DEFAULT_MODPROBE = "modprobe"
+DEFAULT_JOURNALCTL = "journalctl"
+
+DEFAULT_THRESHOLD = 3
+DEFAULT_WINDOW_SEC = 180.0
+DEFAULT_COOLDOWN_SEC = 180.0
+DEFAULT_COALESCE_SEC = 1.5
+DEFAULT_SETTLE_SEC = 1.0
+DEFAULT_WAIT_IFACE_SEC = 15.0
+
+VENDOR_SUBMODULES = ("brcmfmac_wcc", "brcmfmac_bca", "brcmfmac_cyw")
+
+SCAN_ERR12_PATTERNS = (
+    re.compile(r"CTRL-EVENT-SCAN-FAILED\s+ret=-12\b"),
+    re.compile(r"brcmf_cfg80211_scan:\s+scan error\s+\(-12\)"),
+)
+SCAN_RECOVERY_PATTERNS = (
+    re.compile(r"CTRL-EVENT-SCAN-RESULTS\b"),
+    re.compile(r"CTRL-EVENT-CONNECTED\b"),
+)
+
+_STOP = False
+
+
+def _handle_signal(_signum, _frame):
+    global _STOP
+    _STOP = True
+
+
+def log(msg):
+    print(f"{PROG}: {msg}", flush=True)
+
+
+def err(msg):
+    print(f"{PROG}: ERROR: {msg}", file=sys.stderr, flush=True)
+
+
+def is_beyond1lte_dt(dt_compat_path):
+    try:
+        with open(dt_compat_path, "rb") as fh:
+            compat = fh.read().split(b"\x00")
+        return b"samsung,beyond1lte" in compat
+    except OSError:
+        return False
+
+
+def loaded_modules(proc_modules_path):
+    mods = []
+    try:
+        with open(proc_modules_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if parts:
+                    mods.append(parts[0])
+    except OSError:
+        return []
+    return mods
+
+
+def iface_exists(sysfs_net_dir, ifname="wlan0"):
+    return os.path.isdir(os.path.join(sysfs_net_dir, ifname))
+
+
+def read_iface_operstate(sysfs_net_dir, ifname="wlan0"):
+    path = os.path.join(sysfs_net_dir, ifname, "operstate")
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return "missing"
+
+
+def check_nm_conf(nm_conf_path):
+    if not os.path.isfile(nm_conf_path):
+        return "missing"
+    try:
+        with open(nm_conf_path, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.read()
+    except OSError:
+        return "unreadable"
+    has_rand = bool(re.search(r"^\s*wifi\.scan-rand-mac-address\s*=\s*(no|false|0)\s*$", content, re.M))
+    has_ps = bool(re.search(r"^\s*wifi\.powersave\s*=\s*2\s*$", content, re.M))
+    if has_rand and has_ps:
+        return "configured"
+    return "incomplete"
+
+
+class ScanStallDetector:
+    """Sliding-window detector for repeated scan ret=-12 events."""
+
+    def __init__(
+        self,
+        threshold=DEFAULT_THRESHOLD,
+        window_sec=DEFAULT_WINDOW_SEC,
+        cooldown_sec=DEFAULT_COOLDOWN_SEC,
+        coalesce_sec=DEFAULT_COALESCE_SEC,
+    ):
+        self.threshold = threshold
+        self.window_sec = window_sec
+        self.cooldown_sec = cooldown_sec
+        self.coalesce_sec = coalesce_sec
+        self.events = deque()
+        self.last_event_ts = None
+        self.last_reload_ts = None
+
+    def reset(self):
+        self.events.clear()
+        self.last_event_ts = None
+
+    def process_line(self, line, now):
+        """Process one log line at monotonic time `now`. Return True if reload needed."""
+        for pat in SCAN_RECOVERY_PATTERNS:
+            if pat.search(line):
+                self.reset()
+                return False
+
+        matched = any(pat.search(line) for pat in SCAN_ERR12_PATTERNS)
+        if not matched:
+            return False
+
+        if self.last_reload_ts is not None and (now - self.last_reload_ts) < self.cooldown_sec:
+            return False
+
+        # Coalesce kernel + wpa_supplicant messages from the same failed scan.
+        if self.last_event_ts is not None and (now - self.last_event_ts) < self.coalesce_sec:
+            return False
+
+        self.last_event_ts = now
+        self.events.append(now)
+
+        cutoff = now - self.window_sec
+        while self.events and self.events[0] < cutoff:
+            self.events.popleft()
+
+        if len(self.events) >= self.threshold:
+            self.reset()
+            self.last_reload_ts = now
+            return True
+
+        return False
+
+
+def reload_brcmfmac(
+    modprobe_bin=DEFAULT_MODPROBE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    ifname="wlan0",
+    settle_sec=DEFAULT_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Unload brcmfmac (and vendor submodules) and reload brcmfmac."""
+    mods = loaded_modules(proc_modules_path)
+    unload_list = [m for m in VENDOR_SUBMODULES if m in mods]
+    if "brcmfmac" in mods:
+        unload_list.append("brcmfmac")
+
+    if unload_list:
+        log(f"unloading modules: {' '.join(unload_list)}")
+        res = run_cmd(
+            [modprobe_bin, "-r", *unload_list],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err(f"modprobe -r {' '.join(unload_list)} failed (rc={res.returncode}): {res.stderr.strip()}")
+            return False
+    else:
+        log("brcmfmac not currently loaded; loading directly")
+
+    if settle_sec > 0:
+        sleep_fn(settle_sec)
+
+    log("loading module: brcmfmac")
+    res = run_cmd(
+        [modprobe_bin, "brcmfmac"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        err(f"modprobe brcmfmac failed (rc={res.returncode}): {res.stderr.strip()}")
+        return False
+
+    deadline = monotonic_fn() + wait_iface_sec
+    while monotonic_fn() < deadline:
+        if iface_exists(sysfs_net_dir, ifname):
+            log(f"{ifname} reappeared after brcmfmac reload")
+            return True
+        sleep_fn(0.25)
+
+    err(f"timed out waiting {wait_iface_sec}s for {ifname} after brcmfmac reload")
+    return False
+
+
+def print_status(
+    dt_compat_path=DEFAULT_DT_COMPAT,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nm_conf_path=DEFAULT_NM_CONF,
+    ifname="wlan0",
+):
+    mods = [m for m in loaded_modules(proc_modules_path) if m.startswith("brcm")]
+    print(f"beyond1lte_dt={'yes' if is_beyond1lte_dt(dt_compat_path) else 'no'}")
+    print(f"nm_conf={check_nm_conf(nm_conf_path)}")
+    print(f"brcm_modules={','.join(mods) if mods else 'none'}")
+    print(f"iface={ifname}")
+    print(f"iface_present={'yes' if iface_exists(sysfs_net_dir, ifname) else 'no'}")
+    print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, ifname)}")
+
+
+def watch_journal(
+    detector,
+    journalctl_bin=DEFAULT_JOURNALCTL,
+    reload_fn=reload_brcmfmac,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Stream journalctl output and trigger reload_fn on repeated scan -12."""
+    log(
+        f"watching journal (threshold={detector.threshold}, "
+        f"window={detector.window_sec:.0f}s, cooldown={detector.cooldown_sec:.0f}s)"
+    )
+    while not _STOP:
+        proc = subprocess.Popen(
+            [journalctl_bin, "-f", "-n", "0", "-o", "cat", "--no-pager"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if _STOP:
+                    break
+                if detector.process_line(line, monotonic_fn()):
+                    log("repeated scan ret=-12 detected; reloading brcmfmac")
+                    reload_fn()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        if not _STOP:
+            err("journalctl stream exited unexpectedly; restarting in 2s")
+            sleep_fn(2.0)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Monitor for brcmfmac scan ret=-12 stalls and reload driver on beyond1lte.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--watch", action="store_true", help="Watch journal stream continuously (default)")
+    mode.add_argument("--status", action="store_true", help="Print status and exit")
+    mode.add_argument("--reload", action="store_true", help="Reload brcmfmac once and exit")
+    parser.add_argument("--force", action="store_true", help="Skip samsung,beyond1lte DT check")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    args = parse_args(argv)
+    dt_compat = os.environ.get("BEYOND1LTE_DT_COMPAT", DEFAULT_DT_COMPAT)
+    proc_modules = os.environ.get("BEYOND1LTE_PROC_MODULES", DEFAULT_PROC_MODULES)
+    sysfs_net = os.environ.get("BEYOND1LTE_SYSFS_NET", DEFAULT_SYSFS_NET)
+    nm_conf = os.environ.get("BEYOND1LTE_NM_CONF", DEFAULT_NM_CONF)
+    modprobe_bin = os.environ.get("BEYOND1LTE_MODPROBE", DEFAULT_MODPROBE)
+    journalctl_bin = os.environ.get("BEYOND1LTE_JOURNALCTL", DEFAULT_JOURNALCTL)
+
+    threshold = int(os.environ.get("BEYOND1LTE_THRESHOLD", DEFAULT_THRESHOLD))
+    window_sec = float(os.environ.get("BEYOND1LTE_WINDOW", DEFAULT_WINDOW_SEC))
+    cooldown_sec = float(os.environ.get("BEYOND1LTE_COOLDOWN", DEFAULT_COOLDOWN_SEC))
+    coalesce_sec = float(os.environ.get("BEYOND1LTE_COALESCE", DEFAULT_COALESCE_SEC))
+    settle_sec = float(os.environ.get("BEYOND1LTE_SETTLE", DEFAULT_SETTLE_SEC))
+    wait_iface_sec = float(os.environ.get("BEYOND1LTE_WAIT_IFACE", DEFAULT_WAIT_IFACE_SEC))
+
+    if args.status:
+        print_status(
+            dt_compat_path=dt_compat,
+            proc_modules_path=proc_modules,
+            sysfs_net_dir=sysfs_net,
+            nm_conf_path=nm_conf,
+        )
+        return 0
+
+    if not args.force and not is_beyond1lte_dt(dt_compat):
+        err("host Device Tree is not samsung,beyond1lte (pass --force to override)")
+        return 1
+
+    def _do_reload():
+        return reload_brcmfmac(
+            modprobe_bin=modprobe_bin,
+            proc_modules_path=proc_modules,
+            sysfs_net_dir=sysfs_net,
+            settle_sec=settle_sec,
+            wait_iface_sec=wait_iface_sec,
+        )
+
+    if args.reload:
+        return 0 if _do_reload() else 1
+
+    detector = ScanStallDetector(
+        threshold=threshold,
+        window_sec=window_sec,
+        cooldown_sec=cooldown_sec,
+        coalesce_sec=coalesce_sec,
+    )
+    watch_journal(detector, journalctl_bin=journalctl_bin, reload_fn=_do_reload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
