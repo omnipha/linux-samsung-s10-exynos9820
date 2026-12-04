@@ -84,7 +84,9 @@ struct brcmf_bus_dcmd {
  * @wowl_config: specify if dongle is configured for wowl when going to suspend
  * @get_ramsize: obtain size of device memory.
  * @get_memdump: obtain device memory dump in provided buffer.
- * @get_blob: obtain a firmware blob.
+ * @debugfs_create: create bus debugfs entries (optional).
+ * @rx_mbdata: process D2H mailbox data received over msgbuf (optional).
+ * @reset: reset the bus device (optional).
  * @remove: initiate unbind of the device.
  *
  * This structure provides an abstract interface towards the
@@ -105,6 +107,7 @@ struct brcmf_bus_ops {
 	int (*get_blob)(struct device *dev, const struct firmware **fw,
 			enum brcmf_blob_type type);
 	void (*debugfs_create)(struct device *dev);
+	void (*rx_mbdata)(struct device *dev, u32 mb_data);
 	int (*reset)(struct device *dev);
 	void (*remove)(struct device *dev);
 };
