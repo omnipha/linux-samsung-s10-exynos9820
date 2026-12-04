@@ -542,6 +542,22 @@ config BACKLIGHT_S6E3HA9_BEYOND2
 	  To compile this driver as a module, choose M here: the module will
 	  be called s6e3ha9_beyond2_bl.
 
+config BACKLIGHT_S6E3HA9_BEYOND1
+	tristate "Samsung S6E3HA9 beyond1 provisional AOR backlight"
+	depends on ARCH_EXYNOS && OF && MFD_SYSCON && BACKLIGHT_CLASS_DEVICE
+	help
+	  Provisional backlight for the Galaxy S10 S6E3HA9 beyond1 A3 S0
+	  panel. It writes only the AOR command through the DSIM command
+	  path left running by the bootloader and does not reconfigure DECON,
+	  DSIM, clocks, resets, or power.
+
+	  The 0..255 range is mapped by linear interpolation between the
+	  first 74 normal-mode brightness points in Samsung's beyond1 A3 S0
+	  table.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called s6e3ha9_beyond1_bl.
+
 endif # BACKLIGHT_CLASS_DEVICE
 
 endmenu
