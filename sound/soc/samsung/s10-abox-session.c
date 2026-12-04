@@ -18,6 +18,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/spinlock.h>
@@ -417,7 +418,17 @@ static int s10_abox_probe(struct platform_device *pdev)
 
 static int s10_abox_prepare(struct device *dev)
 {
-	return -EBUSY;
+	struct generic_pm_domain *genpd = dev->pm_domain ?
+		pd_to_genpd(dev->pm_domain) : NULL;
+
+	/*
+	 * Refuse system suspend unless pd_aud is pinned GENPD_FLAG_ALWAYS_ON;
+	 * powering off AUD in genpd_suspend_noirq() hangs the SoC.
+	 */
+	if (!genpd || !(genpd->flags & GENPD_FLAG_ALWAYS_ON))
+		return -EBUSY;
+
+	return 0;
 }
 
 static const struct dev_pm_ops s10_abox_pm_ops = {
