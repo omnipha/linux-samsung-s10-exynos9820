@@ -211,6 +211,23 @@ fi
 STAMP_FILE="$BT_RUN_DIR/$PROG.done"
 
 if [ "$FORCE" -eq 0 ]; then
+	# hci_debugfs_create_common() creates hci_revision only after hdev->setup()
+	# completes. If hci0 is present while hci_revision is not yet created, early
+	# boot (initramfs) may still be uploading patchram; wait before rebinding.
+	if debugfs_bt_available && [ -n "$HCI_DEV" ] && [ -z "$HCI_REV" ]; then
+		log "$HCI_DEV on $SERDEV setup in progress; waiting for hci_revision"
+		elapsed=0
+		while [ "$elapsed" -le "$BT_TIMEOUT" ]; do
+			HCI_DEV=$(find_hci "$SERDEV" || true)
+			[ -n "$HCI_DEV" ] || break
+			HCI_REV=$(read_hci_revision "$HCI_DEV" || true)
+			if is_uint "$HCI_REV"; then
+				break
+			fi
+			sleep "$BT_POLL_INTERVAL"
+			elapsed=$((elapsed + 1))
+		done
+	fi
 	if is_uint "$HCI_REV" && [ "$HCI_REV" -gt 0 ]; then
 		log "$HCI_DEV on $SERDEV already patched (hci_revision=$HCI_REV); skipping rebind"
 		exit 0

@@ -61,9 +61,16 @@ from an OpenRC init script (ordered `need localmount`, `before bluetooth`) or
 ## Files
 
 - `Documentation/beyond1lte/beyond1lte-bt-firmware` — POSIX `/bin/sh` helper
-  supporting default boot run, `--status`, and `--force`.
+  supporting default boot run, `--status`, and `--force` (including waiting for
+  an active early-boot `hdev->setup()` before deciding whether to rebind).
 - `Documentation/beyond1lte/beyond1lte-bt-firmware.service` — `systemd` oneshot
   unit.
+- `Documentation/beyond1lte/20-beyond1lte-bt-firmware.files` — optional
+  `mkinitfs` file list for `/etc/mkinitfs/files/` so local `.hcd` blobs are
+  included in generated initramfs archives without committing blobs to git.
+- `Documentation/beyond1lte/install-beyond1lte-bt-firmware` — installer script
+  supporting `DESTDIR`, `--no-enable`, and `--pack-initramfs PATH` for
+  updating an existing initramfs archive with the device-local `.hcd`.
 - `Documentation/beyond1lte/test-beyond1lte-bt-firmware` — mock-sysfs/debugfs
   unit test suite (runs without root).
 
@@ -87,19 +94,18 @@ Hardware variants with a different Wi-Fi/BT module revision (for example Murata)
 must select the matching `.hcd` from their own vendor partition. Do not commit
 or publish `.hcd` files.
 
-## 2. Install and enable on `beyond1lte` (`systemd`)
+## 2. Install and enable on `beyond1lte` (`systemd` + local initramfs)
 
-From a checkout of this repository on the phone (does not touch `/boot`):
+From a checkout of this repository on the phone:
 
 ```sh
-sudo install -m 0755 Documentation/beyond1lte/beyond1lte-bt-firmware \
-  /usr/local/sbin/beyond1lte-bt-firmware
-sudo install -m 0644 Documentation/beyond1lte/beyond1lte-bt-firmware.service \
-  /etc/systemd/system/beyond1lte-bt-firmware.service
-sudo systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/beyond1lte-bt-firmware.service
-sudo systemctl enable beyond1lte-bt-firmware.service
+sudo ./Documentation/beyond1lte/install-beyond1lte-bt-firmware \
+  --pack-initramfs "/boot/initramfs-$(uname -r)-beyond1lte"
 ```
+
+Pass without `--pack-initramfs` if you prefer not to touch `/boot` (the
+`beyond1lte-bt-firmware.service` fallback still rebinds `serial0-0` after
+`local-fs.target`).
 
 To test immediately without rebooting:
 
@@ -229,3 +235,76 @@ Measured without manual steps after boot:
   `bluetoothctl devices` listed 39 nearby devices (BD addresses omitted).
 - Unit test suite (`./Documentation/beyond1lte/test-beyond1lte-bt-firmware`):
   20 passed, 0 failed; `sh -n` and `systemd-analyze verify` exited 0.
+
+## 6. Phosh UI race root cause and early-boot / baudrate fix (`mb013`, 2026-12-04, #211)
+
+Environment: `mb013` (SM-G973F, `beyond1lte`), kernel `7.2.0-rc2-g2357922d9c22`,
+`phosh 0.59.0-r1`, `gnome-bluetooth 47.2`, `bluez 5.87`, `pulseaudio 17.0`.
+
+Measured boot timeline and UI behavior:
+
+- On `7.2.0-rc2-g2357922d9c22` (`journalctl -b -o short-monotonic`):
+  - `4.875 s`: `hci_uart_bcm` probed `serial0-0` in initramfs and logged
+    `firmware Patch file not found` (only `brcmfmac` firmware was in
+    `/boot/initramfs-7.2.0-rc2-g2357922d9c22-beyond1lte`).
+  - `6.481 s`: `beyond1lte-bt-firmware.service` started, rebound `serial0-0`,
+    and uploaded the 176,645-byte `.hcd` at `115200` bps (`max-speed` was not
+    set in `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`), completing
+    at `27.001 s` (`~20.5 s` elapsed).
+  - `11.425 s -> 12.959 s`: `phosh` started and became ready (`--unlocked`),
+    **14.4 s before** `bluetooth.service` started at `27.352 s`.
+- Controlled reproduction (`systemctl mask/stop bluetooth` + `serial0-0` unbind
+  before `systemctl restart greetd`, inspected via AT-SPI):
+  - While `hci0` is absent and `bluetoothd` is stopped (matching the post-boot
+    rebind window): Phosh top-bar `btinfo` indicator is hidden
+    (`visible=False, showing=False`), the quick-settings Bluetooth tile is
+    greyed out (`label='Bluetooth', sensitive=False`), and
+    `gnome-control-center bluetooth` displays `"No Bluetooth Found"`.
+  - After `beyond1lte-bt-firmware --force` (`hci_revision=173`) and
+    `systemctl unmask/start bluetooth` without restarting `phosh`: `phosh` and
+    `gnome-bluetooth` dynamically pick up `hci0` and `org.bluez` (`btinfo`
+    becomes visible in top bar, quick-settings tile shows `'On'` and
+    `sensitive=True`, `gnome-control-center` displays `"Visible as ..."` and
+    `Enable` switch).
+  - Opening `PhoshBtStatusPage` (`>`) with 0 paired devices displays upstream
+    Phosh's `bluetooth-disabled` placeholder icon and
+    `"No connectable Bluetooth Devices found"`.
+  - `bluetoothctl show` reports `Pairable: no` at idle (`AlwaysPairable = false`
+    default in `/etc/bluetooth/main.conf`); opening
+    `gnome-control-center bluetooth` automatically sets `Pairable: yes` and
+    `Discoverable: yes`.
+  - `pactl list modules short` confirms `module-bluetooth-policy`,
+    `module-bluetooth-discover`, and `module-bluez5-discover` are active.
+
+Fixes applied:
+
+1. `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`: added
+   `max-speed = <2000000>;` to `&serial1 { bluetooth { ... }; };` (exact `6.25`
+   divisor on `10840000.serial`'s 200 MHz `clk_uart_baud0`, within
+   `samsung_tty.c`'s 3 Mbps limit and `hci_bcm.c`'s `0xfc18` baudrate command).
+2. `Documentation/beyond1lte/beyond1lte-bt-firmware`: waits up to `BT_TIMEOUT`
+   when `hci0` exists and debugfs `hci_revision` is not yet created
+   (in-progress `hdev->setup()` from initramfs) so it never interrupts early
+   patchram upload.
+3. `Documentation/beyond1lte/20-beyond1lte-bt-firmware.files` and
+   `Documentation/beyond1lte/install-beyond1lte-bt-firmware`: blob-free
+   `mkinitfs` file list and installer/initramfs packer (`--pack-initramfs`).
+4. `Documentation/beyond1lte/test-beyond1lte-bt-firmware`: expanded to 30
+   assertions covering in-progress setup and `--pack-initramfs` (30/30 passed).
+
+Verified on `mb013` before reboot:
+
+- `make ARCH=arm64 LLVM=1 W=1 exynos/exynos9820-beyond1lte.dtb`: clean build
+  (`52.1K`), `dtc` decompile confirmed `max-speed = <0x1e8480>;`; installed to
+  `/boot/dtbs/exynos/7.2.0-rc2-g2357922d9c22-beyond1lte.dtb` (`cmp` verified).
+- Installed helper, service, and `20-beyond1lte-bt-firmware.files` (`cmp`
+  verified byte-identical); packed local `BCM4362A2.samsung,beyond1lte.hcd`
+  into `/boot/initramfs-7.2.0-rc2-g2357922d9c22-beyond1lte` (`xz -t` and
+  `cpio -t` verified).
+- `systemctl restart greetd`: AT-SPI verified `phosh` top-bar `btinfo` and
+  quick-settings `'On'` tile (`sensitive=True`) plus
+  `gnome-control-center bluetooth` `Enable` switch active.
+- Note: full OS reboot of `mb013` (to measure cold-boot timing of the new
+  initramfs + `max-speed` DTB) was not triggered from inside the `mb013`-hosted
+  automation session; no BR/EDR audio sink was in pairing mode on-site for an
+  A2DP playback test (`LE-Bose Revolve+ SoundLink` advertised BLE standby only).
