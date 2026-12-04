@@ -60,15 +60,22 @@
  * need_smc value from the vendor pd-embedded_g3d DT node).
  */
 #define SMC_CMD_PREPARE_PD_ONOFF		0x82000410
+#define EXYNOS_GET_IN_PD_DOWN			0
 #define EXYNOS_WAKEUP_PD_DOWN			1
 #define RUNTIME_PM_TZPC_GROUP			2
 #define EMBEDDED_G3D_TZPC_ADDR			0x18410204
 
 /* CMU_G3D (0x18400000) register offsets */
 #define CMU_MUX_EMBEDDED_G3D_USER		0x0100
+#define CMU_MUX_EMBEDDED_G3D_USER_CON2		0x0108
 #define CMU_MUX_G3D_BUS_USER			0x0120
+#define CMU_MUX_G3D_BUS_USER_CON2		0x0128
 #define CMU_MUX_G3D_SWITCH_USER			0x0140
+#define CMU_MUX_G3D_SWITCH_USER_CON2		0x0148
 #define CMU_G3D_CONTROLLER_OPTION		0x0800
+#define CMU_EMBEDDED_G3D_CONTROLLER_OPTION	0x0804
+#define CMU_G3D_SHORTSTOP			0x0820
+#define CMU_G3D_CLKDIV2PH			0x0824
 #define CMU_MUX_CLK_G3D_BUSD			0x1000
 #define CMU_DIV_CLK_G3D_BUSD			0x1800
 #define CMU_DIV_CLK_G3D_BUSP			0x1804
@@ -95,7 +102,10 @@
 #define CMU_GATE_SYSREG_G3D			0x2054
 #define CMU_GATE_VGEN_LITE_G3D			0x2058
 #define CMU_GATE_XIU_P_G3D			0x205c
+#define CMU_QCH_BASE				0x301c
 #define CMU_QCH_BUSIF_HPMG3D			0x303c
+#define CMU_QCH_END				0x306c
+#define CMU_QCH_COUNT				(((CMU_QCH_END - CMU_QCH_BASE) / 4) + 1)
 
 /* SYSREG_G3D (0x18420000) register offsets */
 #define SYSREG_G3D_DRCG_EN			0x0104
@@ -184,14 +194,20 @@ struct exynos9820_g3d_cmu_save {
 	bool valid;
 	bool sysreg_valid;
 	u32 option;
+	u32 emb_option;
+	u32 shortstop;
+	u32 clkdiv2ph;
 	u32 mux_emb;
+	u32 mux_emb_con2;
 	u32 mux_bus;
+	u32 mux_bus_con2;
 	u32 mux_switch;
+	u32 mux_switch_con2;
 	u32 mux_busd;
 	u32 div_busd;
 	u32 div_busp;
-	u32 qch_hpm;
 	u32 sysreg_drcg;
+	u32 qch[CMU_QCH_COUNT];
 	u32 gates[ARRAY_SIZE(exynos9820_g3d_gate_regs)];
 };
 
@@ -209,6 +225,8 @@ struct exynos9820_g3d_pd {
 	bool logged_post_wake_off;
 	bool logged_pmu_off_entry;
 	bool logged_pmu_post_wake_entry;
+	bool logged_boot_cmu_save;
+	bool logged_wake_cmu_save;
 	bool off_failed;
 };
 
@@ -301,6 +319,29 @@ static int exynos9820_g3d_div_restore(struct exynos9820_g3d_pd *pd, u32 off,
 	return ret;
 }
 
+static void exynos9820_g3d_log_cmu_save(struct exynos9820_g3d_pd *pd,
+					const char *tag)
+{
+	const struct exynos9820_g3d_cmu_save *s = &pd->cmu_save;
+
+	dev_info(pd->dev,
+		 "cmu_save[%s]: opt=0x%x emb_opt=0x%x ss=0x%x div2ph=0x%x drcg=0x%x(v=%d) pll=0x%x/0x%x/0x%x\n",
+		 tag, s->option, s->emb_option, s->shortstop, s->clkdiv2ph,
+		 s->sysreg_drcg, s->sysreg_valid,
+		 readl_relaxed(pd->pll_top + PLL_CON0_PLL_G3D),
+		 readl_relaxed(pd->pll_top + PLL_CON1_PLL_G3D),
+		 readl_relaxed(pd->pll_top + PLL_CON2_PLL_G3D));
+	dev_info(pd->dev,
+		 "cmu_save[%s]: mux[0x100=0x%x/%x 0x120=0x%x/%x 0x140=0x%x/%x 0x1000=0x%x] div[0x1800=0x%x 0x1804=0x%x]\n",
+		 tag, s->mux_emb, s->mux_emb_con2, s->mux_bus, s->mux_bus_con2,
+		 s->mux_switch, s->mux_switch_con2, s->mux_busd,
+		 s->div_busd, s->div_busp);
+	dev_info(pd->dev,
+		 "cmu_save[%s]: qch[3c=0x%x 40=0x%x 44=0x%x 48=0x%x 4c=0x%x 50=0x%x 54=0x%x 68=0x%x 6c=0x%x]\n",
+		 tag, s->qch[8], s->qch[9], s->qch[10], s->qch[11], s->qch[12],
+		 s->qch[13], s->qch[14], s->qch[19], s->qch[20]);
+}
+
 static void exynos9820_g3d_cmu_save(struct exynos9820_g3d_pd *pd)
 {
 	struct exynos9820_g3d_cmu_save *s = &pd->cmu_save;
@@ -316,19 +357,35 @@ static void exynos9820_g3d_cmu_save(struct exynos9820_g3d_pd *pd)
 	exynos9820_g3d_cmu_set_gates(pd, G3D_GATES_MANUAL_ON);
 
 	s->option = readl_relaxed(pd->cmu + CMU_G3D_CONTROLLER_OPTION);
+	s->emb_option = readl_relaxed(pd->cmu + CMU_EMBEDDED_G3D_CONTROLLER_OPTION);
+	s->shortstop = readl_relaxed(pd->cmu + CMU_G3D_SHORTSTOP);
+	s->clkdiv2ph = readl_relaxed(pd->cmu + CMU_G3D_CLKDIV2PH);
 	s->mux_emb = readl_relaxed(pd->cmu + CMU_MUX_EMBEDDED_G3D_USER);
+	s->mux_emb_con2 = readl_relaxed(pd->cmu + CMU_MUX_EMBEDDED_G3D_USER_CON2);
 	s->mux_bus = readl_relaxed(pd->cmu + CMU_MUX_G3D_BUS_USER);
+	s->mux_bus_con2 = readl_relaxed(pd->cmu + CMU_MUX_G3D_BUS_USER_CON2);
 	s->mux_switch = readl_relaxed(pd->cmu + CMU_MUX_G3D_SWITCH_USER);
+	s->mux_switch_con2 = readl_relaxed(pd->cmu + CMU_MUX_G3D_SWITCH_USER_CON2);
 	s->mux_busd = readl_relaxed(pd->cmu + CMU_MUX_CLK_G3D_BUSD);
 	s->div_busd = readl_relaxed(pd->cmu + CMU_DIV_CLK_G3D_BUSD);
 	s->div_busp = readl_relaxed(pd->cmu + CMU_DIV_CLK_G3D_BUSP);
-	s->qch_hpm = readl_relaxed(pd->cmu + CMU_QCH_BUSIF_HPMG3D);
+
+	for (i = 0; i < CMU_QCH_COUNT; i++)
+		s->qch[i] = readl_relaxed(pd->cmu + CMU_QCH_BASE + (i * 4));
 
 	if (pd->sysreg)
 		s->sysreg_valid = !regmap_read(pd->sysreg, SYSREG_G3D_DRCG_EN,
 					       &s->sysreg_drcg);
 
 	s->valid = true;
+
+	if (!pd->logged_boot_cmu_save) {
+		pd->logged_boot_cmu_save = true;
+		exynos9820_g3d_log_cmu_save(pd, "boot");
+	} else if (pd->logged_first_on && !pd->logged_wake_cmu_save) {
+		pd->logged_wake_cmu_save = true;
+		exynos9820_g3d_log_cmu_save(pd, "post-wake");
+	}
 }
 
 /*
@@ -477,6 +534,10 @@ static int exynos9820_g3d_cmu_park(struct exynos9820_g3d_pd *pd)
 	opt |= CMU_OPT_GLOBAL_EN_AUTO_GATING;
 	writel_relaxed(opt, pd->cmu + CMU_G3D_CONTROLLER_OPTION);
 
+	opt = readl_relaxed(pd->cmu + CMU_EMBEDDED_G3D_CONTROLLER_OPTION);
+	opt |= CMU_OPT_GLOBAL_EN_AUTO_GATING;
+	writel_relaxed(opt, pd->cmu + CMU_EMBEDDED_G3D_CONTROLLER_OPTION);
+
 	/*
 	 * Read and close HPM QCH while all gates are still manually open so
 	 * no register read occurs after any gate closes.
@@ -553,7 +614,12 @@ static int exynos9820_g3d_cmu_restore_saved(struct exynos9820_g3d_pd *pd,
 		}
 	}
 
-	writel_relaxed(s->qch_hpm, pd->cmu + CMU_QCH_BUSIF_HPMG3D);
+	for (i = 0; i < CMU_QCH_COUNT; i++)
+		writel_relaxed(s->qch[i], pd->cmu + CMU_QCH_BASE + (i * 4));
+
+	writel_relaxed(s->mux_emb_con2, pd->cmu + CMU_MUX_EMBEDDED_G3D_USER_CON2);
+	writel_relaxed(s->mux_bus_con2, pd->cmu + CMU_MUX_G3D_BUS_USER_CON2);
+	writel_relaxed(s->mux_switch_con2, pd->cmu + CMU_MUX_G3D_SWITCH_USER_CON2);
 
 	ret = exynos9820_g3d_apply_muxes(pd, muxes, ARRAY_SIZE(muxes),
 					 abort_on_err);
@@ -578,9 +644,12 @@ static int exynos9820_g3d_cmu_restore_saved(struct exynos9820_g3d_pd *pd,
 	}
 
 	/*
-	 * Restore controller auto-gating options after mux switches complete,
-	 * mirroring exynos9820_g3d_cmu_park() in reverse.
+	 * Restore embedded/outer controller auto-gating and power-management
+	 * options, shortstop, and phase divider after mux switches complete.
 	 */
+	writel_relaxed(s->shortstop, pd->cmu + CMU_G3D_SHORTSTOP);
+	writel_relaxed(s->clkdiv2ph, pd->cmu + CMU_G3D_CLKDIV2PH);
+	writel_relaxed(s->emb_option, pd->cmu + CMU_EMBEDDED_G3D_CONTROLLER_OPTION);
 	writel_relaxed(s->option, pd->cmu + CMU_G3D_CONTROLLER_OPTION);
 	exynos9820_g3d_cmu_restore_gates(pd);
 	return err;
@@ -618,19 +687,34 @@ static int exynos9820_g3d_cmu_setup(struct exynos9820_g3d_pd *pd)
 	opt |= CMU_OPT_GLOBAL_EN_AUTO_GATING;
 	writel_relaxed(opt, pd->cmu + CMU_G3D_CONTROLLER_OPTION);
 
+	opt = readl_relaxed(pd->cmu + CMU_EMBEDDED_G3D_CONTROLLER_OPTION);
+	opt |= CMU_OPT_GLOBAL_EN_AUTO_GATING;
+	writel_relaxed(opt, pd->cmu + CMU_EMBEDDED_G3D_CONTROLLER_OPTION);
+
 	return exynos9820_g3d_apply_muxes(pd, fallback_muxes,
 					  ARRAY_SIZE(fallback_muxes), true);
 }
 
-static unsigned long exynos9820_g3d_dtzpc_unlock(void)
+static unsigned long exynos9820_g3d_dtzpc_ctrl(bool unlock)
 {
 	struct arm_smccc_res res;
 
-	arm_smccc_smc(SMC_CMD_PREPARE_PD_ONOFF, EXYNOS_WAKEUP_PD_DOWN,
+	arm_smccc_smc(SMC_CMD_PREPARE_PD_ONOFF,
+		      unlock ? EXYNOS_WAKEUP_PD_DOWN : EXYNOS_GET_IN_PD_DOWN,
 		      EMBEDDED_G3D_TZPC_ADDR, RUNTIME_PM_TZPC_GROUP,
 		      0, 0, 0, 0, &res);
 
 	return res.a0;
+}
+
+static unsigned long exynos9820_g3d_dtzpc_unlock(void)
+{
+	return exynos9820_g3d_dtzpc_ctrl(true);
+}
+
+static unsigned long exynos9820_g3d_dtzpc_save(void)
+{
+	return exynos9820_g3d_dtzpc_ctrl(false);
 }
 
 static int exynos9820_g3d_pmu_set_cfg(struct exynos9820_g3d_pd *pd,
@@ -820,6 +904,14 @@ static void exynos9820_g3d_power_off_rollback(struct exynos9820_g3d_pd *pd,
 					    emb_out, ret);
 			return;
 		}
+
+		smc_ret = exynos9820_g3d_dtzpc_unlock();
+		if (smc_ret) {
+			dev_err_ratelimited(pd->dev,
+					    "G3D embedded power-off failed (%d) and DTZPC unlock on rollback failed (0x%lx)\n",
+					    off_ret, smc_ret);
+			return;
+		}
 	}
 
 	ret = exynos9820_g3d_pll_enable(pd);
@@ -865,6 +957,15 @@ static int exynos9820_g3d_power_off_hw(struct exynos9820_g3d_pd *pd,
 	}
 
 	exynos9820_g3d_pll_disable(pd);
+
+	{
+		unsigned long smc_ret = exynos9820_g3d_dtzpc_save();
+
+		if (smc_ret)
+			dev_warn_once(pd->dev,
+				      "DTZPC save SMC returned 0x%lx before G3D power-off\n",
+				      smc_ret);
+	}
 
 	ret = exynos9820_g3d_pmu_power_off(pd, &emb_off);
 	if (ret) {
