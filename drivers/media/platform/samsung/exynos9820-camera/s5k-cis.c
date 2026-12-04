@@ -1153,7 +1153,7 @@ static struct i2c_driver s5k_driver = {
 };
 module_i2c_driver(s5k_driver);
 
-MODULE_SOFTDEP("pre: mux-gpio");
+MODULE_SOFTDEP("pre: mux-gpio ak7374");
 MODULE_DESCRIPTION("Samsung S5K3P9 / S5K3M3 / S5K3J1 / S5K2L4 image sensor driver (Galaxy S10)");
 MODULE_LICENSE("GPL");
 

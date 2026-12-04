@@ -17,7 +17,7 @@ exec >>"$LOG" 2>&1
 echo "=== $(date -u '+%F %T') s5k3m3 capture start ==="
 uname -r
 
-for m in mux-gpio s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-cis-clock s5k-cis exynos9820-csis; do
+for m in mux-gpio s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-s2mpb03 s10-cis-clock ak7374 s5k-cis exynos9820-csis; do
     echo "--- modprobe $m"
     modprobe "$m"
     echo "    rc=$?"
