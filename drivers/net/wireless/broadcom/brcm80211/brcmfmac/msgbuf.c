@@ -47,6 +47,8 @@
 #define MSGBUF_TYPE_RX_CMPLT			0x12
 #define MSGBUF_TYPE_LPBK_DMAXFER		0x13
 #define MSGBUF_TYPE_LPBK_DMAXFER_CMPLT		0x14
+#define MSGBUF_TYPE_H2D_MAILBOX_DATA		0x23
+#define MSGBUF_TYPE_D2H_MAILBOX_DATA		0x24
 
 #define NR_TX_PKTIDS				2048
 #define NR_RX_PKTIDS				1024
@@ -217,6 +219,24 @@ struct msgbuf_flowring_flush_resp {
 	struct msgbuf_completion_hdr	compl_hdr;
 	__le32				rsvd0[3];
 };
+
+struct msgbuf_h2d_mailbox_data {
+	struct msgbuf_common_hdr	msg;
+	__le32				mailbox_data;
+	__le32				rsvd0[7];
+};
+
+struct msgbuf_d2h_mailbox_data {
+	struct msgbuf_common_hdr	msg;
+	struct msgbuf_completion_hdr	compl_hdr;
+	__le32				mailbox_data;
+	__le32				rsvd0[2];
+};
+
+static_assert(sizeof(struct msgbuf_h2d_mailbox_data) ==
+	      BRCMF_H2D_MSGRING_CONTROL_SUBMIT_ITEMSIZE);
+static_assert(sizeof(struct msgbuf_d2h_mailbox_data) ==
+	      BRCMF_D2H_MSGRING_CONTROL_COMPLETE_ITEMSIZE);
 
 struct brcmf_msgbuf_work_item {
 	struct list_head queue;
@@ -1285,6 +1305,19 @@ brcmf_msgbuf_process_flow_ring_delete_response(struct brcmf_msgbuf *msgbuf,
 }
 
 
+static void brcmf_msgbuf_process_d2h_mb_data(struct brcmf_msgbuf *msgbuf,
+					     void *buf)
+{
+	struct brcmf_bus *bus_if = msgbuf->drvr->bus_if;
+	struct msgbuf_d2h_mailbox_data *d2h_mb = buf;
+	u32 mb_data = le32_to_cpu(d2h_mb->mailbox_data);
+
+	brcmf_dbg(MSGBUF, "D2H mailbox data 0x%04x\n", mb_data);
+	if (bus_if->ops->rx_mbdata)
+		bus_if->ops->rx_mbdata(bus_if->dev, mb_data);
+}
+
+
 static void brcmf_msgbuf_process_msgtype(struct brcmf_msgbuf *msgbuf, void *buf)
 {
 	struct brcmf_pub *drvr = msgbuf->drvr;
@@ -1327,6 +1360,10 @@ static void brcmf_msgbuf_process_msgtype(struct brcmf_msgbuf *msgbuf, void *buf)
 		brcmf_dbg(MSGBUF, "MSGBUF_TYPE_RX_CMPLT\n");
 		brcmf_msgbuf_process_rx_complete(msgbuf, buf);
 		break;
+	case MSGBUF_TYPE_D2H_MAILBOX_DATA:
+		brcmf_dbg(MSGBUF, "MSGBUF_TYPE_D2H_MAILBOX_DATA\n");
+		brcmf_msgbuf_process_d2h_mb_data(msgbuf, buf);
+		break;
 	default:
 		bphy_err(drvr, "Unsupported msgtype %d\n", msg->msgtype);
 		break;
@@ -1363,6 +1400,46 @@ again:
 
 	if (commonring->r_ptr == 0)
 		goto again;
+}
+
+
+int brcmf_proto_msgbuf_tx_mbdata(struct device *dev, u32 mb_data)
+{
+	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
+	struct brcmf_pub *drvr;
+	struct brcmf_msgbuf *msgbuf;
+	struct brcmf_commonring *commonring;
+	struct msgbuf_h2d_mailbox_data *req;
+	void *ret_ptr;
+	int err;
+
+	if (!bus_if || !bus_if->drvr || !bus_if->drvr->proto ||
+	    !bus_if->drvr->proto->pd)
+		return -ENODEV;
+
+	drvr = bus_if->drvr;
+	msgbuf = (struct brcmf_msgbuf *)drvr->proto->pd;
+	commonring = msgbuf->commonrings[BRCMF_H2D_MSGRING_CONTROL_SUBMIT];
+	if (!commonring)
+		return -ENODEV;
+
+	brcmf_commonring_lock(commonring);
+	ret_ptr = brcmf_commonring_reserve_for_write(commonring);
+	if (!ret_ptr) {
+		bphy_err(drvr, "Failed to reserve space in commonring\n");
+		brcmf_commonring_unlock(commonring);
+		return -ENOMEM;
+	}
+
+	req = (struct msgbuf_h2d_mailbox_data *)ret_ptr;
+	memset(req, 0, sizeof(*req));
+	req->msg.msgtype = MSGBUF_TYPE_H2D_MAILBOX_DATA;
+	req->mailbox_data = cpu_to_le32(mb_data);
+
+	err = brcmf_commonring_write_complete(commonring);
+	brcmf_commonring_unlock(commonring);
+
+	return err;
 }
 
 
