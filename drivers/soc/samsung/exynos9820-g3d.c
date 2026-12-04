@@ -28,6 +28,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -41,9 +42,13 @@
 /* PMU (0x15860000) register offsets */
 #define PMU_EMBEDDED_G3D_CONFIGURATION		0x2100
 #define PMU_EMBEDDED_G3D_STATUS			0x2104
+#define PMU_EMBEDDED_G3D_STATES			0x2108	/* unverified, read-only telemetry */
 #define PMU_EMBEDDED_G3D_OUT			0x2120
+#define PMU_EMBEDDED_G3D_IN			0x2124	/* unverified, read-only telemetry */
 #define PMU_G3D_CONFIGURATION			0x2380
 #define PMU_G3D_STATUS				0x2384
+#define PMU_G3D_STATES				0x2388	/* unverified, read-only telemetry */
+#define PMU_G3D_IN				0x23a4	/* unverified, read-only telemetry */
 
 #define PMU_LOCAL_PWR_CFG			BIT(0)
 #define PMU_EMBEDDED_G3D_OUT_EN			BIT(1)
@@ -197,6 +202,7 @@ struct exynos9820_g3d_pd {
 	bool logged_first_off;
 	bool logged_first_on;
 	bool logged_post_wake_off;
+	bool logged_pmu_off_entry;
 	bool off_failed;
 };
 
@@ -603,6 +609,41 @@ static int exynos9820_g3d_pmu_set_cfg(struct exynos9820_g3d_pd *pd,
 					POLL_SLEEP_US, POLL_TIMEOUT_US);
 }
 
+struct exynos9820_g3d_pmu_snap {
+	u32 outer_status;
+	u32 outer_states;
+	u32 outer_in;
+	u32 emb_status;
+	u32 emb_states;
+	u32 emb_out;
+	u32 emb_in;
+};
+
+static void exynos9820_g3d_pmu_read_snap(struct exynos9820_g3d_pd *pd,
+					 struct exynos9820_g3d_pmu_snap *s)
+{
+	*s = (struct exynos9820_g3d_pmu_snap){ };
+	regmap_read(pd->pmu, PMU_G3D_STATUS, &s->outer_status);
+	regmap_read(pd->pmu, PMU_G3D_STATES, &s->outer_states);
+	regmap_read(pd->pmu, PMU_G3D_IN, &s->outer_in);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_STATUS, &s->emb_status);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_STATES, &s->emb_states);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_OUT, &s->emb_out);
+	regmap_read(pd->pmu, PMU_EMBEDDED_G3D_IN, &s->emb_in);
+}
+
+static void exynos9820_g3d_pmu_log_telemetry(struct exynos9820_g3d_pd *pd,
+					     const char *step, int ret,
+					     s64 elapsed_us,
+					     const struct exynos9820_g3d_pmu_snap *s)
+{
+	dev_warn(pd->dev,
+		 "%s pmu_off %s (ret=%d retries=%u elapsed=%lldus): g3d[0x2384=0x%x 0x2388=0x%x 0x23a4=0x%x] emb[0x2104=0x%x 0x2108=0x%x 0x2120=0x%x 0x2124=0x%x]\n",
+		 pd->genpd.name, step, ret, pd->off_failures, elapsed_us,
+		 s->outer_status, s->outer_states, s->outer_in,
+		 s->emb_status, s->emb_states, s->emb_out, s->emb_in);
+}
+
 /*
  * PMU-only power-off sequence.  Safe to call during power-on rollback before
  * DTZPC is unlocked or when CMU_G3D must not be touched.  Withdraws the
@@ -612,28 +653,60 @@ static int exynos9820_g3d_pmu_set_cfg(struct exynos9820_g3d_pd *pd,
 static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 					bool *emb_off)
 {
+	struct exynos9820_g3d_pmu_snap snap;
+	bool capture_entry = !pd->logged_pmu_off_entry;
+	const char *fail_step;
+	ktime_t start;
 	int ret;
 
 	if (emb_off)
 		*emb_off = false;
 
+	start = ktime_get();
+	if (capture_entry)
+		exynos9820_g3d_pmu_read_snap(pd, &snap);
+
 	ret = regmap_update_bits(pd->pmu, PMU_EMBEDDED_G3D_OUT,
 				 PMU_EMBEDDED_G3D_OUT_EN, 0);
-	if (ret)
-		return ret;
+	if (ret) {
+		fail_step = "fail-out";
+		goto err_telemetry;
+	}
 	usleep_range(PMU_PD_OFF_DELAY_US_MIN, PMU_PD_OFF_DELAY_US_MAX);
 
 	ret = exynos9820_g3d_pmu_set_cfg(pd, PMU_EMBEDDED_G3D_CONFIGURATION,
 					 PMU_EMBEDDED_G3D_STATUS, false);
-	if (ret)
-		return ret;
+	if (ret) {
+		fail_step = "fail-emb";
+		goto err_telemetry;
+	}
 
 	if (emb_off)
 		*emb_off = true;
 	usleep_range(PMU_PD_OFF_DELAY_US_MIN, PMU_PD_OFF_DELAY_US_MAX);
 
-	return exynos9820_g3d_pmu_set_cfg(pd, PMU_G3D_CONFIGURATION,
-					  PMU_G3D_STATUS, false);
+	ret = exynos9820_g3d_pmu_set_cfg(pd, PMU_G3D_CONFIGURATION,
+					 PMU_G3D_STATUS, false);
+	if (ret) {
+		fail_step = "fail-outer";
+		goto err_telemetry;
+	}
+
+	if (capture_entry) {
+		pd->logged_pmu_off_entry = true;
+		exynos9820_g3d_pmu_log_telemetry(pd, "entry-ok", 0,
+						 ktime_us_delta(ktime_get(), start),
+						 &snap);
+	}
+
+	return 0;
+
+err_telemetry:
+	exynos9820_g3d_pmu_read_snap(pd, &snap);
+	exynos9820_g3d_pmu_log_telemetry(pd, fail_step, ret,
+					 ktime_us_delta(ktime_get(), start),
+					 &snap);
+	return ret;
 }
 
 static void exynos9820_g3d_power_off_rollback(struct exynos9820_g3d_pd *pd,
