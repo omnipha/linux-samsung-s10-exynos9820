@@ -80,6 +80,20 @@ config VIDEO_S5K_CIS
 
 	  This driver is a module named s5k-cis.
 
+config VIDEO_AK7374
+	tristate "Asahi Kasei AK7374 voice-coil lens actuator (Galaxy S10)"
+	depends on I2C && OF && VIDEO_DEV && PM
+	depends on PINCTRL && REGULATOR
+	depends on m
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	help
+	  V4L2 subdevice driver for the AK7374 9-bit voice-coil autofocus
+	  actuators on Galaxy S10 cameras, exposing V4L2_CID_FOCUS_ABSOLUTE
+	  (0..511) with shared-bus pinctrl refcounting.
+
+	  This driver is a module named ak7374.
+
 config REGULATOR_S10_S2MPB03
 	tristate "Samsung S2MPB03 camera regulator"
 	depends on I2C && OF && REGULATOR

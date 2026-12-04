@@ -785,6 +785,7 @@ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
 #define PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM0_USER				0x0120
 #define PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM1_USER				0x0140
 #define PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM2_USER				0x0160
+#define PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM3_USER				0x0180
 #define PLL_CON0_MUX_CLKCMU_PERIC1_UART_BT_USER					0x01c0
 #define PLL_CON0_MUX_CLKCMU_PERIC1_USI08_USI_USER				0x0220
 #define PLL_CON0_MUX_CLKCMU_PERIC1_USI10_USI_USER				0x0260
@@ -794,6 +795,7 @@ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
 #define CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM0					0x1800
 #define CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM1					0x1804
 #define CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM2					0x1808
+#define CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM3					0x180c
 #define CLK_CON_DIV_DIV_CLK_PERIC1_UART_BT					0x1814
 #define CLK_CON_DIV_DIV_CLK_PERIC1_USI08_USI					0x1820
 #define CLK_CON_DIV_DIV_CLK_PERIC1_USI10_USI				0x1828
@@ -805,10 +807,14 @@ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM1_IPCLKPORT_PCLK			0x2040
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM2_IPCLKPORT_IPCLK		0x2044
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM2_IPCLKPORT_PCLK			0x2048
+#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM3_IPCLKPORT_IPCLK		0x204c
+#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM3_IPCLKPORT_PCLK			0x2050
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_IPCLK			0x2098
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_PCLK			0x209c
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI07_I2C_IPCLKPORT_IPCLK		0x20b0
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI07_I2C_IPCLKPORT_PCLK		0x20b4
+#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_IPCLK		0x20c0
+#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_PCLK		0x20c4
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_IPCLK		0x20c8
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_PCLK		0x20cc
 #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI10_USI_IPCLKPORT_IPCLK		0x20e8
@@ -823,6 +829,7 @@ static const unsigned long peric1_clk_regs[] __initconst = {
 	PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM0_USER,
 	PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM1_USER,
 	PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM2_USER,
+	PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM3_USER,
 	PLL_CON0_MUX_CLKCMU_PERIC1_UART_BT_USER,
 	PLL_CON0_MUX_CLKCMU_PERIC1_USI08_USI_USER,
 	PLL_CON0_MUX_CLKCMU_PERIC1_USI10_USI_USER,
@@ -832,6 +839,7 @@ static const unsigned long peric1_clk_regs[] __initconst = {
 	CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM0,
 	CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM1,
 	CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM2,
+	CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM3,
 	CLK_CON_DIV_DIV_CLK_PERIC1_UART_BT,
 	CLK_CON_DIV_DIV_CLK_PERIC1_USI08_USI,
 	CLK_CON_DIV_DIV_CLK_PERIC1_USI10_USI,
@@ -843,10 +851,14 @@ static const unsigned long peric1_clk_regs[] __initconst = {
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM1_IPCLKPORT_PCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM2_IPCLKPORT_IPCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM2_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM3_IPCLKPORT_IPCLK,
+	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM3_IPCLKPORT_PCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_IPCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_PCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI07_I2C_IPCLKPORT_IPCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI07_I2C_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_IPCLK,
+	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_PCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_IPCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_PCLK,
 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI10_USI_IPCLKPORT_IPCLK,
@@ -863,6 +875,7 @@ PNAME(mout_peric1_usi_i2c_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
 PNAME(mout_peric1_i2c_cam0_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
 PNAME(mout_peric1_i2c_cam1_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
 PNAME(mout_peric1_i2c_cam2_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
+PNAME(mout_peric1_i2c_cam3_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
 PNAME(mout_peric1_usi08_usi_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
 PNAME(mout_peric1_usi10_usi_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
 PNAME(mout_peric1_usi16_usi_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
@@ -884,6 +897,9 @@ static const struct samsung_mux_clock peric1_mux_clks[] __initconst = {
 	    4, 1),
 	MUX(CLK_MOUT_PERIC1_I2C_CAM2_USER, "mout_peric1_i2c_cam2_user",
 	    mout_peric1_i2c_cam2_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM2_USER,
+	    4, 1),
+	MUX(CLK_MOUT_PERIC1_I2C_CAM3_USER, "mout_peric1_i2c_cam3_user",
+	    mout_peric1_i2c_cam3_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_I2C_CAM3_USER,
 	    4, 1),
 	MUX(CLK_MOUT_PERIC1_USI08_USI_USER, "mout_peric1_usi08_usi_user",
 	    mout_peric1_usi08_usi_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_USI08_USI_USER,
@@ -911,6 +927,9 @@ static const struct samsung_div_clock peric1_div_clks[] __initconst = {
 	    0, 4),
 	DIV(CLK_DOUT_PERIC1_I2C_CAM2, "dout_peric1_i2c_cam2",
 	    "mout_peric1_i2c_cam2_user", CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM2,
+	    0, 4),
+	DIV(CLK_DOUT_PERIC1_I2C_CAM3, "dout_peric1_i2c_cam3",
+	    "mout_peric1_i2c_cam3_user", CLK_CON_DIV_DIV_CLK_PERIC1_I2C_CAM3,
 	    0, 4),
 	DIV(CLK_DOUT_PERIC1_USI08_USI, "dout_peric1_usi08_usi",
 	    "mout_peric1_usi08_usi_user", CLK_CON_DIV_DIV_CLK_PERIC1_USI08_USI,
@@ -959,6 +978,13 @@ static const struct samsung_gate_clock peric1_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_PERIC1_I2C_CAM2_PCLK, "gout_peric1_i2c_cam2_pclk",
 	     "mout_peric1_bus_user",
 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM2_IPCLKPORT_PCLK, 21, 0, 0),
+	GATE(CLK_GOUT_PERIC1_I2C_CAM3_IPCLK, "gout_peric1_i2c_cam3_ipclk",
+	     "dout_peric1_i2c_cam3",
+	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM3_IPCLKPORT_IPCLK, 21,
+	     CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_PERIC1_I2C_CAM3_PCLK, "gout_peric1_i2c_cam3_pclk",
+	     "mout_peric1_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_I2C_CAM3_IPCLKPORT_PCLK, 21, 0, 0),
 	GATE(CLK_GOUT_PERIC1_USI07_I2C_IPCLK, "gout_peric1_usi07_i2c_ipclk",
 	     "dout_peric1_usi_i2c",
 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI07_I2C_IPCLKPORT_IPCLK, 21,
@@ -966,6 +992,13 @@ static const struct samsung_gate_clock peric1_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_PERIC1_USI07_I2C_PCLK, "gout_peric1_usi07_i2c_pclk",
 	     "mout_peric1_bus_user",
 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI07_I2C_IPCLKPORT_PCLK, 21, 0, 0),
+	GATE(CLK_GOUT_PERIC1_USI08_I2C_IPCLK, "gout_peric1_usi08_i2c_ipclk",
+	     "dout_peric1_usi_i2c",
+	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_IPCLK, 21,
+	     CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_PERIC1_USI08_I2C_PCLK, "gout_peric1_usi08_i2c_pclk",
+	     "mout_peric1_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_PCLK, 21, 0, 0),
 	GATE(CLK_GOUT_PERIC1_USI08_USI_IPCLK, "gout_peric1_usi08_usi_ipclk",
 	     "dout_peric1_usi08_usi",
 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_IPCLK, 21,
