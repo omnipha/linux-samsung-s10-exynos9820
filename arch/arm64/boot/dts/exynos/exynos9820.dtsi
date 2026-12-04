@@ -79,6 +79,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -91,6 +92,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -103,6 +105,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -115,6 +118,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&ananke_cpu_sleep>;
 			capacity-dmips-mhz = <272>;
 			dynamic-power-coefficient = <160>;
 			operating-points-v2 = <&cpucl0_opp_table>;
@@ -127,6 +131,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&prometheus_cpu_sleep>;
 			capacity-dmips-mhz = <531>;
 			dynamic-power-coefficient = <320>;
 			operating-points-v2 = <&cpucl1_opp_table>;
@@ -139,6 +144,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&prometheus_cpu_sleep>;
 			capacity-dmips-mhz = <531>;
 			dynamic-power-coefficient = <320>;
 			operating-points-v2 = <&cpucl1_opp_table>;
@@ -151,6 +157,7 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&cheetah_cpu_sleep>;
 			capacity-dmips-mhz = <785>;
 			dynamic-power-coefficient = <760>;
 			operating-points-v2 = <&cpucl2_opp_table>;
@@ -163,13 +170,13 @@
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
 			#cooling-cells = <2>;
 			enable-method = "psci";
+			cpu-idle-states = <&cheetah_cpu_sleep>;
 			capacity-dmips-mhz = <785>;
 			dynamic-power-coefficient = <760>;
 			operating-points-v2 = <&cpucl2_opp_table>;
 		};
 
 		idle-states {
-			status = "disabled";
 			entry-method = "psci";
 
 			ananke_cpu_sleep: cpu-ananke-sleep {
@@ -180,7 +187,7 @@
 				entry-latency-us = <70>;
 				exit-latency-us = <160>;
 				min-residency-us = <2000>;
-				status = "disabled";
+				samsung,cpuidle-disabled-by-default;
 			};
 
 			prometheus_cpu_sleep: cpu-prometheus-sleep {
@@ -191,7 +198,7 @@
 				entry-latency-us = <150>;
 				exit-latency-us = <190>;
 				min-residency-us = <2500>;
-				status = "disabled";
+				samsung,cpuidle-disabled-by-default;
 			};
 
 			cheetah_cpu_sleep: cpu-cheetah-sleep {
@@ -202,7 +209,7 @@
 				entry-latency-us = <235>;
 				exit-latency-us = <220>;
 				min-residency-us = <3500>;
-				status = "disabled";
+				samsung,cpuidle-disabled-by-default;
 			};
 		};
 	};
@@ -704,6 +711,17 @@
 				     <GIC_SPI 475 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 476 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 477 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		watchdog_cl0: watchdog@10050000 {
+			compatible = "samsung,exynos9820-wdt";
+			reg = <0x10050000 0x100>;
+			interrupts = <GIC_SPI 464 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_peris CLK_GOUT_PERIS_WDT_CLUSTER0_PCLK>,
+				 <&oscclk>;
+			clock-names = "watchdog", "watchdog_src";
+			samsung,syscon-phandle = <&pmu_system_controller>;
+			timeout-sec = <20>;
 		};
 
 		tmu_top: thermal-sensor@10090000 {
