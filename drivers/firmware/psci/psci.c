@@ -126,8 +126,26 @@ __invoke_psci_fn_smc(unsigned long function_id,
 		     unsigned long arg2)
 {
 	struct arm_smccc_res res;
+	bool tr = false;
+	unsigned int cpu = 0;
+
+	if (function_id == 0xc4000001 && arg0 == 0x10000) {
+		cpu = raw_smp_processor_id();
+		if (cpu == 4 || cpu == 5) {
+			static int smc_cnt[8];
+			if (smc_cnt[cpu] < (cpu == 4 ? 4 : 1)) {
+				smc_cnt[cpu]++;
+				tr = true;
+				printk_deferred(KERN_INFO "s10c2-smc: pre cpu=%u fn=%#lx state=%#lx ep=%#lx\n",
+						cpu, function_id, arg0, arg1);
+			}
+		}
+	}
 
 	arm_smccc_smc(function_id, arg0, arg1, arg2, 0, 0, 0, 0, &res);
+	if (tr)
+		printk_deferred(KERN_INFO "s10c2-smc: sync-ret cpu=%u a0=%#lx\n",
+				cpu, res.a0);
 	return res.a0;
 }
 

@@ -231,6 +231,33 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 	 * (e.g. Exynos9820 C2 group exclusion or s2idle sys_insuspend).
 	 * RCU idle was already entered by cpuidle_enter_state().
 	 */
+	if (dev->cpu == 4 || dev->cpu == 5) {
+		static int idle_cnt[8];
+		int n = ++idle_cnt[dev->cpu];
+		bool tr = n <= (dev->cpu == 4 ? 4 : 1);
+
+		if (tr)
+			printk_deferred(KERN_INFO "s10c2-idle: enter cpu=%u #%d state=%#x\n",
+					dev->cpu, n, state[idx]);
+		ret = cpu_pm_enter();
+		if (tr)
+			printk_deferred(KERN_INFO "s10c2-idle: after pm_enter cpu=%u #%d ret=%d\n",
+					dev->cpu, n, ret);
+		if (ret) {
+			cpu_do_idle();
+			return 0;
+		}
+		ret = psci_cpu_suspend_enter(state[idx]);
+		if (tr)
+			printk_deferred(KERN_INFO "s10c2-idle: after suspend cpu=%u #%d ret=%d\n",
+					dev->cpu, n, ret);
+		cpu_pm_exit();
+		if (tr)
+			printk_deferred(KERN_INFO "s10c2-idle: after pm_exit cpu=%u #%d\n",
+					dev->cpu, n);
+		return ret ? -1 : idx;
+	}
+
 	if (cpu_pm_enter()) {
 		cpu_do_idle();
 		return 0;

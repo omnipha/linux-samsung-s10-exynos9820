@@ -124,6 +124,25 @@ static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *ctx,
 		exynos9820_c2_group_owner[regs.group] = cpu;
 	}
 
+	if (cpu == 4 || cpu == 5) {
+		static int pmu_off_cnt[8];
+
+		if (pmu_off_cnt[cpu] < (cpu == 4 ? 4 : 1)) {
+			u32 inf = 0, ien = 0, st = 0, g2e = 0, g1u = 0, g2u = 0;
+			static const u32 st_reg[] = { 0x1004, 0x1084, 0x1104, 0x1184, 0x1304, 0x1384, 0x1504, 0x1584 };
+
+			pmu_off_cnt[cpu]++;
+			regmap_read(ctx->pmureg, regs.inform, &inf);
+			regmap_read(ctx->pmureg, regs.int_en, &ien);
+			regmap_read(ctx->pmureg, st_reg[cpu], &st);
+			regmap_read(ctx->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE, &g2e);
+			regmap_read(ctx->pmuintrgen, EXYNOS_GRP1_INTR_BID_UPEND, &g1u);
+			regmap_read(ctx->pmuintrgen, EXYNOS_GRP2_INTR_BID_UPEND, &g2u);
+			printk_deferred(KERN_INFO "s10c2-pmu: off-pre cpu=%u #%d inf=%#x st=%#x ien=%#x g2e=%#x g1u=%#x g2u=%#x\n",
+					cpu, pmu_off_cnt[cpu], inf, st, ien, g2e, g1u, g2u);
+		}
+	}
+
 	ret = regmap_write(ctx->pmureg, regs.inform, CPU_INFORM_C2);
 	if (ret)
 		goto restore;
@@ -141,8 +160,23 @@ static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *ctx,
 	if (ret)
 		goto restore;
 	ret = regmap_update_bits(ctx->pmureg, regs.int_en, BIT(3), BIT(3));
-	if (!ret)
+	if (!ret) {
+		if (cpu == 4 || cpu == 5) {
+			static int pmu_post_cnt[8];
+
+			if (pmu_post_cnt[cpu] < (cpu == 4 ? 4 : 1)) {
+				u32 g1u = 0, g2e = 0, ien = 0;
+
+				pmu_post_cnt[cpu]++;
+				regmap_read(ctx->pmureg, regs.int_en, &ien);
+				regmap_read(ctx->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE, &g2e);
+				regmap_read(ctx->pmuintrgen, EXYNOS_GRP1_INTR_BID_UPEND, &g1u);
+				printk_deferred(KERN_INFO "s10c2-pmu: off-post cpu=%u #%d ien=%#x g2e=%#x g1u=%#x\n",
+						cpu, pmu_post_cnt[cpu], ien, g2e, g1u);
+			}
+		}
 		return 0;
+	}
 
 restore:
 	restore_ret = exynos9820_cpu_pmu_restore(ctx, &regs);
