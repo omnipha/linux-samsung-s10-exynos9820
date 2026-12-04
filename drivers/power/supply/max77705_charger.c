@@ -17,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 
 static const char *max77705_charger_model		= "max77705";
 static const char *max77705_charger_manufacturer	= "Maxim Integrated";
@@ -40,35 +41,19 @@ static enum power_supply_property max77705_charger_props[] = {
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 };
 
+/*
+ * The charger regulates its input voltage in hardware (VCHGIN_REG); this
+ * only reports it. Stepping CHGIN_LIM down from here fights the CCIC,
+ * which sets the input current itself under a PD contract (AUTOIBUS):
+ * AICL_OK then stays clear and the limit was walked to its floor while
+ * the input current was unchanged. With the OTG boost running, AICL is
+ * the boost's own VBUS on CHGIN and never settles at all.
+ */
 static irqreturn_t max77705_aicl_irq(int irq, void *irq_drv_data)
 {
 	struct max77705_charger_data *chg = irq_drv_data;
-	unsigned int regval, irq_status;
-	int err;
 
-	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &irq_status);
-	if (err < 0)
-		return IRQ_HANDLED;
-
-	// irq is fiered at the end of current decrease sequence too
-	// early check AICL_I bit to guard against that excess irq call
-	while (!(irq_status & BIT(MAX77705_AICL_I))) {
-		err = regmap_field_read(chg->rfield[MAX77705_CHG_CHGIN_LIM], &regval);
-		if (err < 0)
-			return IRQ_HANDLED;
-
-		regval--;
-
-		err = regmap_field_write(chg->rfield[MAX77705_CHG_CHGIN_LIM], regval);
-		if (err < 0)
-			return IRQ_HANDLED;
-
-		msleep(AICL_WORK_DELAY_MS);
-
-		err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &irq_status);
-		if (err < 0)
-			return IRQ_HANDLED;
-	}
+	power_supply_changed(chg->psy_chg);
 
 	return IRQ_HANDLED;
 }
@@ -102,6 +87,66 @@ static const struct regmap_irq_chip max77705_charger_irq_chip = {
 	.num_irqs		= ARRAY_SIZE(max77705_charger_irqs),
 };
 
+/*
+ * OTG VBUS: the boost and OTG bits are added to the current mode nibble
+ * (buck + charge 0x5 -> 0xf, buck 0x4 -> 0xe) and removed again, so the
+ * system buck and charging state are kept. The boost drives the pins
+ * CHGIN is fed from; it is refused while a charger input is present.
+ */
+static int max77705_otg_enable(struct regulator_dev *rdev)
+{
+	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
+	unsigned int val;
+	int err;
+
+	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &val);
+	if (err)
+		return err;
+
+	if (val & MAX77705_CHGIN_OK)
+		return -EBUSY;
+
+	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
+					MAX77705_OTG_CTRL, MAX77705_OTG_CTRL);
+}
+
+static int max77705_otg_disable(struct regulator_dev *rdev)
+{
+	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
+
+	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
+					MAX77705_OTG_CTRL, 0);
+}
+
+static int max77705_otg_is_enabled(struct regulator_dev *rdev)
+{
+	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
+	unsigned int mode;
+	int err;
+
+	err = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (err)
+		return err;
+
+	return (mode & MAX77705_OTG_CTRL) == MAX77705_OTG_CTRL;
+}
+
+static const struct regulator_ops max77705_otg_ops = {
+	.enable		= max77705_otg_enable,
+	.disable	= max77705_otg_disable,
+	.is_enabled	= max77705_otg_is_enabled,
+};
+
+static const struct regulator_desc max77705_otg_desc = {
+	.name		= "usb-otg-vbus",
+	.of_match	= "usb-otg-vbus",
+	.type		= REGULATOR_VOLTAGE,
+	.owner		= THIS_MODULE,
+	.ops		= &max77705_otg_ops,
+	.fixed_uV	= 5000000,
+	.n_voltages	= 1,
+};
+
 static int max77705_charger_enable(struct max77705_charger_data *chg)
 {
 	int rv;
@@ -117,6 +162,9 @@ static void max77705_charger_disable(void *data)
 {
 	struct max77705_charger_data *chg = data;
 	int rv;
+
+	/* no boost without an owner once the regulator is gone */
+	regmap_field_update_bits(chg->rfield[MAX77705_MODE], MAX77705_OTG_CTRL, 0);
 
 	rv = regmap_field_write(chg->rfield[MAX77705_CHG_EN], MAX77705_CHG_DISABLE);
 	if (rv)
@@ -148,12 +196,27 @@ static int max77705_set_input_current(struct max77705_charger_data *chg, int val
 	return regmap_field_write(chg->rfield[MAX77705_CHG_CHGIN_LIM], regval);
 }
 
+/*
+ * The fast-charge ceiling: the battery's constant-charge-current-max when
+ * it gives one, and never past the 6-bit CHG_CC field (63 x 50 mA).
+ */
+static int max77705_charge_current_max(struct max77705_charger_data *chg)
+{
+	int max = MAX77705_CURRENT_CHG_MAX;
+
+	if (chg->bat_info && chg->bat_info->constant_charge_current_max_ua > 0)
+		max = min(max, chg->bat_info->constant_charge_current_max_ua);
+
+	return max;
+}
+
 static int max77705_set_charge_current(struct max77705_charger_data *chg, int val)
 {
 	unsigned int regval;
 
 	/* 6-bit CHG_CC field tops out at 0x3f * 50 mA = 3150 mA */
-	regval = clamp(val, MAX77705_CURRENT_CHGIN_MIN, MAX77705_CURRENT_CHG_MAX) /
+	regval = clamp(val, MAX77705_CURRENT_CHGIN_MIN,
+		       max77705_charge_current_max(chg)) /
 		 MAX77705_CURRENT_CHG_STEP;
 
 	return regmap_field_write(chg->rfield[MAX77705_CHG_CC_LIM], regval);
@@ -511,6 +574,15 @@ static int max77705_charger_initialize(struct max77705_charger_data *chg)
 	if (err)
 		goto err;
 
+	/*
+	 * Input voltage regulation (AICL) is the hardware's; a factory flow
+	 * can leave it disabled (CNFG_06 DIS_AICL), stock clears it too.
+	 */
+	err = regmap_update_bits(regmap, MAX77705_CHG_REG_CNFG_06,
+				 MAX77705_DIS_AICL_MASK, 0);
+	if (err)
+		goto err;
+
 	/* fast charge timer disable */
 	/* restart threshold disable */
 	/* pre-qual charge disable */
@@ -618,6 +690,8 @@ err:
 static int max77705_charger_probe(struct i2c_client *i2c)
 {
 	struct power_supply_config pscfg = {};
+	struct regulator_config rcfg = {};
+	struct regulator_dev *rdev;
 	struct max77705_charger_data *chg;
 	struct regmap_irq_chip *chip_desc;
 	struct device *dev;
@@ -695,6 +769,12 @@ static int max77705_charger_probe(struct i2c_client *i2c)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to enable charge\n");
 
+	rcfg.dev = dev;
+	rcfg.driver_data = chg;
+	rdev = devm_regulator_register(dev, &max77705_otg_desc, &rcfg);
+	if (IS_ERR(rdev))
+		return dev_err_probe(dev, PTR_ERR(rdev), "failed to register OTG regulator\n");
+
 	return devm_add_action_or_reset(dev, max77705_charger_disable, chg);
 }
 
@@ -704,12 +784,24 @@ static const struct of_device_id max77705_charger_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, max77705_charger_of_match);
 
+/*
+ * A reset with the OTG boost running leaves the system unable to come
+ * back up: the boost keeps VBUS alive through the reset. Stop it first.
+ */
+static void max77705_charger_shutdown(struct i2c_client *i2c)
+{
+	struct max77705_charger_data *chg = i2c_get_clientdata(i2c);
+
+	regmap_field_update_bits(chg->rfield[MAX77705_MODE], MAX77705_OTG_CTRL, 0);
+}
+
 static struct i2c_driver max77705_charger_driver = {
 	.driver = {
 		.name = "max77705-charger",
 		.of_match_table = max77705_charger_of_match,
 	},
 	.probe = max77705_charger_probe,
+	.shutdown = max77705_charger_shutdown,
 };
 module_i2c_driver(max77705_charger_driver);
 
