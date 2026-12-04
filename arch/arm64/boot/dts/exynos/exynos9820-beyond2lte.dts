@@ -9,6 +9,7 @@
 #include "exynos9820-common.dtsi"
 #include <dt-bindings/clock/exynos9820.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/usb/pd.h>
 
 / {
 	model = "Samsung Galaxy S10+ (SM-G975F)";
@@ -169,11 +170,29 @@
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
-	extcon = <&max77705_muic>;
 };
 
 &max77705_muic {
-	usb-role-switch = <&usbdrd_dwc3>;
+	compatible = "maxim,max77705-usbc";
+	interrupt-parent = <&max77705>;
+	interrupts = <3>;
+	maxim,charger = <&max77705_charger>;
+	vbus-supply = <&max77705_otg_vbus>;
+	/delete-property/ usb-role-switch;
+
+	connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+			     PDO_FIXED_HIGHER_CAP | PDO_FIXED_USB_COMM |
+			     PDO_FIXED_DATA_SWAP)
+			     PDO_FIXED(9000, 2000, 0)>;
+		op-sink-microwatt = <15000000>;
+		usb-role-switch = <&usbdrd_dwc3>;
+	};
 };
 
 &pcie_wifi {
