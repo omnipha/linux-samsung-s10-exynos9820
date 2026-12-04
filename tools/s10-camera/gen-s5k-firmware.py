@@ -77,6 +77,18 @@ MODELS = {
             (TABLE_MASTER, ["sensor_3p9_setfile_A_dualsync_Master"]),
         ],
     },
+    "s5k3m3": {
+        "model_id": 0x30D3,
+        "revision": 0xA301,
+        "input_file": "fimc-is-cis-3m3-setA.h",
+        "input_sha256": "f1f2c003e0dee60525a6b5bfe35a17a06969d56aa090102f5479fb0ab6130c34",
+        "output_sha256": "d7241d42d337511c98c7bc51a1d2f5aa3ba9fea4c21f04242f83cb2dc9dc5134",
+        "tables": [
+            (TABLE_GLOBAL, ["sensor_3m3_setfile_A_Global"]),
+            (TABLE_MODE_BASE + 0, ["sensor_3m3_setfile_A_4032x3024_30fps"]),
+            (TABLE_MODE_BASE + 1, ["sensor_3m3_setfile_A_2016x1512_30fps"]),
+        ],
+    },
 }
 
 
