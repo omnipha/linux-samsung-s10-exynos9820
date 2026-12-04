@@ -11,11 +11,34 @@
 #
 # Read-only with respect to /boot, loader and default entries; the only
 # side effect is GPU load. No audio. No reboot.
+#
+# Shutdown safety (2026-12-02 reboot): a renderer blocked in glFinish()
+# survives SIGKILL and keeps the root filesystem busy while systemd waits.
+# Every renderer call is therefore bounded by `timeout -s KILL`, the script
+# stops at the first hung render, and a leftover renderer from an earlier run
+# makes the script refuse to start instead of piling up more of them.
 set -u
 
 OUT=/root/g3d-pd-11
-mkdir -p "$OUT"
 LOG=$OUT/g3d-pd-11.log
+RENDER=/usr/local/bin/s10-g3d-render
+RENDER_TIMEOUT_S=30
+
+# systemd 262 on this image ignores ConditionKernelRelease=, so the unit
+# cannot gate on the kernel. Gate here instead: the coordinator exports
+# S10_G3D_EXPECT_KERNEL=<release> when starting the measurement.
+if [ -n "${S10_G3D_EXPECT_KERNEL:-}" ] && [ "$(uname -r)" != "$S10_G3D_EXPECT_KERNEL" ]; then
+	echo "g3d-pd: skipping, kernel $(uname -r) != $S10_G3D_EXPECT_KERNEL" >&2
+	exit 0
+fi
+
+if pgrep -x s10-g3d-render >/dev/null 2>&1; then
+	echo "g3d-pd: refusing to start, s10-g3d-render already running:" >&2
+	pgrep -ax s10-g3d-render >&2
+	exit 1
+fi
+
+mkdir -p "$OUT"
 exec >>"$LOG" 2>&1
 
 GPU=/sys/devices/platform/soc@0/18500000.gpu
@@ -51,8 +74,16 @@ while [ "$i" -le "$CYCLES" ]; do
 	irq_a=$(irq_count)
 
 	# --- render phase (forces runtime resume / power_on) ---
-	/usr/local/bin/s10-g3d-render "$RENDER_S" > "$OUT/render-$i.txt" 2>&1
+	# Bounded: a wedged GPU must not leave a renderer behind for shutdown.
+	timeout -s KILL "$RENDER_TIMEOUT_S" "$RENDER" "$RENDER_S" > "$OUT/render-$i.txt" 2>&1
 	rc=$?
+	if [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; then
+		echo "cycle $i: renderer timed out after ${RENDER_TIMEOUT_S}s (rc=$rc); GPU wedged, stopping measurement"
+		if pgrep -x s10-g3d-render >/dev/null 2>&1; then
+			echo "cycle $i: renderer still alive after SIGKILL (D state), reboot required" >&2
+		fi
+		break
+	fi
 	freq_load=$(cat "$DEV/cur_freq" 2>/dev/null || echo 0)
 	irq_b=$(irq_count)
 
