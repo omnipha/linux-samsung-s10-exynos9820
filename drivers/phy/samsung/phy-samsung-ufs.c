@@ -167,6 +167,7 @@ static int samsung_ufs_phy_init(struct phy *phy)
 
 	ss_phy->lane_cnt = phy->attrs.bus_width;
 	ss_phy->ufs_phy_state = CFG_PRE_INIT;
+	ss_phy->need_pre_init = true;
 
 	return 0;
 }
@@ -184,10 +185,12 @@ static int samsung_ufs_phy_power_on(struct phy *phy)
 		return ret;
 	}
 
-	if (ss_phy->ufs_phy_state == CFG_PRE_INIT) {
+	if (ss_phy->need_pre_init && ss_phy->ufs_phy_state == CFG_PRE_INIT) {
 		ret = samsung_ufs_phy_calibrate(phy);
 		if (ret)
 			dev_err(ss_phy->dev, "ufs phy calibration failed\n");
+		else
+			ss_phy->need_pre_init = false;
 	}
 
 	return ret;
@@ -260,6 +263,7 @@ static int samsung_ufs_phy_exit(struct phy *phy)
 	struct samsung_ufs_phy *ss_phy = get_samsung_ufs_phy(phy);
 
 	ss_phy->ufs_phy_state = CFG_TAG_MAX;
+	ss_phy->need_pre_init = false;
 
 	return 0;
 }

@@ -29,10 +29,15 @@ struct msgbuf_buf_addr {
 };
 
 int brcmf_proto_msgbuf_rx_trigger(struct device *dev);
+int brcmf_proto_msgbuf_tx_mbdata(struct device *dev, u32 mb_data);
 void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid);
 int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr);
 void brcmf_proto_msgbuf_detach(struct brcmf_pub *drvr);
 #else
+static inline int brcmf_proto_msgbuf_tx_mbdata(struct device *dev, u32 mb_data)
+{
+	return -EOPNOTSUPP;
+}
 static inline int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 {
 	return 0;

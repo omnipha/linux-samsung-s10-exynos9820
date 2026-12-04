@@ -134,6 +134,7 @@ struct samsung_ufs_phy {
 	struct samsung_ufs_phy_pmu_isol isol;
 	u8 lane_cnt;
 	int ufs_phy_state;
+	bool need_pre_init;
 	enum phy_mode mode;
 };
 
