@@ -117,6 +117,15 @@ Coordinator measurement, one-shot `g8c5ade8a0f14` (origin/main `8c5ade8a0`, PR #
 5. **Artifacts:** logs `/home/user/g3d-pd-11-round6-8c5ade8a0f14/` (`dmesg-start.txt`, `g3d-pd-11.log`); issue #11 comment `7358616986`.
 6. **Lesson for round 6:** any CMU/SYSREG access must happen strictly inside the gates-open window (boot-time off worked with the round-4 register set at `2.3s`); reads outside it abort. The `out=0x8` vs `out=0x24` delta from §9.7 remains the concrete lead for the runtime power-off handshake.
 
+### 9.9 Round-6 Fix One-Shot Verdict 2026-12-04 (Measured on `7.2.0-rc2-ge1fdcf0ae928`) — PARTIAL (SYSREG restore kept the GPU alive across a 36 h one-shot run, but the first post-wake `power_off` still times out `-110` and the domain stays pinned always-on)
+
+Round-6 (PR #173, origin/main `e1fdcf0ae`) added `SYSREG_G3D_DRCG_EN` (`0x18420104`) plus the mux/bus-user CON fields to the save/restore inside the gates-open window only. Coordinator one-shot (booted 2026-12-02 21:43 UTC, measured 2026-12-04 07:11:35–07:12:57 UTC, `boot_id 18285248-0942-42ea-948e-afc32dd8c9e7`, prod default `84a2f739` untouched):
+
+1. **Boot off and wake stay healthy, no boot regression:** boot-time `power_off` at `2.357234 s` reaches `outer=0x0 embedded=0x0 out=0x8`; wake at `14.097579 s` reports `powered on via saved CMU (outer=0x1 embedded=0x1 out=0x24)`. 0 synchronous aborts, 0 dtzpc SMC failures, 0 GPU/MMU/job faults, 0 oops.
+2. **GPU fully functional across 36 h one-shot:** 10/10 idle→render→idle cycles `rc=0`, `runtime_status` suspended at every cycle end, `irq_delta` 279–291 per cycle, renderer 69.2–72.2 fps, devfreq scales 156→433 MHz (§9.7: 69.7–70.6 fps — no regression).
+3. **First post-wake `power_off` at `14.257990 s` still times out `-110` with the identical triple `outer=0x1 emb=0x1 out=0x24`** (BIT(5) outstanding OUT request never consumed), the rollback restores clocks, and at `14.423121 s` the driver pins the domain always-on after 2 attempts. Exactly 3 G3D-pd lines in the whole run (no retry spam). **Done-when unmet:** no runtime `power_off` reaches `outer=0x0` after a completed OFF→ON cycle.
+4. **Round-7 lead (coordinator analysis 2026-12-04):** the post-wake `power_off` drives `PMU_G3D`+`PMU_EMBEDDED_G3D` to `LOCAL_PWR_CFG=0` (rollback proved they poll to 0 and re-arm to 1, `emb_off=true` path) and leaves `PMU_EMBEDDED_G3D_OUT.BIT(5)` set — unlike the working boot off (`out=0x8`). `power_on` also finds `PMU_G3D_STATUS` already 0 and skips its PMU-off entirely, so the standalone `exynos9820_g3d_pmu_power_off()` (rollback path) never clears `PMU_EMBEDDED_G3D_CONFIGURATION` before re-arming OUT — a deeper PMU-off (clear embedded `CONFIGURATION` via the `emb_off=true` rollback order) before the next `power_off` request is the testable next step. No register-access widening; keep the round-4 set.
+5. **Artifacts:** logs `/home/user/g3d-pd-11-round7-e1fdcf0ae928/` (`g3d-pd-11.log`, `dmesg-new.log`, `dmesg-end.txt`); loader `pmos-mb007.conf` removed after measurement (exactly 3 entries, `ubootefi.var == .orig`, cmp OK); `s10-g3d-pd-measure.service` disabled.
 
 ## 1. Context & Provenance
 
