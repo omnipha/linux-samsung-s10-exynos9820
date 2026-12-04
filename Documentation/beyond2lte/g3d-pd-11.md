@@ -280,6 +280,60 @@ from the boot path was still running) and later sat behind
    return timer `12:16:32Z` boots prod `84a2f739`; this kernel stays
    one-shot only.
 
+### 9.12 Round-10 verdict 2026-12-04 (BLOCKED, no code change) — verified upstream reference added as the concrete lead for round 11
+
+Round 10 (session `b4c79f6a`, worktree `s10-g3d-r10`, started
+`2026-12-04 09:41 UTC` against origin/main `9b7e70a72`) ended
+`PACKAGE_BLOCKED` with **zero code changes** (worktree clean, no branch, no
+PR). The worker declined to invent a non-speculative fix: the repository
+contains no verified sequence that documents which source asserts
+`PMU_EMBEDDED_G3D_IN` (`0x2124`) bit 6 during the post-wake `0x2100 = 0`
+transition, and an off-side `SMC_CMD_PREPARE_PD_ONOFF` has no in-repo
+evidence either (the working boot `power_off` completes in 825 us without
+any SMC call). All previously attempted register variants (PLL_G3D off,
+OUT `BIT(1)`/`BIT(2)`, SYSREG `0x18420104`, 200/1000 ms settle delays) are
+exhausted. Refusing blind unverified writes was the correct outcome.
+
+**Concrete new lead (obtained after the block):** the port source of our
+driver, `EithanAsulin/exynos-9825-mainline-linux` branch `upstream`, was
+fetched and is now preserved **in-repo** as
+`Documentation/beyond2lte/recovery/reference/exynos9820-g3d.c.upstream-ref`
+(476 lines, `SPDX GPL-2.0-only`, byte-identical to
+`raw.githubusercontent.com/.../upstream/drivers/soc/samsung/exynos9820-g3d.c`,
+retrieved `2026-12-04`). Two differences against our
+`drivers/soc/samsung/exynos9820-g3d.c` are directly relevant to the stall:
+
+1. **Upstream closes the CMU activity path *before* the embedded PMU
+   handshake.** `exynos9820_g3d_pd_power_off()` first clears `BIT(2)` in
+   `CMU_QCH_BUSIF_HPMG3D` (`0x303c`), then calls
+   `exynos9820_g3d_cmu_gates(pd, false)` (drops `GATE_MANUAL|GATE_ENABLE`
+   on all 23 G3D gates, including `CMU_GATE_HPM_G3D0` `0x2008`,
+   `CMU_GATE_BUSIF_HPMG3D` `0x2038`, `CMU_GATE_D_TZPC_G3D` `0x203c`), and
+   only then clears `PMU_EMBEDDED_G3D_CONFIGURATION` (`0x2100`) and polls
+   `0x2104`. Our driver does the opposite: it keeps the gates open across
+   the whole handshake (required for the measured rollback invariant) and
+   never touches the HPM QCH before the PMU clear. A Q-channel left
+   requesting activity is exactly the kind of input that can hold
+   `PMU_EMBEDDED_G3D_IN` bit 6 asserted during the off handshake.
+2. **Upstream polls `PMU_EMBEDDED_G3D_STATUS` (`0x2104`) bit 0 to 0, waits
+   130-160 us, then clears the outer `PMU_G3D_CONFIGURATION` (`0x2380`) in
+   the same call** — i.e. a two-phase embedded-then-outer off with an
+   inter-phase delay. Our `exynos9820_g3d_pmu_power_off()` withdraws
+   `OUT_EN` first and races the phases differently.
+
+Round-11 therefore ports the upstream off-sequence ordering (HPM QCH
+`0x303c` `BIT(2)` close + HPM/ASB/TZPC gate closure before the embedded
+`0x2100` clear, embedded->outer two-phase with delay) while preserving our
+measured invariants (failed off leaves the domain powered with gates open
+via rollback; `power_on()` restores gates/muxes unconditionally; bounded
+retries; no `GENPD_FLAG_ALWAYS_ON` as primary fix). Done-when is unchanged:
+first runtime `power_off` after a completed OFF->ON cycle reaches
+`outer=0x0 embedded=0x0`.
+
+No hardware measurement was made for round 10 (no kernel change); the
+one-shot `7.2.0-rc2-gd2eb6a0e73a0` state from §9.11 stands and this kernel
+stays one-shot only.
+
 ## 10. Measurement tooling: shutdown safety (2026-12-04)
 
 The measurement renderer is plain userspace, but a hung GPU job puts it in an
