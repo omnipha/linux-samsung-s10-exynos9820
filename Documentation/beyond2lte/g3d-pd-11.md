@@ -202,3 +202,27 @@ To verify Issue #11 on `beyond2lte` hardware (keeping all 3 boot entries and `ra
 3. **GPU wake -> `power_on` (10 cycles):** run 10 back-to-back idle (`>= 200 ms`) -> GPU render (`kmscube` or offscreen `EGL_PLATFORM_SURFACELESS_MESA` on `Mali-G76 MC12 (Panfrost)`) -> idle cycles; confirm `runtime_status` toggles `suspended -> active -> suspended` on every cycle with valid rendered frames.
 4. **`devfreq` trigger after wake:** apply GPU shader load after waking from `power_off` and verify `/sys/class/devfreq/18500000.gpu/cur_freq` scales `156 -> 433 MHz` and returns cleanly on idle (`trans_stat` increments, 0 ACPM IPC errors).
 5. **0-Faults criterion:** zero `panfrost` GPU/MMU/job faults, zero `DTZPC unlock SMC failed`, zero mux/PMU timeouts, zero kernel oops/`WARN`/`BUG`/SError in `dmesg`, and `boot_id` unchanged.
+
+## 10. Measurement tooling: shutdown safety (2026-12-04)
+
+The measurement renderer is plain userspace, but a hung GPU job puts it in an
+uninterruptible kernel wait. Observed on the `g8c5ade8a0f14` one-shot boot:
+three `s10-g3d-render` processes stayed alive through `SIGKILL` and the
+reboot took about six minutes.
+
+Rules for the measurement path:
+
+- `s10-g3d-pd-measure.sh` refuses to start if `s10-g3d-render` is already
+  running, bounds every render with `timeout -s KILL 30`, and stops at the
+  first timeout instead of starting more renderers.
+- `s10-g3d-pd-measure.service` uses `KillMode=control-group`,
+  `TimeoutStopSec=20s`, `SendSIGKILL=yes`.
+- The installed systemd (262) does not know `ConditionKernelRelease=` and
+  logs `Unknown key ... ignoring`. The unit is therefore kept **disabled**;
+  the coordinator sets `S10_G3D_EXPECT_KERNEL=<release>` in a drop-in and
+  starts it explicitly for each one-shot kernel.
+- Run the measurement only from a unit or a shell that is stopped before a
+  reboot; never leave a renderer running when a reboot is requested.
+
+A process stuck in an uninterruptible wait survives every signal, so these
+rules limit the damage but do not remove the kernel-side hang.

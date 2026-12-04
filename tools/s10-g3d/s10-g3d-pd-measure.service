@@ -1,0 +1,25 @@
+[Unit]
+Description=G3D power-domain runtime-PM measurement (issue #11, one-shot kernel)
+Documentation=file:///home/user/github_repos/linux-samsung-s10-exynos9820/Documentation/beyond2lte/g3d-pd-11.md
+After=multi-user.target network-online.target s10-cp-bringup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The installed systemd (262) does not know ConditionKernelRelease=. The
+# script gates on S10_G3D_EXPECT_KERNEL instead; without it the script runs.
+# The coordinator sets this per one-shot kernel via a drop-in before start.
+Environment=S10_G3D_EXPECT_KERNEL=
+# A renderer wedged in glFinish() must not outlive the unit or delay reboot:
+# kill the whole control group and escalate to SIGKILL after 20 s.
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+SendSIGKILL=yes
+ExecStart=/bin/sh /usr/local/sbin/s10-g3d-pd-measure.sh
+TimeoutStartSec=1200
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
