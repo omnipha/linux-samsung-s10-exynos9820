@@ -219,8 +219,28 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 					   struct cpuidle_driver *drv, int idx)
 {
 	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
+	int ret;
 
-	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
+	if (!idx) {
+		cpu_do_idle();
+		return 0;
+	}
+
+	/*
+	 * Fall back to WFI when a CPU_PM_ENTER notifier vetoes deeper idle
+	 * (e.g. Exynos9820 C2 group exclusion or s2idle sys_insuspend).
+	 */
+	if (cpu_pm_enter()) {
+		ct_cpuidle_enter();
+		cpu_do_idle();
+		ct_cpuidle_exit();
+		return 0;
+	}
+
+	ret = psci_cpu_suspend_enter(state[idx]);
+	cpu_pm_exit();
+
+	return ret ? -1 : idx;
 }
 
 static const struct of_device_id psci_idle_state_match[] = {
@@ -347,6 +367,37 @@ static void psci_cpu_deinit_idle(int cpu)
 	psci_cpuidle_use_syscore = false;
 }
 
+/*
+ * Keep states marked samsung,cpuidle-disabled-by-default registered in sysfs
+ * so userspace can enable them after arming a watchdog.
+ */
+static void psci_dt_disable_idle_states_by_default(struct cpuidle_driver *drv,
+						   unsigned int cpu)
+{
+	struct device_node *cpu_node __free(device_node) =
+			of_cpu_device_node_get(cpu);
+	struct device_node *state_node;
+	unsigned int dt_idx, state_idx = 1;
+
+	if (!cpu_node)
+		return;
+
+	for (dt_idx = 0; state_idx < drv->state_count; dt_idx++) {
+		state_node = of_get_cpu_state_node(cpu_node, dt_idx);
+		if (!state_node)
+			break;
+
+		if (of_device_is_available(state_node)) {
+			if (of_property_read_bool(state_node,
+						  "samsung,cpuidle-disabled-by-default"))
+				drv->states[state_idx].flags |= CPUIDLE_FLAG_OFF;
+			state_idx++;
+		}
+
+		of_node_put(state_node);
+	}
+}
+
 static int psci_idle_init_cpu(struct device *dev, int cpu)
 {
 	struct cpuidle_driver *drv;
@@ -399,6 +450,7 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 	ret = dt_init_idle_driver(drv, psci_idle_state_match, 1);
 	if (ret <= 0)
 		return ret ? : -ENODEV;
+	psci_dt_disable_idle_states_by_default(drv, cpu);
 
 	/*
 	 * Initialize PSCI idle states.

@@ -7,122 +7,162 @@
 
 #include <linux/array_size.h>
 #include <linux/bits.h>
+#include <linux/regmap.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
-#include <linux/regmap.h>
-#include <linux/topology.h>
+
+#include <asm/smp_plat.h>
 
 #include "exynos-pmu.h"
 
-static unsigned exynos9820_cluster_offsets[] = {
-	GS101_CLUSTER0_OFFSET,
-	GS101_CLUSTER1_OFFSET,
-	GS101_CLUSTER2_OFFSET,
+struct exynos9820_cpu_pmu_regs {
+	u32 inform;
+	u32 mask;
+	u32 int_en;
+	unsigned int group;
 };
 
-static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *pmu_context,
-				      unsigned int cpu)
-	__must_hold(&pmu_context->cpupm_lock)
+/*
+ * PMUCAL core00..03, core10..11, core20..21 use hardware slots 0..7.
+ * Aff0 0..5 share Aff1=0; the two Mongoose M4 CPUs use Aff1=1/Aff0=0..1.
+ */
+static const u32 exynos9820_cpu_int_en[] = {
+	0x1044, 0x10c4, 0x1144, 0x11c4,
+	0x1344, 0x13c4, 0x1544, 0x15c4,
+};
+
+/*
+ * Hardware limitation: two cores of the same group in C2 simultaneously
+ * lock up the SoC ({0,2,4}, {1,3,5,6}, {7}). Allow only one sleeping core
+ * per group; vetoing with -EBUSY makes cpuidle fall back to WFI.
+ * Protected by ctx->cpupm_lock.
+ */
+static const u8 exynos9820_c2_group[] = { 0, 1, 0, 1, 0, 1, 1, 2 };
+static int exynos9820_c2_group_owner[3] = { -1, -1, -1 };
+
+static int exynos9820_clear_pending(struct exynos_pmu_context *ctx,
+				    unsigned int status_reg,
+				    unsigned int clear_reg, u32 mask)
 {
-	int smp_id, cluster_id, core_id;
-	u32 reg, mask;
+	u32 pending;
+	int ret;
 
-	smp_id = smp_processor_id();
-	if (cpu != smp_id) {
-		pr_err_ratelimited(
-			"offline: not on target CPU: cpu=%u smp_id=%d\n", cpu,
-			smp_id);
+	ret = regmap_read(ctx->pmuintrgen, status_reg, &pending);
+	if (ret)
+		return ret;
 
+	return regmap_write(ctx->pmuintrgen, clear_reg, pending & mask);
+}
+
+static int exynos9820_cpu_pmu_regs(unsigned int cpu,
+				   struct exynos9820_cpu_pmu_regs *regs)
+{
+	u64 mpidr = cpu_logical_map(cpu);
+	unsigned int aff0 = MPIDR_AFFINITY_LEVEL(mpidr, 0);
+	unsigned int aff1 = MPIDR_AFFINITY_LEVEL(mpidr, 1);
+	unsigned int slot;
+
+	if (cpu != smp_processor_id())
 		return -EINVAL;
-	}
-
-	cluster_id = topology_cluster_id(cpu);
-	if (cluster_id < 0 ||
-	    cluster_id >= ARRAY_SIZE(exynos9820_cluster_offsets)) {
-		pr_err_ratelimited("invalid cluster ID for cpu: %u\n", cpu);
-
+	if (MPIDR_AFFINITY_LEVEL(mpidr, 2) ||
+	    MPIDR_AFFINITY_LEVEL(mpidr, 3))
 		return -EINVAL;
-	}
 
-	core_id = topology_core_id(cpu);
-	if (core_id < 0) {
-		pr_err_ratelimited("invalid core ID for cpu: %u\n", cpu);
-
+	if (!aff1 && aff0 < 6)
+		slot = aff0;
+	else if (aff1 == 1 && aff0 < 2)
+		slot = 6 + aff0;
+	else
 		return -EINVAL;
-	}
 
-	regmap_write(pmu_context->pmureg, GS101_CPU_INFORM(smp_processor_id()),
-		     CPU_INFORM_C2);
-
-	mask = BIT(cpu);
-	regmap_update_bits(pmu_context->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE,
-			   mask, BIT(cpu));
-
-	regmap_read(pmu_context->pmuintrgen, EXYNOS_GRP1_INTR_BID_UPEND, &reg);
-	regmap_write(pmu_context->pmuintrgen, EXYNOS_GRP1_INTR_BID_CLEAR,
-		     reg & mask);
-
-	mask = (BIT(cpu + 8));
-	regmap_read(pmu_context->pmuintrgen, EXYNOS_GRP1_INTR_BID_UPEND, &reg);
-	regmap_write(pmu_context->pmuintrgen, EXYNOS_GRP1_INTR_BID_CLEAR,
-		     reg & mask);
-
-	regmap_update_bits(
-		pmu_context->pmureg,
-		GS101_CLUSTER_CPU_INT_EN(exynos9820_cluster_offsets[cluster_id],
-					 core_id),
-		BIT(3), BIT(3));
-
+	regs->group = exynos9820_c2_group[slot];
+	regs->inform = GS101_CPU_INFORM(slot);
+	regs->mask = BIT(slot);
+	regs->int_en = exynos9820_cpu_int_en[slot];
 	return 0;
 }
 
-static int exynos9820_cpu_pmu_online(struct exynos_pmu_context *pmu_context,
-				     unsigned int cpu)
-	__must_hold(&pmu_context->cpupm_lock)
+static int exynos9820_cpu_pmu_restore(struct exynos_pmu_context *ctx,
+				      const struct exynos9820_cpu_pmu_regs *regs)
 {
-	int smp_id, cluster_id, core_id;
-	u32 reg, mask;
+	int ret, err;
 
-	smp_id = smp_processor_id();
-	if (cpu != smp_id) {
-		pr_err_ratelimited(
-			"offline: not on target CPU: cpu=%u smp_id=%d\n", cpu,
-			smp_id);
+	if (exynos9820_c2_group_owner[regs->group] == (int)smp_processor_id())
+		exynos9820_c2_group_owner[regs->group] = -1;
 
-		return -EINVAL;
+	ret = regmap_write(ctx->pmureg, regs->inform, CPU_INFORM_CLEAR);
+	err = regmap_update_bits(ctx->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE,
+				 regs->mask, 0);
+	if (!ret)
+		ret = err;
+
+	err = exynos9820_clear_pending(ctx, EXYNOS_GRP2_INTR_BID_UPEND,
+				       EXYNOS_GRP2_INTR_BID_CLEAR, regs->mask);
+	if (!ret)
+		ret = err;
+
+	err = regmap_update_bits(ctx->pmureg, regs->int_en, BIT(3), 0);
+	return ret ? ret : err;
+}
+
+static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *ctx,
+				      unsigned int cpu)
+	__must_hold(&ctx->cpupm_lock)
+{
+	struct exynos9820_cpu_pmu_regs regs;
+	int ret, restore_ret;
+
+	ret = exynos9820_cpu_pmu_regs(cpu, &regs);
+	if (ret)
+		return ret;
+
+	/* Idle path only: CPU hotplug programs the PMU unconditionally. */
+	if (!test_bit(cpu, ctx->in_cpuhp)) {
+		if (exynos9820_c2_group_owner[regs.group] >= 0 &&
+		    exynos9820_c2_group_owner[regs.group] != (int)cpu)
+			return -EBUSY;
+		exynos9820_c2_group_owner[regs.group] = cpu;
 	}
 
-	cluster_id = topology_cluster_id(cpu);
-	if (cluster_id < 0 ||
-	    cluster_id >= ARRAY_SIZE(exynos9820_cluster_offsets)) {
-		pr_err_ratelimited("invalid cluster ID for cpu: %u\n", cpu);
-		return -EINVAL;
-	}
+	ret = regmap_write(ctx->pmureg, regs.inform, CPU_INFORM_C2);
+	if (ret)
+		goto restore;
+	ret = regmap_update_bits(ctx->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE,
+				 regs.mask, regs.mask);
+	if (ret)
+		goto restore;
+	ret = exynos9820_clear_pending(ctx, EXYNOS_GRP1_INTR_BID_UPEND,
+				       EXYNOS_GRP1_INTR_BID_CLEAR, regs.mask);
+	if (ret)
+		goto restore;
+	ret = exynos9820_clear_pending(ctx, EXYNOS_GRP1_INTR_BID_UPEND,
+				       EXYNOS_GRP1_INTR_BID_CLEAR,
+				       regs.mask << 8);
+	if (ret)
+		goto restore;
+	ret = regmap_update_bits(ctx->pmureg, regs.int_en, BIT(3), BIT(3));
+	if (!ret)
+		return 0;
 
-	core_id = topology_core_id(cpu);
-	if (core_id < 0) {
-		pr_err_ratelimited("invalid core ID for cpu: %u\n", cpu);
-		return -EINVAL;
-	}
+restore:
+	restore_ret = exynos9820_cpu_pmu_restore(ctx, &regs);
+	pr_err_ratelimited("exynos9820-pmu: CPU%u entry failed: %d (restore: %d)\n",
+			   cpu, ret, restore_ret);
+	return ret;
+}
 
-	regmap_write(pmu_context->pmureg, GS101_CPU_INFORM(smp_processor_id()),
-		     CPU_INFORM_CLEAR);
+static int exynos9820_cpu_pmu_online(struct exynos_pmu_context *ctx,
+				     unsigned int cpu)
+	__must_hold(&ctx->cpupm_lock)
+{
+	struct exynos9820_cpu_pmu_regs regs;
+	int ret;
 
-	mask = BIT(cpu);
-	regmap_update_bits(pmu_context->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE,
-			   mask, (0 << cpu));
+	ret = exynos9820_cpu_pmu_regs(cpu, &regs);
+	if (ret)
+		return ret;
 
-	regmap_read(pmu_context->pmuintrgen, EXYNOS_GRP2_INTR_BID_UPEND, &reg);
-	regmap_write(pmu_context->pmuintrgen, EXYNOS_GRP2_INTR_BID_CLEAR,
-		     reg & mask);
-
-	regmap_update_bits(
-		pmu_context->pmureg,
-		GS101_CLUSTER_CPU_INT_EN(exynos9820_cluster_offsets[cluster_id],
-					 core_id),
-		BIT(3), 0);
-
-	return 0;
+	return exynos9820_cpu_pmu_restore(ctx, &regs);
 }
 
 const struct exynos_pmu_data exynos9820_pmu_data = {
