@@ -124,6 +124,11 @@
 	};
 };
 
+&codec_irq {
+	/delete-property/ samsung,pin-con-pdn;
+	/delete-property/ samsung,pin-pud-pdn;
+};
+
 &pinctrl_cmgp {
 	bt_en: bt-en-pins {
 		samsung,pins = "gpm8-0";
@@ -135,8 +140,6 @@
 		samsung,pins = "gpm24-0";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
-		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 	};
 
 	s10_pmic_i2c: s10-pmic-i2c {
