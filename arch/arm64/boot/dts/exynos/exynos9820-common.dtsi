@@ -324,6 +324,10 @@
 		monitored-battery = <&battery>;
 		interrupt-parent = <&max77705>;
 		interrupts = <0>;
+
+		max77705_otg_vbus: usb-otg-vbus {
+			regulator-name = "usb-otg-vbus";
+		};
 	};
 
 	max77705_muic: typec@25 {
