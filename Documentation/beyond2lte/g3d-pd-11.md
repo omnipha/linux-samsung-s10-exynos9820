@@ -226,6 +226,60 @@ Round-8 (PR #176, origin/main `299b80563`) added **read-only** PMU regmap teleme
 5. **Done-when still unmet:** no runtime `power_off` reaches `outer=0x0 embedded=0x0` after a completed OFF→ON cycle, so G3D power gating remains open and the domain is pinned always-on after 2 attempts (`G3D power-off failed 2 times (-110); pinning domain always-on so GPU stays active` at `12.290049 s`). Exactly 3 G3D-pd failure lines in the whole run (no retry spam).
 6. **Artifacts:** logs `/home/user/g3d-pd-11-round8-299b8056301c/` (`dmesg.txt`, `g3d-pd-11.log`); loader `pmos-mb007.conf` removed after the measurement (exactly 3 entries: prod `84a2f739` default, `4335ac7b` fallback, safemode; `ubootefi.var == .orig`, cmp OK); this kernel stays one-shot only.
 
+### 9.11 Round-9 post-wake entry telemetry verdict 2026-12-04 (Measured on `7.2.0-rc2-gd2eb6a0e73a0`) — PARTIAL (GPU fully functional; the stalling bits appear **during** the embedded off handshake, not at entry)
+
+Round-9 (PR #178, origin/main `d2eb6a0e7`) added the first-wake and
+post-wake **entry** snapshots of the same 7 PMU registers. Kernel built,
+installed and one-shot booted `2026-12-04 09:11 UTC` (`boot_id
+a90702cf-3bb6-4f33-bfcd-ba2fc2c3f842`, prod default `84a2f739` untouched).
+The queued unit could not start at `09:11:14Z` (guard: an `s10-g3d-render`
+from the boot path was still running) and later sat behind
+`beyond2lte-bt-setup` / `s10-wlan-soak` holding `multi-user.target`, so
+`s10-g3d-pd-measure.sh` was run manually `09:26:27-09:27:49 UTC`,
+10 idle->render->idle cycles:
+
+1. **Boot off and wake unchanged:** boot `power_off` at `2.305275 s` logs
+   `entry-ok (ret=0 retries=0 elapsed=825us): g3d[0x2384=0x1 0x2388=0x10
+   0x23a4=0x0] emb[0x2104=0x1 0x2108=0x10 0x2120=0x24 0x2124=0x0]` and
+   `G3D domain powered off (outer=0x0 embedded=0x0 out=0x8)`; wake at
+   `11.752925 s` reports `powered on via saved CMU (outer=0x1 embedded=0x1
+   out=0x24)` and `pmu_on first-wake (ret=0 retries=0 elapsed=0us)` with
+   `emb[... 0x2108=0x10 ... 0x2124=0x0]`.
+2. **New measured fact — the entry state is clean:** the new
+   `pmu_off post-wake-entry` snapshot at `11.913967 s` (ret=0, elapsed=0us)
+   reads `g3d[0x2384=0x1 0x2388=0x10 0x23a4=0x0] emb[0x2104=0x1
+   0x2108=0x10 0x2120=0x24 0x2124=0x0]` — **bit-identical to the working
+   boot-off entry.** The failure snapshot 48 us later
+   (`fail-emb (ret=-110 retries=0 elapsed=100296us)` at `11.914015 s`) reads
+   `emb[0x2104=0x1 0x2108=0x15 0x2120=0x24 0x2124=0x40]`; the retry at
+   `12.078263 s` is identical, then rollback (`11.914570 s`) and pinning
+   always-on after 2 attempts (`12.078850 s`).
+3. **Round-8 reading refuted:** the embedded PMU is *not* already stalled
+   before our off request. `PMU_EMBEDDED_G3D_STATES` bit 2 (`0x2108`) and
+   `PMU_EMBEDDED_G3D_IN` bit 6 (`0x2124`) still read the working-boot values
+   at `post-wake-entry` and only appear while our own `OUT_EN` withdrawal /
+   embedded `CONFIGURATION` clear handshake is in flight. No register
+   pre-state distinguishes boot-off from runtime-off — the difference is in
+   the domain's power history (boot: CMU untouched, never powered on by us;
+   runtime: powered on via saved CMU + restored muxes + re-enabled
+   `PLL_G3D`) or in a request that only exists after the GPU has run.
+   Round 10 must target that, not more entry-state telemetry.
+4. **GPU fully functional:** 10/10 cycles `rc=0`, `runtime_status
+   suspended` at every cycle end, `irq_delta` 281-285, renderer 69.9-70.6
+   fps, devfreq `156->433 MHz`, 0 dtzpc SMC failures, 0 GPU/MMU/job faults,
+   0 oops, `boot_id` unchanged.
+5. **Done-when still unmet:** no runtime `power_off` reaches
+   `outer=0x0 embedded=0x0` after a completed OFF->ON cycle; the domain is
+   pinned always-on, exactly 3 G3D-pd failure lines, 0 retry spam.
+6. **Artifacts and loader:** logs
+   `/home/user/g3d-pd-11-round9-d2eb6a0e73a0/` (`dmesg.txt`,
+   `dmesg-new.log`, `g3d-pd-11.log`); `pmos-mb007.conf` removed after the
+   completed measurement -> exactly 3 entries (prod `84a2f739` default,
+   `4335ac7b` fallback, safemode), `ubootefi.var == .orig` cmp OK, 0
+   `LoaderEntryOneShot`, `s10-g3d-pd-measure.service` disabled again;
+   return timer `12:16:32Z` boots prod `84a2f739`; this kernel stays
+   one-shot only.
+
 ## 10. Measurement tooling: shutdown safety (2026-12-04)
 
 The measurement renderer is plain userspace, but a hung GPU job puts it in an
