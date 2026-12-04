@@ -20,6 +20,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
+#include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -33,9 +34,20 @@
 #define PB02_REG_B1CTRL2	0x0c
 #define PB02_REG_B2CTRL1	0x0d
 #define PB02_REG_B2CTRL2	0x0e
+#define PB02_REG_FLED_CTRL1	0x12
+#define PB02_REG_FLED_CUR1	0x14
+#define PB02_REG_FLED_TIME1	0x15
 #define PB02_REG_BST_CTRL2	0x1d
 #define PB02_REG_LCTRL(n)	(0x1d + (n))
 #define PB02_MAX_REG		0x32
+
+#define PB02_FLED_MODE_MASK	0xc0
+#define PB02_FLED_TORCH_ON	0xc0
+#define PB02_FLED_FLASH_ON	0x80
+#define PB02_FLED_LV_MASK	0x08
+#define PB02_FLED_FLASH_CUR	0x0c	/* 1250 mA */
+#define PB02_FLED_FLASH_TIME	0x07	/* 500 ms */
+#define PB02_FLED_TORCH_TIME	0x0f	/* 16 s */
 
 #define PB02_BUCK1_MIN_UV	400000
 #define PB02_BUCK1_STEP_UV	6250
@@ -149,6 +161,13 @@ static const struct regulator_desc pb02_secondary_desc[] = {
 
 struct pb02 {
 	struct regmap *map;
+	struct mutex fled_lock;
+	struct led_classdev torch;
+	struct led_classdev strobe;
+	unsigned int fled_ctrl1_init;
+	unsigned int fled_cur1_init;
+	unsigned int fled_time1_init;
+	bool fled_initialized;
 	DECLARE_BITMAP(writable, PB02_MAX_REG + 1);
 	struct pb02_saved_reg saved[ARRAY_SIZE(pb02_secondary_desc) + 1];
 	unsigned int num_saved;
@@ -218,10 +237,124 @@ static void pb02_restore_secondary(void *data)
 	}
 }
 
+static const u8 pb02_torch_table[] = { 2, 4, 4, 5, 6, 8, 9, 10, 10, 12 };
+
+static int pb02_torch_set(struct led_classdev *led, enum led_brightness value)
+{
+	struct pb02 *pb02 = container_of(led, struct pb02, torch);
+	unsigned int idx;
+	int ret;
+
+	mutex_lock(&pb02->fled_lock);
+	if (value == LED_OFF) {
+		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
+					 PB02_FLED_MODE_MASK, 0);
+		mutex_unlock(&pb02->fled_lock);
+		return ret;
+	}
+
+	idx = min_t(unsigned int, value, ARRAY_SIZE(pb02_torch_table)) - 1;
+	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CUR1,
+				 0x0f, pb02_torch_table[idx]);
+	if (!ret)
+		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_TIME1,
+					 0x0f, PB02_FLED_TORCH_TIME);
+	if (!ret)
+		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
+					 PB02_FLED_MODE_MASK | PB02_FLED_LV_MASK,
+					 PB02_FLED_TORCH_ON);
+	mutex_unlock(&pb02->fled_lock);
+	return ret;
+}
+
+static int pb02_strobe_set(struct led_classdev *led, enum led_brightness value)
+{
+	struct pb02 *pb02 = container_of(led, struct pb02, strobe);
+	int ret;
+
+	mutex_lock(&pb02->fled_lock);
+	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
+				 PB02_FLED_MODE_MASK, 0);
+	if (ret || value == LED_OFF) {
+		mutex_unlock(&pb02->fled_lock);
+		return ret;
+	}
+
+	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CUR1,
+				 0xf0, PB02_FLED_FLASH_CUR << 4);
+	if (!ret)
+		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_TIME1,
+					 0xf0, PB02_FLED_FLASH_TIME << 4);
+	if (!ret)
+		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
+					 PB02_FLED_MODE_MASK | PB02_FLED_LV_MASK,
+					 PB02_FLED_FLASH_ON);
+	mutex_unlock(&pb02->fled_lock);
+	return ret;
+}
+
+static void pb02_restore_fled(void *data)
+{
+	struct pb02 *pb02 = data;
+	int ret;
+
+	mutex_lock(&pb02->fled_lock);
+	regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
+			   PB02_FLED_MODE_MASK, 0);
+	ret = regmap_write(pb02->map, PB02_REG_FLED_CUR1, pb02->fled_cur1_init);
+	ret |= regmap_write(pb02->map, PB02_REG_FLED_TIME1, pb02->fled_time1_init);
+	ret |= regmap_write(pb02->map, PB02_REG_FLED_CTRL1, pb02->fled_ctrl1_init);
+	if (ret)
+		pr_err("s10-s2mpb02: restore FLED registers failed: %d\n", ret);
+	mutex_unlock(&pb02->fled_lock);
+}
+
+static int pb02_leds_init(struct device *dev, struct pb02 *pb02)
+{
+	int ret;
+
+	mutex_init(&pb02->fled_lock);
+	ret = regmap_read(pb02->map, PB02_REG_FLED_CTRL1, &pb02->fled_ctrl1_init);
+	ret = ret ?: regmap_read(pb02->map, PB02_REG_FLED_CUR1, &pb02->fled_cur1_init);
+	ret = ret ?: regmap_read(pb02->map, PB02_REG_FLED_TIME1, &pb02->fled_time1_init);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read FLED boot state\n");
+
+	set_bit(PB02_REG_FLED_CTRL1, pb02->writable);
+	set_bit(PB02_REG_FLED_CUR1, pb02->writable);
+	set_bit(PB02_REG_FLED_TIME1, pb02->writable);
+	pb02->fled_initialized = true;
+
+	/* Register restore before LEDs so LIFO teardown unregisters sysfs first. */
+	ret = devm_add_action_or_reset(dev, pb02_restore_fled, pb02);
+	if (ret)
+		return ret;
+
+	pb02->torch.name = "white:torch";
+	pb02->torch.max_brightness = ARRAY_SIZE(pb02_torch_table);
+	pb02->torch.brightness_set_blocking = pb02_torch_set;
+	pb02->strobe.name = "s2mpb02:strobe";
+	pb02->strobe.max_brightness = 1;
+	pb02->strobe.brightness_set_blocking = pb02_strobe_set;
+
+	ret = devm_led_classdev_register(dev, &pb02->torch);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register torch LED\n");
+	ret = devm_led_classdev_register(dev, &pb02->strobe);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register strobe LED\n");
+
+	dev_info(dev, "FLED initialized (boot ctrl1=%#04x cur1=%#04x time1=%#04x)\n",
+		 pb02->fled_ctrl1_init, pb02->fled_cur1_init, pb02->fled_time1_init);
+	return 0;
+}
+
 static void pb02_shutdown(struct i2c_client *client)
 {
 	struct pb02 *pb02 = dev_get_drvdata(&client->dev);
 
+	if (pb02 && pb02->fled_initialized)
+		pb02_restore_fled(pb02);
 	if (pb02 && pb02->num_saved)
 		pb02_restore_secondary(pb02);
 }
@@ -403,6 +536,10 @@ static int pb02_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	ret = pb02_leds_init(dev, pb02);
+	if (ret)
+		return ret;
+
 	ret = devm_add_action_or_reset(dev, pb02_unready, NULL);
 	if (ret)
 		return ret;
@@ -431,4 +568,4 @@ static struct i2c_driver pb02_driver = {
 module_i2c_driver(pb02_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Samsung S2MPB02 camera sub-PMIC regulators");
+MODULE_DESCRIPTION("Samsung S2MPB02 camera sub-PMIC regulators and flash LED");
