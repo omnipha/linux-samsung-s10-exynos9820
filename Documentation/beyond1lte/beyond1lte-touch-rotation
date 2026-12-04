@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""
+beyond1lte-touch-rotation - Sync s6sy761 LIBINPUT_CALIBRATION_MATRIX with
+Phoc output transform on Samsung Galaxy S10 (beyond1lte, SM-G973F).
+
+Under simpledrm (Unknown-1), phoc 0.59.0 does not treat Unknown-1 as a
+built-in output and wlroots 0.19 does not read WL_OUTPUT, so phoc leaves
+touch coordinates in unrotated portrait axes across output rotations.
+This helper monitors zwlr_output_manager_v1, updates
+/var/lib/beyond1lte-touch/matrix.env, and retriggers udev remove+add on
+the s6sy761 input event node so libinput applies the matching transform
+without restarting phoc.
+"""
+
+import argparse
+import glob
+import os
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+TRANSFORMS = {
+    0: "normal",
+    1: "90",
+    2: "180",
+    3: "270",
+    4: "flipped",
+    5: "flipped-90",
+    6: "flipped-180",
+    7: "flipped-270",
+}
+TRANSFORM_IDS = {name: tid for tid, name in TRANSFORMS.items()}
+
+IDENTITY_MATRIX = "1 0 0 0 1 0"
+
+# Row-major 2x3 affine calibration matrices (a b c d e f) matching wlroots
+# apply_output_transform() in types/wlr_cursor.c on normalized [0, 1]^2.
+TRANSFORM_MATRICES = {
+    0: "1 0 0 0 1 0",      # normal: (x, y)
+    1: "0 -1 1 1 0 0",     # 90:     (1 - y, x)
+    2: "-1 0 1 0 -1 1",    # 180:    (1 - x, 1 - y)
+    3: "0 1 0 -1 0 1",     # 270:    (y, 1 - x)
+    4: "-1 0 1 0 1 0",     # flipped:     (1 - x, y)
+    5: "0 1 0 1 0 0",      # flipped-90:  (y, x)
+    6: "1 0 0 0 -1 1",     # flipped-180: (x, 1 - y)
+    7: "0 -1 1 -1 0 1",    # flipped-270: (1 - y, 1 - x)
+}
+
+DEFAULT_STATE_FILE = Path(
+    os.environ.get("BEYOND1LTE_TOUCH_STATE_FILE", "/var/lib/beyond1lte-touch/matrix.env")
+)
+DEFAULT_DRM_ROOT = Path(os.environ.get("BEYOND1LTE_DRM_ROOT", "/sys/class/drm"))
+DEFAULT_INPUT_ROOT = Path(os.environ.get("BEYOND1LTE_INPUT_ROOT", "/sys/class/input"))
+DEFAULT_TOUCH_NAME = os.environ.get("BEYOND1LTE_TOUCH_NAME", "s6sy761")
+
+
+def _pad4(data: bytes) -> bytes:
+    return data + b"\x00" * ((-len(data)) % 4)
+
+
+def _pack_str(text: str) -> bytes:
+    raw = text.encode("utf-8") + b"\x00"
+    return struct.pack("<I", len(raw)) + _pad4(raw)
+
+
+def _unpack_str(data: bytes, offset: int) -> Tuple[str, int]:
+    (slen,) = struct.unpack_from("<I", data, offset)
+    text = data[offset + 4 : offset + 4 + slen - 1].decode("utf-8", errors="replace")
+    return text, offset + 4 + ((slen + 3) & ~3)
+
+
+class WaylandClient:
+    """Minimal pure-Python Wayland client for zwlr_output_manager_v1."""
+
+    def __init__(self, socket_path: str):
+        self.socket_path = socket_path
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(socket_path)
+        self.next_id = 2
+        self.buf = b""
+        self.globals: Dict[str, Tuple[int, int]] = {}
+        self.handlers: Dict[int, Callable[[int, bytes], None]] = {}
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def alloc_id(self) -> int:
+        oid = self.next_id
+        self.next_id += 1
+        return oid
+
+    def send(self, obj: int, op: int, payload: bytes = b"") -> None:
+        hdr = struct.pack("<II", obj, ((8 + len(payload)) << 16) | op)
+        self.sock.sendall(hdr + payload)
+
+    def bind(self, iface: str, version: int) -> int:
+        if iface not in self.globals:
+            raise RuntimeError(f"Wayland global '{iface}' not advertised")
+        name, avail_ver = self.globals[iface]
+        ver = min(version, avail_ver)
+        oid = self.alloc_id()
+        self.send(2, 0, struct.pack("<I", name) + _pack_str(iface) + struct.pack("<II", ver, oid))
+        return oid
+
+    def dispatch_once(self, timeout: Optional[float] = None) -> bool:
+        if len(self.buf) < 8:
+            ready, _, _ = select.select([self.sock], [], [], timeout)
+            if not ready:
+                return False
+            chunk = self.sock.recv(8192)
+            if not chunk:
+                raise EOFError("Wayland compositor closed connection")
+            self.buf += chunk
+
+        while len(self.buf) >= 8:
+            obj, sz_op = struct.unpack_from("<II", self.buf, 0)
+            sz = sz_op >> 16
+            op = sz_op & 0xFFFF
+            while len(self.buf) < sz:
+                chunk = self.sock.recv(8192)
+                if not chunk:
+                    raise EOFError("Wayland compositor closed connection")
+                self.buf += chunk
+            payload = self.buf[8:sz]
+            self.buf = self.buf[sz:]
+            handler = self.handlers.get(obj)
+            if handler is not None:
+                handler(op, payload)
+        return True
+
+    def sync(self) -> None:
+        cb = self.alloc_id()
+        done = [False]
+        self.handlers[cb] = lambda op, _p: done.__setitem__(0, True) if op == 0 else None
+        self.send(1, 0, struct.pack("<I", cb))
+        while not done[0]:
+            self.dispatch_once()
+
+    def init_registry(self) -> None:
+        reg = self.alloc_id()
+
+        def on_reg(op: int, payload: bytes) -> None:
+            if op == 0:
+                (name,) = struct.unpack_from("<I", payload, 0)
+                iface, off = _unpack_str(payload, 4)
+                (ver,) = struct.unpack_from("<I", payload, off)
+                self.globals[iface] = (name, ver)
+
+        self.handlers[reg] = on_reg
+        self.send(1, 1, struct.pack("<I", reg))
+        self.sync()
+
+
+class OutputManagerSession:
+    """Tracks zwlr_output_manager_v1 head states on a Wayland connection."""
+
+    def __init__(self, conn: WaylandClient):
+        self.conn = conn
+        self.mgr = conn.bind("zwlr_output_manager_v1", 4)
+        self.heads: Dict[int, Dict[str, object]] = {}
+        self.modes: Dict[int, Dict[str, object]] = {}
+        self.serial: Optional[int] = None
+        self.done_count = 0
+        self.finished = False
+        conn.handlers[self.mgr] = self._on_mgr
+
+    def _on_mgr(self, op: int, payload: bytes) -> None:
+        if op == 0:
+            (hid,) = struct.unpack_from("<I", payload, 0)
+            self.heads[hid] = {
+                "id": hid,
+                "name": "",
+                "enabled": 0,
+                "transform": 0,
+                "scale": 1.0,
+                "pos": (0, 0),
+                "current_mode": None,
+                "modes": [],
+            }
+            self.conn.handlers[hid] = lambda hop, hp, h=hid: self._on_head(h, hop, hp)
+        elif op == 1:
+            (self.serial,) = struct.unpack_from("<I", payload, 0)
+            self.done_count += 1
+        elif op == 2:
+            self.finished = True
+
+    def _on_head(self, hid: int, op: int, payload: bytes) -> None:
+        head = self.heads[hid]
+        if op == 0:
+            head["name"], _ = _unpack_str(payload, 0)
+        elif op == 3:
+            (mid,) = struct.unpack_from("<I", payload, 0)
+            self.modes[mid] = {"w": 0, "h": 0, "refresh": 0, "preferred": False}
+            head["modes"].append(mid)  # type: ignore[union-attr]
+            self.conn.handlers[mid] = lambda mop, mp, m=mid: self._on_mode(m, mop, mp)
+        elif op == 4:
+            (head["enabled"],) = struct.unpack_from("<i", payload, 0)
+        elif op == 5:
+            (head["current_mode"],) = struct.unpack_from("<I", payload, 0)
+        elif op == 6:
+            head["pos"] = struct.unpack_from("<ii", payload, 0)
+        elif op == 7:
+            (head["transform"],) = struct.unpack_from("<i", payload, 0)
+        elif op == 8:
+            (val,) = struct.unpack_from("<i", payload, 0)
+            head["scale"] = val / 256.0
+        elif op == 9:
+            self.heads.pop(hid, None)
+            self.conn.handlers.pop(hid, None)
+
+    def _on_mode(self, mid: int, op: int, payload: bytes) -> None:
+        mode = self.modes[mid]
+        if op == 0:
+            mode["w"], mode["h"] = struct.unpack_from("<ii", payload, 0)
+        elif op == 1:
+            (mode["refresh"],) = struct.unpack_from("<i", payload, 0)
+        elif op == 2:
+            mode["preferred"] = True
+        elif op == 3:
+            self.modes.pop(mid, None)
+            self.conn.handlers.pop(mid, None)
+
+    def wait_next_done(self, timeout: Optional[float] = None) -> bool:
+        start_done = self.done_count
+        deadline = None if timeout is None else (time.monotonic() + timeout)
+        while self.done_count == start_done and not self.finished:
+            rem = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not self.conn.dispatch_once(timeout=rem):
+                return False
+        return self.done_count > start_done
+
+    def apply_transform(
+        self,
+        head_id: int,
+        transform_id: int,
+        scale: Optional[float] = None,
+    ) -> str:
+        if self.serial is None:
+            raise RuntimeError("No output manager serial received yet")
+        head = self.heads[head_id]
+        cfg = self.conn.alloc_id()
+        result: List[Optional[int]] = [None]
+        self.conn.handlers[cfg] = lambda op, _p: result.__setitem__(0, op)
+        self.conn.send(self.mgr, 0, struct.pack("<II", cfg, self.serial))
+        chead = self.conn.alloc_id()
+        self.conn.send(cfg, 0, struct.pack("<II", chead, head_id))
+        if head["current_mode"]:
+            self.conn.send(chead, 0, struct.pack("<I", head["current_mode"]))
+        pos = head["pos"]
+        self.conn.send(chead, 2, struct.pack("<ii", pos[0], pos[1]))  # type: ignore[index]
+        self.conn.send(chead, 3, struct.pack("<i", transform_id))
+        use_scale = float(head["scale"]) if scale is None else float(scale)
+        self.conn.send(chead, 4, struct.pack("<i", int(round(use_scale * 256))))
+        self.conn.send(cfg, 2)
+        while result[0] is None:
+            self.conn.dispatch_once()
+        status = {0: "succeeded", 1: "failed", 2: "cancelled"}.get(result[0], str(result[0]))
+        self.conn.send(cfg, 4)
+        self.conn.handlers.pop(cfg, None)
+        return status
+
+
+def find_wayland_sockets() -> List[str]:
+    """Return candidate Wayland socket paths (explicit env first, then /run/user)."""
+    explicit = os.environ.get("BEYOND1LTE_WAYLAND_SOCKET")
+    if explicit:
+        return [explicit]
+
+    disp = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    candidates: List[str] = []
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        candidates.append(os.path.join(xdg, disp))
+    for p in sorted(glob.glob(f"/run/user/*/{disp}")):
+        if p not in candidates:
+            candidates.append(p)
+    return candidates
+
+
+def connect_wayland(wait: bool = False, stop_flag: Optional[List[bool]] = None) -> WaylandClient:
+    """Connect to the active Wayland compositor socket."""
+    while True:
+        for path in find_wayland_sockets():
+            if os.path.exists(path):
+                try:
+                    conn = WaylandClient(path)
+                    conn.init_registry()
+                    return conn
+                except OSError:
+                    pass
+        if not wait or (stop_flag and stop_flag[0]):
+            raise RuntimeError("No connectable Wayland socket found (checked /run/user/*/wayland-0)")
+        time.sleep(0.5)
+
+
+def drm_connectors(drm_root: Path = DEFAULT_DRM_ROOT) -> List[str]:
+    """Return DRM connector names (e.g. ['Unknown-1']) under drm_root."""
+    if not drm_root.exists():
+        return []
+    names: List[str] = []
+    for entry in sorted(drm_root.iterdir()):
+        if entry.name.startswith("card") and "-" in entry.name:
+            names.append(entry.name.split("-", 1)[1])
+    return names
+
+
+def drm_has_dsi(drm_root: Path = DEFAULT_DRM_ROOT) -> bool:
+    """Return True if any native DSI-* DRM connector is exposed."""
+    return any(name.startswith("DSI-") for name in drm_connectors(drm_root))
+
+
+def select_internal_head(heads: Dict[int, Dict[str, object]]) -> Optional[Dict[str, object]]:
+    """Select the internal panel output head (DSI-* > Unknown-* > sole head)."""
+    if not heads:
+        return None
+    for prefix in ("DSI-", "Unknown-"):
+        for head in heads.values():
+            if str(head.get("name", "")).startswith(prefix):
+                return head
+    if len(heads) == 1:
+        return next(iter(heads.values()))
+    return None
+
+
+def matrix_for_output(head_name: str, transform_id: int, has_dsi: bool) -> str:
+    """Return the LIBINPUT_CALIBRATION_MATRIX string for the given output state."""
+    if has_dsi or head_name.startswith("DSI-"):
+        return IDENTITY_MATRIX
+    if transform_id not in TRANSFORM_MATRICES:
+        raise ValueError(f"Unsupported wl_output transform id: {transform_id}")
+    return TRANSFORM_MATRICES[transform_id]
+
+
+def find_touch_event_nodes(
+    input_root: Path = DEFAULT_INPUT_ROOT,
+    touch_name: str = DEFAULT_TOUCH_NAME,
+) -> List[str]:
+    """Return sysfs event node names (e.g. ['event1']) matching touch_name."""
+    if not input_root.exists():
+        return []
+    nodes: List[str] = []
+    for entry in sorted(input_root.iterdir()):
+        if not entry.name.startswith("event"):
+            continue
+        name_file = entry / "device" / "name"
+        try:
+            if name_file.read_text(encoding="utf-8").strip() == touch_name:
+                nodes.append(entry.name)
+        except OSError:
+            continue
+    return nodes
+
+
+def read_udev_matrix(event_node: str) -> Optional[str]:
+    """Read LIBINPUT_CALIBRATION_MATRIX from udevadm for /dev/input/<event_node>."""
+    devnode = f"/dev/input/{event_node}"
+    if not os.path.exists(devnode):
+        return None
+    out = subprocess.check_output(
+        ["udevadm", "info", "--query=property", "-n", devnode],
+        text=True,
+    )
+    for line in out.splitlines():
+        if line.startswith("LIBINPUT_CALIBRATION_MATRIX="):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+def read_state_matrix(state_file: Path = DEFAULT_STATE_FILE) -> Optional[str]:
+    """Read LIBINPUT_CALIBRATION_MATRIX from state_file if present."""
+    if not state_file.exists():
+        return None
+    for line in state_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("LIBINPUT_CALIBRATION_MATRIX="):
+            val = line.split("=", 1)[1].strip()
+            return val.strip('"').strip("'")
+    return None
+
+
+def write_state_matrix(matrix: str, state_file: Path = DEFAULT_STATE_FILE) -> None:
+    """Atomically persist LIBINPUT_CALIBRATION_MATRIX into state_file."""
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".matrix.env.", dir=str(state_file.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f'LIBINPUT_CALIBRATION_MATRIX="{matrix}"\n')
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, state_file)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def retrigger_input_events(event_nodes: List[str]) -> None:
+    """Emit udev remove+add on event_nodes so libinput reloads LIBINPUT_CALIBRATION_MATRIX."""
+    if not event_nodes:
+        return
+    for ev in event_nodes:
+        subprocess.check_call(
+            ["udevadm", "trigger", "--subsystem-match=input", f"--sysname-match={ev}", "--action=remove"]
+        )
+    subprocess.check_call(["udevadm", "settle"])
+    time.sleep(0.05)
+    for ev in event_nodes:
+        subprocess.check_call(
+            ["udevadm", "trigger", "--subsystem-match=input", f"--sysname-match={ev}", "--action=add"]
+        )
+    subprocess.check_call(["udevadm", "settle"])
+
+
+def sync_matrix(
+    target_matrix: str,
+    state_file: Path = DEFAULT_STATE_FILE,
+    input_root: Path = DEFAULT_INPUT_ROOT,
+    touch_name: str = DEFAULT_TOUCH_NAME,
+    dry_run: bool = False,
+) -> Tuple[bool, List[str]]:
+    """Update state_file and retrigger udev if target_matrix is not active."""
+    nodes = find_touch_event_nodes(input_root=input_root, touch_name=touch_name)
+    state_cur = read_state_matrix(state_file)
+    if input_root == DEFAULT_INPUT_ROOT:
+        udev_cur = {ev: read_udev_matrix(ev) for ev in nodes}
+        udev_mismatch = any(udev_cur.get(ev) != target_matrix for ev in nodes)
+    else:
+        udev_mismatch = False
+    needs_update = (state_cur != target_matrix) or udev_mismatch
+    if not needs_update:
+        return False, nodes
+    if not dry_run:
+        write_state_matrix(target_matrix, state_file=state_file)
+        retrigger_input_events(nodes)
+    return True, nodes
+
+
+def sync_from_head(
+    head: Dict[str, object],
+    state_file: Path = DEFAULT_STATE_FILE,
+    drm_root: Path = DEFAULT_DRM_ROOT,
+    input_root: Path = DEFAULT_INPUT_ROOT,
+    touch_name: str = DEFAULT_TOUCH_NAME,
+    dry_run: bool = False,
+) -> Optional[Tuple[bool, str, List[str]]]:
+    """Sync calibration matrix from a zwlr_output_head_v1 dictionary."""
+    if not head.get("enabled"):
+        return None
+    name = str(head.get("name", ""))
+    tid = int(head.get("transform", 0))  # type: ignore[arg-type]
+    has_dsi = drm_has_dsi(drm_root)
+    matrix = matrix_for_output(name, tid, has_dsi)
+    changed, nodes = sync_matrix(
+        matrix,
+        state_file=state_file,
+        input_root=input_root,
+        touch_name=touch_name,
+        dry_run=dry_run,
+    )
+    return changed, matrix, nodes
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """Print live DRM, Wayland output, udev, and state matrix status."""
+    drm_list = drm_connectors(DEFAULT_DRM_ROOT)
+    print(f"drm_connectors={','.join(drm_list) if drm_list else 'none'}")
+    print(f"state_file={DEFAULT_STATE_FILE}")
+    print(f"state_matrix={read_state_matrix(DEFAULT_STATE_FILE) or 'unset'}")
+
+    nodes = find_touch_event_nodes(DEFAULT_INPUT_ROOT, DEFAULT_TOUCH_NAME)
+    print(f"touch_nodes={','.join(nodes) if nodes else 'none'}")
+    for ev in nodes:
+        print(f"udev_matrix[{ev}]={read_udev_matrix(ev) or 'unset'}")
+
+    try:
+        conn = connect_wayland(wait=False)
+    except RuntimeError as exc:
+        print(f"wayland=unavailable ({exc})")
+        return 0
+
+    try:
+        mgr = OutputManagerSession(conn)
+        mgr.wait_next_done(timeout=3.0)
+        head = select_internal_head(mgr.heads)
+        if not head:
+            print("wayland_head=none")
+            return 0
+        tid = int(head["transform"])  # type: ignore[arg-type]
+        tname = TRANSFORMS.get(tid, str(tid))
+        mode = mgr.modes.get(head["current_mode"], {}) if head["current_mode"] else {}  # type: ignore[arg-type]
+        expected = matrix_for_output(str(head["name"]), tid, drm_has_dsi(DEFAULT_DRM_ROOT))
+        print(
+            f"wayland_head={head['name']} enabled={head['enabled']} "
+            f"transform={tname} scale={head['scale']} "
+            f"mode={mode.get('w', 0)}x{mode.get('h', 0)} "
+            f"expected_matrix={expected}"
+        )
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_once(args: argparse.Namespace) -> int:
+    """Connect once to Wayland, sync calibration matrix if output is enabled, and exit."""
+    conn = connect_wayland(wait=False)
+    try:
+        mgr = OutputManagerSession(conn)
+        if not mgr.wait_next_done(timeout=5.0):
+            raise RuntimeError("Timed out waiting for zwlr_output_manager_v1.done")
+        head = select_internal_head(mgr.heads)
+        if not head:
+            raise RuntimeError("No internal Wayland output found")
+        res = sync_from_head(head, dry_run=args.dry_run)
+        if res is None:
+            print(f"skip: output {head['name']} is disabled (dpms off)", flush=True)
+            return 0
+        changed, matrix, nodes = res
+        action = "updated" if changed else "unchanged"
+        print(
+            f"{action}: head={head['name']} transform={TRANSFORMS.get(head['transform'], head['transform'])} "
+            f"matrix='{matrix}' nodes={','.join(nodes)}",
+            flush=True,
+        )
+        return 0
+    finally:
+        conn.close()
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Continuously monitor Wayland output transform changes and sync matrix."""
+    stop_flag = [False]
+
+    def _stop(_sig: int, _frame: object) -> None:
+        stop_flag[0] = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    while not stop_flag[0]:
+        conn: Optional[WaylandClient] = None
+        try:
+            conn = connect_wayland(wait=True, stop_flag=stop_flag)
+            if stop_flag[0]:
+                break
+            mgr = OutputManagerSession(conn)
+            print(f"connected: {conn.socket_path}", flush=True)
+            last_key: Optional[Tuple[str, int, bool]] = None
+
+            while not stop_flag[0] and not mgr.finished:
+                if not mgr.wait_next_done(timeout=2.0):
+                    continue
+                head = select_internal_head(mgr.heads)
+                if not head or not head.get("enabled"):
+                    continue
+                name = str(head["name"])
+                tid = int(head["transform"])  # type: ignore[arg-type]
+                has_dsi = drm_has_dsi(DEFAULT_DRM_ROOT)
+                cur_key = (name, tid, has_dsi)
+                if cur_key != last_key:
+                    res = sync_from_head(head, dry_run=args.dry_run)
+                    if res is not None:
+                        changed, matrix, nodes = res
+                        tname = TRANSFORMS.get(tid, str(tid))
+                        print(
+                            f"sync: head={name} transform={tname} matrix='{matrix}' "
+                            f"changed={changed} nodes={','.join(nodes)}",
+                            flush=True,
+                        )
+                    last_key = cur_key
+        except (EOFError, BrokenPipeError, ConnectionResetError, OSError) as exc:
+            if stop_flag[0]:
+                break
+            print(f"wayland reconnect ({exc})", file=sys.stderr, flush=True)
+            time.sleep(1.0)
+        finally:
+            if conn is not None:
+                conn.close()
+    return 0
+
+
+def cmd_set(args: argparse.Namespace) -> int:
+    """Apply a Wayland output transform (and scale if given) and sync matrix."""
+    if args.transform not in TRANSFORM_IDS:
+        raise ValueError(f"Invalid transform '{args.transform}'")
+    tid = TRANSFORM_IDS[args.transform]
+    conn = connect_wayland(wait=False)
+    try:
+        mgr = OutputManagerSession(conn)
+        if not mgr.wait_next_done(timeout=5.0):
+            raise RuntimeError("Timed out waiting for zwlr_output_manager_v1.done")
+        head = select_internal_head(mgr.heads)
+        if not head:
+            raise RuntimeError("No internal Wayland output found")
+        if not head.get("enabled") and not args.force:
+            raise RuntimeError(f"Refusing to rotate disabled output '{head['name']}' (dpms off)")
+        status = mgr.apply_transform(int(head["id"]), tid, scale=args.scale)  # type: ignore[arg-type]
+        if status != "succeeded":
+            raise RuntimeError(f"zwlr_output_configuration_v1 apply {status}")
+        mgr.wait_next_done(timeout=3.0)
+        updated_head = select_internal_head(mgr.heads) or head
+        if os.geteuid() == 0:
+            res = sync_from_head(updated_head, dry_run=args.dry_run)
+            if res is not None:
+                changed, matrix, _ = res
+                print(
+                    f"set: head={updated_head['name']} transform={args.transform} "
+                    f"scale={updated_head['scale']} matrix='{matrix}' changed={changed}",
+                    flush=True,
+                )
+                return 0
+        print(
+            f"set: head={updated_head['name']} transform={args.transform} "
+            f"scale={updated_head['scale']}",
+            flush=True,
+        )
+        return 0
+    finally:
+        conn.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Sync s6sy761 libinput calibration matrix with Phoc display transform on beyond1lte."
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--watch", action="store_true", help="Watch zwlr_output_manager_v1 continuously (default)")
+    group.add_argument("--once", action="store_true", help="Sync once from current Wayland output state")
+    group.add_argument("--status", action="store_true", help="Show DRM, Wayland, state file, and udev status")
+    group.add_argument("--set", dest="transform", choices=sorted(TRANSFORM_IDS), help="Set output transform via zwlr_output_manager_v1")
+    parser.add_argument("--scale", type=float, default=None, help="Optional output scale when used with --set")
+    parser.add_argument("--force", action="store_true", help="Allow --set even if output is currently disabled")
+    parser.add_argument("--dry-run", action="store_true", help="Do not write state file or trigger udevadm")
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.status:
+        return cmd_status(args)
+    if args.once:
+        return cmd_once(args)
+    if args.transform:
+        return cmd_set(args)
+    return cmd_watch(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Unit tests for beyond1lte-touch-rotation, udev rule, systemd unit, and installer."""
+
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPT_PATH = HERE / "beyond1lte-touch-rotation"
+RULES_PATH = HERE / "90-beyond1lte-touchscreen.rules"
+SERVICE_PATH = HERE / "beyond1lte-touch-rotation.service"
+INSTALLER_PATH = HERE / "install-beyond1lte-touch-rotation"
+
+
+def load_module():
+    loader = importlib.machinery.SourceFileLoader("beyond1lte_touch_rotation", str(SCRIPT_PATH))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def apply_matrix(matrix_str: str, x: float, y: float):
+    a, b, c, d, e, f = [float(v) for v in matrix_str.split()]
+    return (a * x + b * y + c, d * x + e * y + f)
+
+
+class TestBeyond1lteTouchRotation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_module()
+
+    def test_matrix_mapping_and_corners(self):
+        # Verify each matrix matches wlroots apply_output_transform() on corner (0.2, 0.3)
+        x, y = 0.2, 0.3
+        expected = {
+            0: (x, y),
+            1: (1.0 - y, x),
+            2: (1.0 - x, 1.0 - y),
+            3: (y, 1.0 - x),
+            4: (1.0 - x, y),
+            5: (y, x),
+            6: (x, 1.0 - y),
+            7: (1.0 - y, 1.0 - x),
+        }
+        for tid, want in expected.items():
+            mat = self.mod.matrix_for_output("Unknown-1", tid, has_dsi=False)
+            got = apply_matrix(mat, x, y)
+            self.assertAlmostEqual(got[0], want[0], places=6, msg=f"transform={tid} x")
+            self.assertAlmostEqual(got[1], want[1], places=6, msg=f"transform={tid} y")
+
+    def test_dsi_forces_identity_matrix(self):
+        for tid in range(8):
+            self.assertEqual(
+                self.mod.matrix_for_output("DSI-1", tid, has_dsi=True),
+                self.mod.IDENTITY_MATRIX,
+            )
+            self.assertEqual(
+                self.mod.matrix_for_output("Unknown-1", tid, has_dsi=True),
+                self.mod.IDENTITY_MATRIX,
+            )
+
+    def test_select_internal_head_preference(self):
+        heads = {
+            1: {"id": 1, "name": "HDMI-A-1", "enabled": 1, "transform": 0},
+            2: {"id": 2, "name": "Unknown-1", "enabled": 1, "transform": 3},
+        }
+        self.assertEqual(self.mod.select_internal_head(heads)["name"], "Unknown-1")
+        heads[3] = {"id": 3, "name": "DSI-1", "enabled": 1, "transform": 1}
+        self.assertEqual(self.mod.select_internal_head(heads)["name"], "DSI-1")
+
+    def test_drm_and_input_discovery_and_state_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            drm = root / "drm"
+            inp = root / "input"
+            state = root / "state" / "matrix.env"
+            (drm / "card0-Unknown-1").mkdir(parents=True)
+            (inp / "event0" / "device").mkdir(parents=True)
+            (inp / "event0" / "device" / "name").write_text("gpio-keys\n")
+            (inp / "event1" / "device").mkdir(parents=True)
+            (inp / "event1" / "device" / "name").write_text("s6sy761\n")
+
+            self.assertEqual(self.mod.drm_connectors(drm), ["Unknown-1"])
+            self.assertFalse(self.mod.drm_has_dsi(drm))
+            self.assertEqual(self.mod.find_touch_event_nodes(inp, "s6sy761"), ["event1"])
+
+            # Disabled head must be skipped so DPMS-off does not reset matrix
+            disabled_head = {"name": "Unknown-1", "enabled": 0, "transform": 0}
+            self.assertIsNone(
+                self.mod.sync_from_head(
+                    disabled_head, state_file=state, drm_root=drm, input_root=inp, dry_run=True
+                )
+            )
+
+            # Enabled head at 270 computes matrix 0 1 0 -1 0 1 and writes atomically
+            self.mod.write_state_matrix("0 1 0 -1 0 1", state_file=state)
+            self.assertEqual(self.mod.read_state_matrix(state), "0 1 0 -1 0 1")
+            res = self.mod.sync_from_head(
+                {"name": "Unknown-1", "enabled": 1, "transform": 3},
+                state_file=state,
+                drm_root=drm,
+                input_root=inp,
+                dry_run=True,
+            )
+            self.assertEqual(res, (False, "0 1 0 -1 0 1", ["event1"]))
+
+            # DSI-1 present overrides to identity
+            (drm / "card1-DSI-1").mkdir()
+            self.assertTrue(self.mod.drm_has_dsi(drm))
+            res2 = self.mod.sync_from_head(
+                {"name": "DSI-1", "enabled": 1, "transform": 3},
+                state_file=state,
+                drm_root=drm,
+                input_root=inp,
+                dry_run=True,
+            )
+            self.assertEqual(res2, (True, "1 0 0 0 1 0", ["event1"]))
+
+    def test_udev_rule_verify(self):
+        if not shutil.which("udevadm"):
+            self.skipTest("udevadm not installed")
+        subprocess.check_call(["udevadm", "verify", "--no-style", str(RULES_PATH)])
+
+    def test_installer_destdir_staging(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["DESTDIR"] = td
+            subprocess.check_call(["sh", "-n", str(INSTALLER_PATH)])
+            subprocess.check_call([str(INSTALLER_PATH)], env=env)
+            self.assertTrue((Path(td) / "etc/udev/rules.d/90-beyond1lte-touchscreen.rules").is_file())
+            self.assertTrue((Path(td) / "usr/local/sbin/beyond1lte-touch-rotation").is_file())
+            self.assertTrue((Path(td) / "etc/systemd/system/beyond1lte-touch-rotation.service").is_file())
+            self.assertTrue((Path(td) / "var/lib/beyond1lte-touch/matrix.env").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
