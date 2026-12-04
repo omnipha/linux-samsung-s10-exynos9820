@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Sync s6sy761 libinput touch matrix with Phoc output transform on beyond1lte
+After=greetd.service systemd-udevd.service
+Wants=greetd.service
+ConditionPathExists=/sys/firmware/devicetree/base/compatible
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/beyond1lte-touch-rotation --watch
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
