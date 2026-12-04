@@ -1,0 +1,85 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Install beyond1lte Phosh/Phoc touchscreen rotation udev rule and sync service.
+
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+DESTDIR=${DESTDIR:-}
+UDEV_RULES_DIR="${DESTDIR}/etc/udev/rules.d"
+SBIN_DIR="${DESTDIR}/usr/local/sbin"
+SYSTEMD_DIR="${DESTDIR}/etc/systemd/system"
+STATE_DIR="${DESTDIR}/var/lib/beyond1lte-touch"
+DT_COMPAT="/sys/firmware/devicetree/base/compatible"
+
+FORCE=0
+NO_ENABLE=0
+
+usage() {
+	cat <<'EOF'
+Usage: install-beyond1lte-touch-rotation [--force] [--no-enable]
+
+Installs:
+  - 90-beyond1lte-touchscreen.rules -> /etc/udev/rules.d/
+  - beyond1lte-touch-rotation       -> /usr/local/sbin/
+  - beyond1lte-touch-rotation.service -> /etc/systemd/system/
+
+Options:
+  --force      Skip samsung,beyond1lte Device Tree check
+  --no-enable  Install files without reloading/starting services
+EOF
+}
+
+for arg in "$@"; do
+	case "$arg" in
+	--force)
+		FORCE=1
+		;;
+	--no-enable)
+		NO_ENABLE=1
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown option: $arg" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if [ "$FORCE" -eq 0 ] && [ -z "$DESTDIR" ]; then
+	if [ ! -r "$DT_COMPAT" ] || ! tr '\0' '\n' < "$DT_COMPAT" | grep -qx "samsung,beyond1lte"; then
+		echo "Error: host Device Tree is not samsung,beyond1lte (pass --force to override)" >&2
+		exit 1
+	fi
+fi
+
+install -d -m 0755 "$UDEV_RULES_DIR" "$SBIN_DIR" "$SYSTEMD_DIR" "$STATE_DIR"
+install -m 0644 "$SCRIPT_DIR/90-beyond1lte-touchscreen.rules" \
+	"$UDEV_RULES_DIR/90-beyond1lte-touchscreen.rules"
+install -m 0755 "$SCRIPT_DIR/beyond1lte-touch-rotation" \
+	"$SBIN_DIR/beyond1lte-touch-rotation"
+install -m 0644 "$SCRIPT_DIR/beyond1lte-touch-rotation.service" \
+	"$SYSTEMD_DIR/beyond1lte-touch-rotation.service"
+
+if [ ! -e "$STATE_DIR/matrix.env" ]; then
+	printf 'LIBINPUT_CALIBRATION_MATRIX="1 0 0 0 1 0"\n' > "$STATE_DIR/matrix.env"
+	chmod 0644 "$STATE_DIR/matrix.env"
+fi
+
+if [ -n "$DESTDIR" ] || [ "$NO_ENABLE" -eq 1 ]; then
+	echo "Installed files to ${DESTDIR:-/} (service/udev reload skipped)."
+	exit 0
+fi
+
+udevadm control --reload
+systemctl daemon-reload
+systemctl enable --now beyond1lte-touch-rotation.service
+
+# Ensure s6sy761 udev properties and matrix are synced immediately if Wayland is up.
+"$SBIN_DIR/beyond1lte-touch-rotation" --once || true
+"$SBIN_DIR/beyond1lte-touch-rotation" --status

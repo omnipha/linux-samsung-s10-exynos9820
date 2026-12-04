@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Samsung Galaxy S10 (beyond1lte, SM-G973F) internal touchscreen udev rule.
+#
+# Matches the S6SY761 / Y771 touchscreen (s6sy761 on HSI2C10 104b0000.i2c)
+# only on samsung,beyond1lte Device Tree systems.
+#
+# Under simpledrm (Unknown-1, no DSI-* connector), phoc 0.59.0 does not treat
+# Unknown-1 as built-in, wlroots does not read WL_OUTPUT, and Unknown-1 has
+# empty make/model/serial, so phoc never maps s6sy761 via wlr_cursor and never
+# applies output->transform to touch coordinates.
+#
+# When Unknown-* is active without a DSI-* connector, import the dynamic
+# LIBINPUT_CALIBRATION_MATRIX maintained by beyond1lte-touch-rotation from
+# /var/lib/beyond1lte-touch/matrix.env (defaulting to identity 1 0 0 0 1 0).
+# When native DECON/DSIM (DSI-*) is present, keep identity 1 0 0 0 1 0 so
+# phoc/wlroots can apply its own output transform without double-rotating.
+
+ACTION=="remove", GOTO="beyond1lte_touch_end"
+SUBSYSTEM!="input", GOTO="beyond1lte_touch_end"
+KERNEL!="event[0-9]*", GOTO="beyond1lte_touch_end"
+TEST!="/sys/firmware/devicetree/base/compatible", GOTO="beyond1lte_touch_end"
+
+ATTRS{name}=="s6sy761", \
+  ENV{ID_PATH}=="platform-104b0000.i2c", \
+  PROGRAM="/bin/sh -c 'tr \"\\0\" \"\\n\" < /sys/firmware/devicetree/base/compatible | grep -qx samsung,beyond1lte'", \
+  ENV{ID_INPUT}="1", \
+  ENV{ID_INPUT_TOUCHSCREEN}="1", \
+  ENV{ID_INTEGRATION}="internal", \
+  ENV{LIBINPUT_CALIBRATION_MATRIX}="1 0 0 0 1 0"
+
+ATTRS{name}=="s6sy761", \
+  ENV{ID_PATH}=="platform-104b0000.i2c", \
+  ENV{ID_INTEGRATION}=="internal", \
+  PROGRAM="/bin/sh -c '! ls -d /sys/class/drm/card*-DSI-* >/dev/null 2>&1 && ls -d /sys/class/drm/card*-Unknown-* >/dev/null 2>&1'", \
+  TEST=="/var/lib/beyond1lte-touch/matrix.env", \
+  IMPORT{file}="/var/lib/beyond1lte-touch/matrix.env"
+
+LABEL="beyond1lte_touch_end"

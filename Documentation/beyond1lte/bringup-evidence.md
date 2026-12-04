@@ -359,3 +359,18 @@ Evidence items are categorized as follows:
     for m in s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-s2mpb03 s10-cis-clock s5k-cis exynos9820-csis; do sudo modprobe "$m"; done
     sudo env S5K2L4_SKIP=3 S5K2L4_EXPOSURE=25232 S5K2L4_GAIN=512 /usr/local/bin/s5k2l4-capture /root/s5k2l4-frame.raw 2016 1512 4
     ```
+
+## Phosh/Phoc touchscreen orientation sync across rotations (#182)
+
+### Root cause & measured baseline on `mb013` (`7.2.0-rc2-g9d36288c3cee`, Phoc `0.59.0`)
+- Display: `simpledrm` `card0-Unknown-1` (`1440x3040@60 Hz`, `dummy-panel` `66x140 mm`, `'is-builtin': <false>`).
+- Touch: `s6sy761` (`/dev/input/event1`, `platform-104b0000.i2c`, `0-0048`), `evdev` `ABS_X/Y/MT_POSITION_X/Y = 0..4096`, `ABS_MT_SLOT = 0..15`.
+- Phoc `0.59.0` (`phoc_output_is_builtin()`) only recognizes `LVDS-`, `eDP-`, `DSI-`, `DPI-` (and `WL-`/`X11-`/`HEADLESS-` under `fake-builtin`), does not parse `WL_OUTPUT` from udev, and cannot match `Unknown-1`'s empty `(null)/(null)/(null)` make/model/serial via `gsettings`. As a result, `wlr_cursor_map_input_to_output()` is never called for `s6sy761`, so `wlr_cursor` skips `apply_output_transform()` and maps raw portrait touch coordinates linearly onto rotated landscape surfaces (`90`/`180`/`270` broken).
+
+### Userspace fix & verification
+- Added `Documentation/beyond1lte/90-beyond1lte-touchscreen.rules`, `Documentation/beyond1lte/beyond1lte-touch-rotation`, `Documentation/beyond1lte/beyond1lte-touch-rotation.service`, `Documentation/beyond1lte/install-beyond1lte-touch-rotation`, `Documentation/beyond1lte/test-beyond1lte-touch-rotation`, and `Documentation/beyond1lte/phosh-display-touch.md`.
+- `beyond1lte-touch-rotation` watches `zwlr_output_manager_v1`, updates `/var/lib/beyond1lte-touch/matrix.env` for `Unknown-*` (while forcing identity `1 0 0 0 1 0` if a native `DSI-*` connector is present), and triggers udev `remove`+`add` on `s6sy761` (`event1`) so `libinput` reloads `LIBINPUT_CALIBRATION_MATRIX` live without restarting Phoc.
+- Verified live and after cold-restarting `greetd.service` + `udev` `event1` + `beyond1lte-touch-rotation.service` on `mb013`:
+  - `s6sy761` `udevadm` property and `libinput_device_config_calibration_get_matrix()` matched expected matrices across `normal`, `90`, `180`, and `270`.
+  - Wayland `wl_touch.down` tap accuracy across 4 targets per transform (`scale=4.0`, `360x760` / `760x360`) landed within `0.11` logical pixels across all 4 transforms (verified via fullscreen `zwlr_layer_shell_v1` overlay + `uinput` `0..4096` virtual touchscreen importing `/var/lib/beyond1lte-touch/matrix.env`).
+  - Unit tests (`./Documentation/beyond1lte/test-beyond1lte-touch-rotation`: 6/6 passed) and `udevadm verify` passed. (Full host reboot not triggered from within the `mb013`-hosted automation session.)
