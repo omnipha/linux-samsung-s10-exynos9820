@@ -374,3 +374,13 @@ Evidence items are categorized as follows:
   - `s6sy761` `udevadm` property and `libinput_device_config_calibration_get_matrix()` matched expected matrices across `normal`, `90`, `180`, and `270`.
   - Wayland `wl_touch.down` tap accuracy across 4 targets per transform (`scale=4.0`, `360x760` / `760x360`) landed within `0.11` logical pixels across all 4 transforms (verified via fullscreen `zwlr_layer_shell_v1` overlay + `uinput` `0..4096` virtual touchscreen importing `/var/lib/beyond1lte-touch/matrix.env`).
   - Unit tests (`./Documentation/beyond1lte/test-beyond1lte-touch-rotation`: 6/6 passed) and `udevadm verify` passed. (Full host reboot not triggered from within the `mb013`-hosted automation session.)
+
+## Bluetooth Phosh UI / early-boot patchram & UART baudrate (#211)
+
+- Root cause on `mb013` (`7.2.0-rc2-g2357922d9c22`, `phosh 0.59.0-r1`, `gnome-bluetooth 47.2`, `bluez 5.87`):
+  - `hci_uart_bcm` missed `BCM4362A2.samsung,beyond1lte.hcd` in initramfs at `4.875 s`; `beyond1lte-bt-firmware.service` rebound `serial0-0` at `6.481 s` and uploaded 176,645 bytes at `115200` bps (no `max-speed` in DT), blocking `bluetooth.service` until `27.352 s`, 14.4 s after `phosh` became ready at `12.959 s`.
+  - Controlled AT-SPI verification confirmed Phosh and `gnome-bluetooth` hide/grey-out Bluetooth UI during the unbind/rebind window (`[NO_HCI_NO_BLUEZ]`) and recover dynamically once `hci0` + `org.bluez` appear without restarting `phosh`; `gnome-control-center bluetooth` sets `Pairable: yes` and `Discoverable: yes` automatically while open.
+- Changes & verification (`beyond1lte` only):
+  - `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`: added `max-speed = <2000000>;` under `&serial1/bluetooth`; built `exynos/exynos9820-beyond1lte.dtb` with `W=1` and installed to `/boot/dtbs/exynos/7.2.0-rc2-g2357922d9c22-beyond1lte.dtb` (`cmp` verified).
+  - Updated `Documentation/beyond1lte/beyond1lte-bt-firmware` (waits on in-progress `hdev->setup()` before rebind), added `20-beyond1lte-bt-firmware.files` + `install-beyond1lte-bt-firmware`, and expanded `test-beyond1lte-bt-firmware` (30/30 pass, `sh -n` and `systemd-analyze verify` clean).
+  - Installed tools and packed device-local `BCM4362A2.samsung,beyond1lte.hcd` into `/boot/initramfs-7.2.0-rc2-g2357922d9c22-beyond1lte` (`xz -t` and `cpio -t` verified); verified `phosh` UI + `gnome-control-center bluetooth` + `pulseaudio` (`module-bluez5-discover`) after `systemctl restart greetd`. (Full OS reboot and physical BT speaker pairing/A2DP playback remain pending operator reboot / speaker in pairing mode.)

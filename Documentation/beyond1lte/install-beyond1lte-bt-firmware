@@ -1,0 +1,183 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Install beyond1lte Broadcom Bluetooth firmware loader, systemd unit,
+# mkinitfs file list, and optionally pack the local .hcd into an initramfs.
+# No proprietary firmware blobs are shipped in this repository.
+
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+DESTDIR=${DESTDIR:-}
+SBIN_DIR="${DESTDIR}/usr/local/sbin"
+SYSTEMD_DIR="${DESTDIR}/etc/systemd/system"
+MKINITFS_FILES_DIR="${DESTDIR}/etc/mkinitfs/files"
+DT_COMPAT="/sys/firmware/devicetree/base/compatible"
+BT_FW_DIRS="${BT_FW_DIRS:-${DESTDIR}/lib/firmware/brcm:${DESTDIR}/usr/lib/firmware/brcm}"
+
+FORCE=0
+NO_ENABLE=0
+PACK_INITRAMFS=""
+
+usage() {
+	cat <<'EOF'
+Usage: install-beyond1lte-bt-firmware [--force] [--no-enable] [--pack-initramfs PATH]
+
+Installs:
+  - beyond1lte-bt-firmware           -> /usr/local/sbin/
+  - beyond1lte-bt-firmware.service   -> /etc/systemd/system/
+  - 20-beyond1lte-bt-firmware.files  -> /etc/mkinitfs/files/
+
+Options:
+  --force                  Skip samsung,beyond1lte Device Tree check
+  --no-enable              Install files without reloading/enabling systemd unit
+  --pack-initramfs PATH    Pack locally installed BCM*.hcd into an existing
+                           XZ (CRC32) or zstd initramfs archive at PATH
+EOF
+}
+
+find_local_firmware() {
+	old_ifs=$IFS
+	IFS=:
+	for dir in $BT_FW_DIRS; do
+		[ -d "$dir" ] || continue
+		for name in \
+			BCM4362A2.samsung,beyond1lte.hcd \
+			BCM4362A2.hcd \
+			BCM.samsung,beyond1lte.hcd \
+			BCM.hcd; do
+			if [ -f "$dir/$name" ] && [ -r "$dir/$name" ] && [ -s "$dir/$name" ]; then
+				IFS=$old_ifs
+				printf '%s\n' "$dir/$name"
+				return 0
+			fi
+		done
+	done
+	IFS=$old_ifs
+	return 1
+}
+
+detect_initramfs_compression() {
+	archive=$1
+	magic=$(od -tx1 -N 6 "$archive" | awk 'NR==1 {print $2$3$4$5$6$7}')
+	case "$magic" in
+		fd377a585a00) printf 'xz\n' ;;
+		28b52ffd*) printf 'zstd\n' ;;
+		1f8b*) printf 'gzip\n' ;;
+		*) return 1 ;;
+	esac
+}
+
+pack_initramfs() {
+	target=$1
+	if [ ! -f "$target" ] || [ ! -r "$target" ]; then
+		echo "Error: initramfs archive not found: $target" >&2
+		exit 1
+	fi
+
+	fw_path=$(find_local_firmware || true)
+	if [ -z "$fw_path" ]; then
+		echo "Error: no device-private BCM*.hcd found in $BT_FW_DIRS" >&2
+		exit 1
+	fi
+	fw_name=$(basename "$fw_path")
+
+	comp=$(detect_initramfs_compression "$target" || true)
+	if [ -z "$comp" ]; then
+		echo "Error: unsupported initramfs compression format for $target" >&2
+		exit 1
+	fi
+
+	work=$(mktemp -d "${TMPDIR:-/tmp}/beyond1lte-initrd.XXXXXXXX")
+	tmp_out="${target}.tmp.$$"
+	trap 'rm -rf "$work" "$tmp_out"' EXIT INT TERM
+
+	case "$comp" in
+		xz)   decomp="xz -dc";   comp_cmd="xz --check=crc32 -T0"; test_cmd="xz -t" ;;
+		zstd) decomp="zstd -dc"; comp_cmd="zstd -q -T0";          test_cmd="zstd -t -q" ;;
+		gzip) decomp="gzip -dc"; comp_cmd="gzip -9";              test_cmd="gzip -t" ;;
+	esac
+
+	$decomp "$target" | (cd "$work" && cpio -idmu --quiet)
+
+	if [ -d "$work/usr/lib" ] || [ -L "$work/lib" ]; then
+		fw_rel="usr/lib/firmware/brcm/$fw_name"
+	else
+		fw_rel="lib/firmware/brcm/$fw_name"
+	fi
+
+	mkdir -p "$work/$(dirname "$fw_rel")"
+	install -m 0644 "$fw_path" "$work/$fw_rel"
+
+	(cd "$work" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | cpio -H newc -o --quiet) | \
+		$comp_cmd > "$tmp_out"
+	$test_cmd "$tmp_out"
+	if ! $decomp "$tmp_out" | cpio -t --quiet | grep -Fxq "$fw_rel"; then
+		echo "Error: packed archive missing $fw_rel" >&2
+		exit 1
+	fi
+
+	chmod 0700 "$tmp_out" 2>/dev/null || true
+	mv "$tmp_out" "$target"
+	rm -rf "$work"
+	trap - EXIT INT TERM
+	echo "Packed $fw_rel into $target ($comp)"
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--force)
+		FORCE=1
+		shift
+		;;
+	--no-enable)
+		NO_ENABLE=1
+		shift
+		;;
+	--pack-initramfs)
+		if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+			echo "Error: --pack-initramfs requires a path" >&2
+			exit 2
+		fi
+		PACK_INITRAMFS="$2"
+		shift 2
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown option: $1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if [ "$FORCE" -eq 0 ] && [ -z "$DESTDIR" ]; then
+	if [ ! -r "$DT_COMPAT" ] || ! tr '\0' '\n' < "$DT_COMPAT" | grep -qx "samsung,beyond1lte"; then
+		echo "Error: host Device Tree is not samsung,beyond1lte (pass --force to override)" >&2
+		exit 1
+	fi
+fi
+
+install -d -m 0755 "$SBIN_DIR" "$SYSTEMD_DIR" "$MKINITFS_FILES_DIR"
+install -m 0755 "$SCRIPT_DIR/beyond1lte-bt-firmware" \
+	"$SBIN_DIR/beyond1lte-bt-firmware"
+install -m 0644 "$SCRIPT_DIR/beyond1lte-bt-firmware.service" \
+	"$SYSTEMD_DIR/beyond1lte-bt-firmware.service"
+install -m 0644 "$SCRIPT_DIR/20-beyond1lte-bt-firmware.files" \
+	"$MKINITFS_FILES_DIR/20-beyond1lte-bt-firmware.files"
+
+if [ -n "$PACK_INITRAMFS" ]; then
+	pack_initramfs "$PACK_INITRAMFS"
+fi
+
+if [ -n "$DESTDIR" ] || [ "$NO_ENABLE" -eq 1 ]; then
+	echo "Installed files to ${DESTDIR:-/} (service reload skipped)."
+	exit 0
+fi
+
+systemctl daemon-reload
+systemctl enable beyond1lte-bt-firmware.service
+"$SBIN_DIR/beyond1lte-bt-firmware" --status
