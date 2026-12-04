@@ -98,6 +98,13 @@
 				regulator-always-on;
 				regulator-boot-on;
 			};
+
+			/* Front depth sensor (S5K4HA) shares 108d0000.i2c with S5K3M3 */
+			ldo25m: ldo25m {
+				regulator-name = "VDDIO_1.8V_FRONTSUB";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
 		};
 	};
 };
@@ -983,6 +990,8 @@
 			avdd-supply = <&s2mpb02_ldo11>;
 			dvdd-supply = <&s2mpb02_ldo3>;
 			iovdd-supply = <&s2mpb02_ldo7>;
+			/* Power S5K4HA I/O sharing 108d0000.i2c on beyond2lte */
+			shared-io-supply = <&ldo25m>;
 			orientation = <1>;
 			rotation = <270>;
 

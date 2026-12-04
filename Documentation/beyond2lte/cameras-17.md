@@ -32,8 +32,8 @@ S5K3P9, and telephoto S5K3M3 on Samsung Galaxy S10+ `SM-G975F` / `beyond2lte`).
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **Rear main** | `samsung,s5k2l4` | `0x20c4` / `0xa102` | `usi@108600c0` / `i2c@10860000` (CAM0, `sysreg_peric1 0x1008`, SPI 410) | `0x10` / 1 MHz (Fast+) | `gpc0-0`, `gpc0-1` (func 2) | `0x1a243008` (`CIS_CLK0`, `gpc1-4`, 26 MHz, shared w/ tele) | `gpg2-6` active-low (MCLK before reset) | none | `camera-csis@17030000` (CSIS0, D/C-combo `0x19160b00`, DMA `0x170a0000`, SPI 309/315, PMU `0x70c` bit 0, idx 6) | rear (`1`) / `270°` | 4 lanes; 923M / 676M | **measured** (#4, PR #47, #63) |
 | **Front** | `samsung,s5k3j1` | `0x30a1` / `0xa101` | `usi@108800c0` / `i2c@10880000` (CAM2, `sysreg_peric1 0x1010`, SPI 412) | `0x10` / 100 kHz | `gpc0-4`, `gpc0-5` (func 2) | `0x1a24300c` (`CIS_CLK1`, `gpc1-5`, 26 MHz) | `gpg2-5` active-low (reset before MCLK) | `camera-subcam-mux` (`gpg4-3`, `mux_state = 0`) | `camera-csis@17050000` (CSIS2, D-PHY `0x19162300`, DMA `0x170c0000`, SPI 311/317, PMU `0x730` bit 1, idx 7) | front (`0`) / `90°` | 4 lanes; 903.5M | **measured** (PR #134/#135/#152, §6) |
-| **Rear ultra-wide** | `samsung,s5k3p9` | `0x3109` / `0xa101` | `usi@108700c0` / `i2c@10870000` (CAM1, `sysreg_peric1 0x100c`, SPI 411) | `0x2d` / 100 kHz | `gpc0-2`, `gpc0-3` (func 2) | `0x1a243014` (`CIS_CLK3`, `gpc1-7`, 26 MHz) | `gpg0-3` active-low (reset before MCLK) | none | `camera-csis@17040000` (CSIS1, D-PHY `0x19162b00`, DMA `0x170b0000`, SPI 310/316, PMU `0x730` bit 2, idx 3) | rear (`1`) / `270°` | 4 lanes; 1027M | **in-tree** (Part 3 table/clock/DT/helper); live capture pending |
-| **Rear telephoto** | `samsung,s5k3m3` | `0x30d3` / `0xa301` | `usi@108d00c0` / `i2c@108d0000` (USI07_I2C, `sysreg_peric1 0x1024`, SPI 417) | `0x2d` / 100 kHz | `gpp4-6`, `gpp4-7` (func 3) | `0x1a243008` (`CIS_CLK0`, `gpc1-4`, 26 MHz, shared w/ main) | `gpg3-0` active-low (MCLK before reset) | `camera-subcam-mux` (`gpg4-3`, `mux_state = 1`) | `camera-csis@17050000` (CSIS2, shared w/ front via mux) | rear (`1`) / `270°` | 4 lanes; 598M | **reference** (clocks/table/DT pending) |
+| **Rear ultra-wide** | `samsung,s5k3p9` | `0x3109` / `0xa101` | `usi@108700c0` / `i2c@10870000` (CAM1, `sysreg_peric1 0x100c`, SPI 411) | `0x2d` / 100 kHz | `gpc0-2`, `gpc0-3` (func 2) | `0x1a243014` (`CIS_CLK3`, `gpc1-7`, 26 MHz) | `gpg0-3` active-low (reset before MCLK) | none | `camera-csis@17040000` (CSIS1, D-PHY `0x19162b00`, DMA `0x170b0000`, SPI 310/316, PMU `0x730` bit 2, idx 3) | rear (`1`) / `270°` | 4 lanes; 1027M | **measured** (PR #154, §7) |
+| **Rear telephoto** | `samsung,s5k3m3` | `0x30d3` / `0xa301` | `usi@108d00c0` / `i2c@108d0000` (USI07_I2C, `sysreg_peric1 0x1024`, SPI 417) | `0x2d` / 100 kHz | `gpp4-6`, `gpp4-7` (func 3) | `0x1a243008` (`CIS_CLK0`, `gpc1-4`, 26 MHz, shared w/ main) | `gpg3-0` active-low (MCLK before reset) | `camera-subcam-mux` (`gpg4-3`, `mux_state = 1`) | `camera-csis@17050000` (CSIS2, shared w/ front via mux) | rear (`1`) / `270°` | 4 lanes; 598M | **measured** (`2d80a4624` + `shared-io`, §8) |
 
 Notes:
 - **Reference (`s5k-cis.c`)**: `S5K3P9` shares `HSI2C14` (`0x10870000`, CAM1) bus number space with the Semtech SX9330 SAR proximity sensor (`0x28`, different I2C address from `0x2d`); verify pin/clock sharing before enabling `S5K3P9`.
@@ -48,8 +48,8 @@ Notes:
 |---|---|---|
 | **Rear main (`s5k2l4`)** | `retention` (`s2mpb03-ldo4` `VDDD_RET_1.0V_CAM` 1.025 V), `avdd28` (`s2mpb03-ldo6` `VDDA_2.8V_CAM` 2.80 V), `avdd24` (`s2mpb03-ldo5` `VDDA_2.4V_CAM` 2.40 V), `core` (`s2mpb03-ldo1` `VDDD_1.0V_CAM` 1.05 V), `iovdd` (`s2mpb03-ldo3` `VDDIO_1.8V_CAM` 1.80 V), `vddq` (`s2mpb03-ldo2` `VDDQ_1.1V_CAM` 1.10 V) | **measured** + **in-tree** |
 | **Front (`s5k3j1`)** | `pre` (`s2mpb02-buck2` `VDD_EXT_1P3_PB02` 1.30 V), `avdd` (`s2mpb02-ldo13` `VDDA_2.95V_VT` 2.95 V), `iovdd` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V), `dvdd` (`s2mpb02-ldo5` `VDDD_1.05V_VT` 1.05 V) | **measured** + **in-tree** |
-| **Rear ultra-wide (`s5k3p9`)** | `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo15` `VDDA_2.8V_WIDESUB` 2.80 V), `dvdd` (`s2mpb02-ldo4` `VDDD_1.05V_WIDESUB` 1.05 V), `iovdd` (`s2mpb02-ldo8` `VDDIO_1.8V_WIDESUB` 1.80 V), `vtio` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V) | **reference** + **in-tree** |
-| **Rear telephoto (`s5k3m3`)** | `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo11` `VDDA_2.8V_SUB` 2.80 V), `dvdd` (`s2mpb02-ldo3` `VDDD_1.05V_SUB` 1.05 V), `iovdd` (`s2mpb02-ldo7` `VDDIO_1.8V_SUB` 1.80 V) | **reference** |
+| **Rear ultra-wide (`s5k3p9`)** | `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo15` `VDDA_2.8V_WIDESUB` 2.80 V), `dvdd` (`s2mpb02-ldo4` `VDDD_1.05V_WIDESUB` 1.05 V), `iovdd` (`s2mpb02-ldo8` `VDDIO_1.8V_WIDESUB` 1.80 V), `vtio` (`s2mpb02-ldo6` `VDDIO_1.8V_VT` 1.80 V) | **measured** + **in-tree** |
+| **Rear telephoto (`s5k3m3`)** | `shared-io` (`s2mps19-ldo25m` `VDDIO_1.8V_FRONTSUB` 1.80 V for `S5K4HA` sharing `108d0000.i2c`), `pre` (`s2mpb02-buck2` 1.30 V), `avdd` (`s2mpb02-ldo11` `VDDA_2.8V_SUB` 2.80 V), `dvdd` (`s2mpb02-ldo3` `VDDD_1.05V_SUB` 1.05 V), `iovdd` (`s2mpb02-ldo7` `VDDIO_1.8V_SUB` 1.80 V) | **measured** + **in-tree** |
 
 ### 1.3 Autofocus Actuators (**reference**, not yet wired)
 
@@ -219,9 +219,12 @@ cat /root/s5k3p9-capture.log
 2. ~~Boot a camera kernel carrying Part 3 (`S5K3P9` on `I2C_CAM1` / `CSIS1`),
    confirm chip ID and capture one illuminated + one dark-control raw frame~~ —
    **measured** (see §7).
-3. Add rear telephoto (`S5K3M3` on `USI07_I2C` / shared `CSIS2` via
+3. ~~Add rear telephoto (`S5K3M3` on `USI07_I2C` / shared `CSIS2` via
    `camera-subcam-mux`) in a separate PR, verifying link switching between
-   `S5K3J1` and `S5K3M3` on `CSIS2`.
+   `S5K3J1` and `S5K3M3` on `CSIS2`.~~ — **measured** (see §8).
+4. Follow-up scope outside #17 raw bring-up: autofocus (`ak7374`), OIS, flash
+   LED, secondary front depth sensor (`S5K4HA`), libcamera/preview, and
+   `beyond1lte` DT bring-up.
 
 ---
 
@@ -301,3 +304,37 @@ beyond the tooling itself.
   illuminated + dark-control frame above black level, recorded here).
 - Remaining #17 scope: telephoto `S5K3M3` (§5 item 3), then
   libcamera/preview/AF/OIS.
+
+---
+
+## 8. First S5K3M3 Telephoto Raw Frames & CSIS2 Mux Switching Measured (2026-12-04, `7.2.0-rc2-g5052f4f2bc7c`)
+
+Built and booted on-device from `5052f4f2b` (`2d80a4624` base wiring + `s2mps19`
+`ldo25m` `shared-io` fix).
+
+### 8.1 Root cause of initial `-110` probe timeout (`fabc33c04` / `2d80a4624`)
+- On `beyond2lte` (unlike `beyond1lte`), the `S5K4HA` front depth sensor
+  (`0x10`) shares `hsi2c_19` (`108d0000.i2c`, `gpp4-6/7`) with `S5K3M3`.
+- When `VDDIO_1.8V_FRONTSUB` (`s2mps19` `ldo25m`) is disabled, the unpowered
+  `S5K4HA` clamps `108d0000.i2c` low, causing `exynos5-hsi2c 108d0000.i2c: tx timeout`
+  (`-110`).
+- Adding `ldo25m` (`1.8 V`) under `&acpm_ipc/pmic-1/regulators`,
+  `shared-io-supply = <&ldo25m>` on `s5k3m3`, and optional `shared-io`
+  regulator enable/disable in `s5k-cis.c` resolves the timeout cleanly.
+
+### 8.2 Measured `S5K3M3` probe, raw frames, and `CSIS2` mux switching (`7.2.0-rc2-g5052f4f2bc7c`)
+- **All 4 cameras probed on boot:**
+  - `s5k2l4 6-0010: model 0x20c4 revision 0xa102` -> `/dev/video0` (`17030000.camera-csis`)
+  - `s5k3p9 7-002d: model 0x3109 revision 0xa101` -> `/dev/video1` (`17040000.camera-csis`)
+  - `s5k3j1 8-0010: model 0x30a1 revision 0xa101` + `s5k3m3 9-002d: model 0x30d3 revision 0xa301` -> shared `/dev/video2` (`17050000.camera-csis`, `/dev/media1`)
+- **`s5k3m3` illuminated frame** (`s5k3m3-capture-onboot`, `2016x1512` BA10, `EXPOSURE=1611`, `GAIN=512`, 3 warmup skipped):
+  - `6,096,384` bytes, **mean 445.144**, min 46, max 1023, std 245.540, `99.920 % > 70`, SHA-256 `5d1f6ed9862bec2b723d144e33e0c6f0ddb8e5ccc0fa797dac198c0fee5ee704`.
+- **`s5k3m3` dark control** (`EXPOSURE=7`, `GAIN=32`):
+  - `6,096,384` bytes, **mean 64.356**, min 62, max 67, std 0.555, `0.000 % > 70`, SHA-256 `93af693d2cf8b15630a0e0e4b56b1cba762629574cb02fc66266fe853ee02ec3`.
+- **`CSIS2` mux switching (`s5k3m3` -> `s5k3j1` -> `s5k3m3` back-to-back):**
+  1. `s5k3j1-capture` (`1824x1368`, default `EXPOSURE=687`, `GAIN=128`): disabled `s5k3m3 9-002d:0 -> csis:0`, enabled `s5k3j1 8-0010:0 -> csis:0`, captured **mean 118.026** (min 61, max 1023, std 58.040, `92.851 % > 70`, SHA-256 `c603ffc66c3d31d161bddf5cc91018bc6aa643dd68c6f82d7002e6ecdbee7b90`).
+  2. `s5k3m3-capture` (`2016x1512`, `EXPOSURE=1611`, `GAIN=512`): disabled `s5k3j1 8-0010:0 -> csis:0`, enabled `s5k3m3 9-002d:0 -> csis:0`, captured **mean 445.112** (min 53, max 1023, std 245.564, `99.916 % > 70`, SHA-256 `ca4ec95955b1fba25f34ca6018bbd13b0b7cb439cf35938b3e6cd902c1943b59`).
+- **Co-verification on the same kernel:**
+  - `s5k2l4-capture` (`2016x1512` CMA-safe): **mean 261.678**, max 1023, `99.139 % > 70`, SHA-256 `836c16aaedf202098e2d80e496ca3108cb0a2a39f4812c65201422d8fb5014ec`.
+  - `s5k3p9-capture` (`2304x1728`): **mean 87.610**, max 669, `52.723 % > 70`, SHA-256 `6f1642c30e20595f970571a551d5576ef3a8a275db11f481ab3f8a15b85d4b4b`.
+- **Verdict:** All 4 image sensors on `beyond2lte` (`S5K2L4` rear main, `S5K3P9` rear ultra-wide, `S5K3M3` rear telephoto, `S5K3J1` front) probe, share `CSIS2` via `camera-subcam-mux` where applicable, and deliver real raw image frames above the ~64 LSB pedestal on mainline.
