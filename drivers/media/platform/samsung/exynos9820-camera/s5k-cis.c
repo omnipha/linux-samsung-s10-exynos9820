@@ -235,6 +235,8 @@ struct s5k {
 
 	struct regulator_bulk_data *supplies;
 	unsigned int enabled;
+	struct regulator *shared_io;
+	bool shared_io_enabled;
 	struct mux_control *mux;
 	bool mux_selected;
 	struct pinctrl *pins;
@@ -351,6 +353,16 @@ static int s5k_power_on(struct device *dev)
 		s->mux_selected = true;
 	}
 
+	if (s->shared_io) {
+		ret = regulator_enable(s->shared_io);
+		if (ret) {
+			dev_err(dev, "supply shared-io: %d\n", ret);
+			goto err_supplies;
+		}
+		s->shared_io_enabled = true;
+		usleep_range(500, 1000);
+	}
+
 	for (i = 0; i < m->num_supplies; i++) {
 		ret = regulator_enable(s->supplies[i].consumer);
 		if (ret) {
@@ -386,6 +398,10 @@ err_reset:
 err_supplies:
 	while (s->enabled)
 		regulator_disable(s->supplies[--s->enabled].consumer);
+	if (s->shared_io_enabled) {
+		regulator_disable(s->shared_io);
+		s->shared_io_enabled = false;
+	}
 	if (s->mux_selected) {
 		mux_control_deselect(s->mux);
 		s->mux_selected = false;
@@ -404,6 +420,10 @@ static int s5k_power_off(struct device *dev)
 		dev_err(dev, "failed to restore idle pins\n");
 	while (s->enabled)
 		regulator_disable(s->supplies[--s->enabled].consumer);
+	if (s->shared_io_enabled) {
+		regulator_disable(s->shared_io);
+		s->shared_io_enabled = false;
+	}
 	if (s->mux_selected) {
 		mux_control_deselect(s->mux);
 		s->mux_selected = false;
@@ -1004,6 +1024,14 @@ static int s5k_probe(struct i2c_client *client)
 	ret = devm_regulator_bulk_get(dev, s->model->num_supplies, s->supplies);
 	if (ret)
 		return dev_err_probe(dev, ret, "supplies\n");
+
+	s->shared_io = devm_regulator_get_optional(dev, "shared-io");
+	if (IS_ERR(s->shared_io)) {
+		ret = PTR_ERR(s->shared_io);
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret, "shared-io supply\n");
+		s->shared_io = NULL;
+	}
 
 	s->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(s->reset))
