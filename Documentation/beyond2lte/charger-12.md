@@ -221,14 +221,25 @@ No device-tree edit is needed (`exynos9820-beyond2lte.dts` already sets
 
 ---
 
-## 5. Open Items (Issue #12 Remains Open)
+## 5. Live Boot Verification (`mb007`, 2026-12-04, `7.2.0-rc2-g90e3918d1835`) [`measured`]
 
-1. **Boot-verify patched `max77705_charger.c`:** Confirm
-   `constant_charge_current` reads `2850000 µA` after boot on both USB-SDP and
-   higher-current supplies (Coordinator build / one-shot boot).
-2. **Physical plug/unplug & discharged-battery charge-current log:** Measure
-   `online`, `status`, `current_now`, `input_current_limit`, and `upower -d`
-   transitions across unplug/replug and at `< 80 %` SOC.
-3. **`max17042_get_status()` near-full flapping:** Design and plug/unplug-test
-   a clean upstreamable fix for `Charging`/`Discharging` oscillation when
-   `max77705-charger` reports `Full`.
+Verified on one-shot boot `7.2.0-rc2-g90e3918d1835` (`#10 SMP PREEMPT Fri Dec 4 17:10:16 UTC 2026`, branch `issue-12-fg-status-fix`, commit `90e3918d1`, carrying PR #156 `65c7db5cb` + the `max17042_get_status()` supplier-`FULL` check and `max77705_get_status()` `POWER_SUPPLY_STATUS_NOT_CHARGING` fix):
+
+1. **Boot-verified DT charge limits (`max77705-charger`):**
+   - `constant_charge_current = 2850000` µA (matches `exynos9820-beyond2lte.dts` `2850000 µA` and stock `2850 mA`; also confirmed on prior boot `7.2.0-rc2-g5052f4f2bc7c`), `constant_charge_voltage = 4350000` µV, `input_current_limit = 1800000` µA, `online = 1`, `status = Full`, `health = Good`.
+2. **60 s near-full status stability (`17:15:57–17:16:58 UTC`, 31 samples @ 2 s):**
+   - `max170xx_battery/status`: **`Full` 31/31** (`0` transitions, eliminating the prior 17/29 `Charging`/`Discharging` flapping) even as `current_now` crossed zero between `-17187 µA` and `+20312 µA` (`charge_now = 3919000 µAh`, `charge_full = 3825000–3859000 µAh`, `voltage_now = 4333593–4336718 µV`, `capacity = 99 %`, `temp = 29.5 °C`).
+   - `max77705-charger/status`: **`Full` 31/31**.
+   - `upower -d`: `state: fully-charged`, `percentage: 99%`, `energy-rate: 0.030–0.071 W`, `icon-name: 'battery-full-charged-symbolic'` (spurious multi-hour `time to full` gone).
+3. **`input_current_limit` sysfs write/readback (`max77705_set_input_current()`):**
+   - Single-step test `1800000 -> 1775000 -> 1800000`: exact readback `1775000` and `1800000` (verifies `(val / 25000) - 1` register encoding).
+   - Brief 4 s limit test `1800000 -> 100000 -> 1800000`: exact readback `100000` (`current_now` shifted to `-353437..-425000 µA`, `voltage_now` `4.334 -> 4.261 V`), restored cleanly to `1800000` (`voltage_now` recovered to `4.334 V`). Note: while `VBUS` remained online above the charger IC's recharge threshold, `max77705-charger/status` stayed `Full`.
+4. **System health on `7.2.0-rc2-g90e3918d1835`:** `0` Oops/BUG/WARNING, `wlan0` UP, `s10-bt-health` `exit_code=0`, `s10-g3d-render 2` `68.9 fps`, `/dev/video0..2`, `/dev/rtc0`, `/dev/dri/card0..1`, `renderD128` all present.
+
+---
+
+## 6. Remaining Human-Blocked Items (Issue #12)
+
+1. **Physical USB cable plug/unplug transitions:** Measure `online`, `status`, `current_now`, `input_current_limit`, and `upower -d` across physical unplug/replug (unplugging kills USB-SSH unless performed by a person or over WLAN).
+2. **Discharged-battery (`< 80 %` SOC) charging curve:** Verify sustained `2850 mA` / supply-limited CC charging on a discharged battery.
+3. **Hardware `CHG_EN = 0` readback:** `max77705_get_status()` `!chg_en -> POWER_SUPPLY_STATUS_NOT_CHARGING` fix is verified by inspection (`CHG_EN` is not exposed as a writable sysfs property).
