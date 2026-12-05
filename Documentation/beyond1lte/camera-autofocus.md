@@ -97,4 +97,30 @@ sudo install -m 755 tools/s10-camera/s5k2l4-capture \
 
 ## 4. Cold-Boot Verification (`measured`)
 
-_Pending post-reboot measurement on `mb013`._
+Verified on `mb013` (`beyond1lte`, kernel `7.2.0-rc2-g21064750447e`):
+
+- **Probe & media subdevs**:
+  - `ak7374 7-000c: product id register 0xf3 = 0x0e` on `/dev/v4l-subdev4`.
+  - `s5k-cis 5-0010: s5k2l4: model 0x20c4 revision 0xa102` (streaming readback on `/dev/i2c-5` `0x10`: `0x0000=0x20c4`, `0x0002=0xa102`, `0x0100=0x0103`, `0x0202=0x6290`, `0x0204=0x0200`, `0x020e=0x0100`, `0x0340=0x62c0`, `0x0342=0x0590`).
+- **Regmap readback (`/sys/kernel/debug/regmap/`)**:
+  - Opening `/dev/v4l-subdev4` enables `s2mpb02_ldo14` (`3300 mV`) in `4-0059` (`0x2b: 0x6c -> 0xec`) and `s2mpb03_ldo3` (`1800 mV`) in `3-0056` (`0x05=0xac`).
+  - During `s5k2l4` streaming, all six `s2mpb03` (`3-0056`) rails are enabled (`0x03=0x9c`, `0x04=0xa0`, `0x05=0xac`, `0x06=0x9a`, `0x07=0x98`, `0x08=0xa8`: `1.05 V`, `1.10 V`, `1.80 V`, `1.025 V`, `2.40 V`, `2.80 V`).
+  - `s2mpb02` (`4-0059`) flash/torch registers:
+    - Idle: `0x12=0x33`, `0x14=0xf2`, `0x15=0x3f`
+    - `white:torch=10`: `0x12=0xf3` (`PB02_FLED_TORCH_ON = 0xc0`), `0x14=0xfc`, `0x15=0x3f`
+    - `s2mpb02:strobe=1`: `0x12=0xb3` (`PB02_FLED_FLASH_ON = 0x80`), `0x14=0xcc`, `0x15=0x7f`
+- **Front-camera torch optical proof (`s5k3j1`, `6-0010`, `1824x1368`, `exposure=1427`, `gain=512`)**:
+  - `white:torch=0`: `mean=63.641`, `max=304`, `>70: 0.565%`
+  - `white:torch=1`: `mean=65.281`, `max=378`, `>70: 5.374%`
+  - `white:torch=5`: `mean=68.749`, `max=519`, `>70: 17.079%`
+  - `white:torch=10`: `mean=73.601`, `max=639`, `>70: 37.894%` (spatial hotspot `101.26` vs `66.49`)
+  - `s2mpb02:strobe=1`: `mean=103.315`, `max=1023`, `>70: 86.565%`
+- **AK7374 live `/dev/i2c-7` (`0x0c`) position readback (`V4L2_CID_FOCUS_ABSOLUTE`)**:
+  - `0` -> `reg00=0x00 reg01=0x00 reg02=0x00 id=0x0e decoded=0`
+  - `120` -> `reg00=0x3c reg01=0x00 reg02=0x00 id=0x0e decoded=120`
+  - `256` -> `reg00=0x80 reg01=0x00 reg02=0x00 id=0x0e decoded=256`
+  - `384` -> `reg00=0xc0 reg01=0x00 reg02=0x00 id=0x0e decoded=384`
+  - `511` -> `reg00=0xff reg01=0x80 reg02=0x00 id=0x0e decoded=511`
+- **Rear optical sharpness peak status (open)**:
+  - On `mb013`, `s5k2l4` responds linearly to exposure and torch (`2016x1512`, `exposure=25232`, `gain=512`: `torch=0` `mean=64.169` -> `torch=10` `64.450` -> `strobe=1` `65.517`; at clamped `vblank=64023`: `torch=0` `mean=64.082` -> `torch=10` `64.816`, `+0.734 LSB`), while sweep `laplacian_var` remains at the read-noise floor (`282.4..287.9`, `ratio=1.0196`).
+  - The optical sharpness peak (`ratio >= 1.5`) is **still unproven** because the rear `s5k2l4` lens on `mb013` is physically occluded. Once unobstructed on a lit static target, run `/usr/local/bin/beyond1lte-focus-sweep --torch 10` twice to verify `ratio >= 1.5`.
