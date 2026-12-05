@@ -384,3 +384,21 @@ Evidence items are categorized as follows:
   - `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`: added `max-speed = <2000000>;` under `&serial1/bluetooth`; built `exynos/exynos9820-beyond1lte.dtb` with `W=1` and installed to `/boot/dtbs/exynos/7.2.0-rc2-g2357922d9c22-beyond1lte.dtb` (`cmp` verified).
   - Updated `Documentation/beyond1lte/beyond1lte-bt-firmware` (waits on in-progress `hdev->setup()` before rebind), added `20-beyond1lte-bt-firmware.files` + `install-beyond1lte-bt-firmware`, and expanded `test-beyond1lte-bt-firmware` (30/30 pass, `sh -n` and `systemd-analyze verify` clean).
   - Installed tools and packed device-local `BCM4362A2.samsung,beyond1lte.hcd` into `/boot/initramfs-7.2.0-rc2-g2357922d9c22-beyond1lte` (`xz -t` and `cpio -t` verified); verified `phosh` UI + `gnome-control-center bluetooth` + `pulseaudio` (`module-bluez5-discover`) after `systemctl restart greetd`. (Full OS reboot and physical BT speaker pairing/A2DP playback remain pending operator reboot / speaker in pairing mode.)
+
+## Front camera (S5K3J1) DT bring-up & capture (#191)
+
+- Stock DT/DTBO verification (`mb013`, `/dev/sda12` + `/dev/sda13` rev 8 `fimc-is_sensor_3j1@10`, `position = 1`, `id = 1`):
+  - `hsi2c_cam2` (`0x10880000`, `usi_cam2`, `gpc0-4/5`, 1 MHz `fast-plus-mode`, `reset-before-trans`), `reset-gpios = <&gpg2 5 GPIO_ACTIVE_LOW>`, `camera_subcam_mux` on `<&gpg4 3 GPIO_ACTIVE_HIGH>` (`mux_state = 0`).
+  - `camera_clock_cis1` (`0x1a24300c`, `CLK_DOUT_CMU_CIS_CLK1`, 26 MHz) with `gpc1-5` (`s10_mclk1_idle` / `s10_mclk1_active` on `hsi2c_cam2`).
+  - `s2mpb02` rails: `buck2` `1.30 V` (`pre`), `ldo13` `2.95 V` (`avdd`), `ldo6` `1.80 V` (`iovdd`), `ldo5` `1.05 V` (`dvdd`).
+  - `camera_csis2` (`17050000.camera-csis`, D-PHY `0x19162300`, DMA `0x170c0000`, PMU `0x730`, reset bit `1`, SPI 311/317), 4 data lanes (`1 2 3 4`), link frequency `903.5 MHz`.
+- Measured on `mb013` (`7.2.0-rc2-g3d6920058489`, `cma=256M`, `CmaTotal 262144 kB`):
+  - `s5k-cis 6-0010: s5k3j1: model 0x30a1 revision 0xa101`; `exynos9820-csis 17050000.camera-csis: camera ready: video1` (rear `s5k2l4 5-0010` intact on `video0`); `gpio-mux camera-subcam-mux: 2-way mux-controller registered`; `/lib/firmware/samsung/s10/s5k3j1.s5k` SHA-256 `ef8decfa6393ee9729d725e5fb2aa366391accde0d8bc24ac309041320c85c89`.
+  - Live debugfs during active stream: `gpg4` `gpio-3` (`mux`) `out lo`, `gpg2` `gpio-5` (`reset`) `out hi ACTIVE LOW` (deasserted; `out lo` when idle), `s10-cis1-output` `26000000 Hz` enabled, regulators `VDD_EXT_1P3_PB02` `1300 mV` / `VDDD_1.05V_VT` `1050 mV` / `VDDIO_1.8V_VT` `1800 mV` / `VDDA_2.95V_VT` `2950 mV` all enabled, zero CSIS/DMA errors.
+  - Light proof (`1824x1368` BA10, `/usr/local/bin/s5k3j1-capture`, `exposure=1427`, `gain=512`, default `V4L2_CID_VBLANK=63`):
+    - `white:torch=0`, `s2mpb02:strobe=0`: `4,990,464` B, `min=48`, `max=292`, `mean=63.751`, `std=2.765`, `>70=0.812%`, SHA-256 `44a4f271c2b8aeb23894850499700d39b580b247eff597c01531d29d3a4e1e92`.
+    - `white:torch=10` (max, strobe off): `4,990,464` B, `min=50`, `max=615`, `mean=73.746`, `std=26.833`, `>70=38.722%`, SHA-256 `d017b1e2c25497de2bd26c104de6295b02a28d22b321dc65ee7da65e86f5ea71`.
+  - Non-black structured scene captures with extended `V4L2_CID_VBLANK=10000` on `/dev/v4l-subdev1` and `white:torch=10`:
+    - `1824x1368` (`exposure=11364`, `gain=512`; `torch=0` control `mean=64.547`, `std=5.032`, `max=877`): `4,990,464` B, `min=55`, `max=1023`, `mean=135.853`, `std=134.320`, `>70=97.925%`, SHA-256 `423d54dea09f5ce1b30dfe8620fe16f3127c3c1bd17926020770c706b458ac4a`.
+    - `3648x2736` (`exposure=12732`, `gain=512`): `19,961,856` B, `min=9`, `max=1023`, `mean=111.057`, `std=101.329`, `>70=93.124%`, SHA-256 `054029feff63c7a3c96e7e8aff47b8e46910bf8d507f2ad157e26f82cca791b1`.
+  - Rebased onto `origin/main` (`eebef6870e8b1`); `make O=out ARCH=arm64 LLVM=1 W=1 exynos/exynos9820-beyond1lte.dtb` clean (`56,502` B, zero new warnings).
