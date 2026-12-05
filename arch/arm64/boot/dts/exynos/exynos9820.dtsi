@@ -1414,6 +1414,7 @@
 			compatible = "samsung,exynos9820-pd";
 			reg = <0x15862600 0x20>;
 			#power-domain-cells = <0>;
+			samsung,tzpc-addr = <0x18820204>;
 			label = "MFC";
 		};
 
@@ -1594,6 +1595,60 @@
 			samsung,pmu-syscon = <&pmu_system_controller 0x2104>;
 			operating-points-v2 = <&gpu_opp_table>;
 			#cooling-cells = <2>;
+			status = "disabled";
+		};
+
+		cmu_mfc: clock-controller@18800000 {
+			compatible = "samsung,exynos9820-cmu-mfc";
+			reg = <0x18800000 0x10000>;
+			#clock-cells = <1>;
+
+			clock-names = "oscclk",
+				      "mfc",
+				      "wfd";
+			clocks = <&oscclk>,
+				 <&cmu_top CLK_DOUT_CMU_MFC_MFC>,
+				 <&cmu_top CLK_DOUT_CMU_MFC_WFD>;
+			assigned-clocks = <&cmu_mfc CLK_MOUT_MFC_MFC_USER>;
+			assigned-clock-parents = <&cmu_top CLK_DOUT_CMU_MFC_MFC>;
+			power-domains = <&pd_mfc>;
+			samsung,sysreg = <&sysreg_mfc>;
+		};
+
+		sysreg_mfc: syscon@18810000 {
+			compatible = "samsung,exynos9820-mfc-sysreg", "syscon";
+			reg = <0x18810000 0x10000>;
+			clocks = <&cmu_mfc CLK_GOUT_MFC_SYSREG_MFC_PCLK>;
+		};
+
+		sysmmu_mfc0: sysmmu@18890000 {
+			compatible = "samsung,exynos-sysmmu";
+			reg = <0x18890000 0x9000>;
+			interrupts = <GIC_SPI 343 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mfc CLK_GOUT_MFC_SYSMMU_MFCD0_CLK>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_mfc>;
+			#iommu-cells = <0>;
+		};
+
+		sysmmu_mfc1: sysmmu@188b0000 {
+			compatible = "samsung,exynos-sysmmu";
+			reg = <0x188b0000 0x9000>;
+			interrupts = <GIC_SPI 345 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mfc CLK_GOUT_MFC_SYSMMU_MFCD1_CLK>;
+			clock-names = "sysmmu";
+			power-domains = <&pd_mfc>;
+			#iommu-cells = <0>;
+		};
+
+		mfc: codec@188d0000 {
+			compatible = "samsung,exynos9820-mfc";
+			reg = <0x188d0000 0x10000>;
+			interrupts = <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_mfc CLK_GOUT_MFC_MFC_ACLK>;
+			clock-names = "mfc";
+			iommus = <&sysmmu_mfc0>, <&sysmmu_mfc1>;
+			power-domains = <&pd_mfc>;
 			status = "disabled";
 		};
 

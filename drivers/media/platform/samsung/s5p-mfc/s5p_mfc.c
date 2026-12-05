@@ -1705,6 +1705,32 @@ static struct s5p_mfc_variant mfc_drvdata_v12 = {
 	.num_clocks	= 1,
 };
 
+static struct s5p_mfc_buf_size_v6 mfc_buf_size_v13 = {
+	.dev_ctx        = MFC_CTX_BUF_SIZE_V12,
+	.h264_dec_ctx   = MFC_H264_DEC_CTX_BUF_SIZE_V12,
+	.other_dec_ctx  = MFC_OTHER_DEC_CTX_BUF_SIZE_V13,
+	.h264_enc_ctx   = MFC_H264_ENC_CTX_BUF_SIZE_V12,
+	.hevc_enc_ctx   = MFC_HEVC_ENC_CTX_BUF_SIZE_V13,
+	.other_enc_ctx  = MFC_OTHER_ENC_CTX_BUF_SIZE_V13,
+};
+
+static struct s5p_mfc_buf_size buf_size_v13 = {
+	.fw     = MAX_FW_SIZE_V12,
+	.cpb    = MAX_CPB_SIZE_V12,
+	.priv   = &mfc_buf_size_v13,
+};
+
+static struct s5p_mfc_variant mfc_drvdata_v13 = {
+	.version        = MFC_VERSION_V13,
+	.version_bit    = MFC_V13_BIT,
+	.port_num       = MFC_NUM_PORTS_V12,
+	.buf_size       = &buf_size_v13,
+	.fw_name[0]     = "s5p-mfc-v13.fw",
+	.fw_name[1]     = "mfc_fw.bin",
+	.clk_names	= {"mfc"},
+	.num_clocks	= 1,
+};
+
 static const struct of_device_id exynos_mfc_match[] = {
 	{
 		.compatible = "samsung,mfc-v5",
@@ -1730,6 +1756,9 @@ static const struct of_device_id exynos_mfc_match[] = {
 	}, {
 		.compatible = "tesla,fsd-mfc",
 		.data = &mfc_drvdata_v12,
+	}, {
+		.compatible = "samsung,exynos9820-mfc",
+		.data = &mfc_drvdata_v13,
 	},
 	{},
 };

@@ -9,6 +9,7 @@
 // conjunction with runtime-pm. Support for both device-tree and non-device-tree
 // based power domain support is included.
 
+#include <linux/arm-smccc.h>
 #include <linux/io.h>
 #include <linux/err.h>
 #include <linux/platform_device.h>
@@ -18,6 +19,11 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/pm_runtime.h>
+
+#define SMC_CMD_PREPARE_PD_ONOFF	0x82000410
+#define EXYNOS_GET_IN_PD_DOWN		0
+#define EXYNOS_WAKEUP_PD_DOWN		1
+#define RUNTIME_PM_TZPC_GROUP		2
 
 struct exynos_pm_domain_config {
 	/* Value for LOCAL_PWR_CFG and STATUS fields for each domain */
@@ -31,7 +37,23 @@ struct exynos_pm_domain {
 	void __iomem *base;
 	struct generic_pm_domain pd;
 	u32 local_pwr_cfg;
+	u32 tzpc_addr;
 };
+
+static int exynos_pd_tz_ctrl(u32 tzpc_addr, bool unlock)
+{
+	struct arm_smccc_res res;
+
+	if (!tzpc_addr)
+		return 0;
+
+	arm_smccc_smc(SMC_CMD_PREPARE_PD_ONOFF,
+		      unlock ? EXYNOS_WAKEUP_PD_DOWN : EXYNOS_GET_IN_PD_DOWN,
+		      tzpc_addr, RUNTIME_PM_TZPC_GROUP,
+		      0, 0, 0, 0, &res);
+
+	return res.a0 ? -EACCES : 0;
+}
 
 static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
 {
@@ -39,9 +61,19 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
 	void __iomem *base;
 	u32 timeout, pwr;
 	char *op;
+	int ret;
 
 	pd = container_of(domain, struct exynos_pm_domain, pd);
 	base = pd->base;
+
+	if (!power_on) {
+		ret = exynos_pd_tz_ctrl(pd->tzpc_addr, false);
+		if (ret) {
+			pr_err("Power domain %s DTZPC lock failed (%d)\n",
+			       domain->name, ret);
+			return ret;
+		}
+	}
 
 	pwr = power_on ? pd->local_pwr_cfg : 0;
 	writel_relaxed(pwr, base);
@@ -53,11 +85,22 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
 		if (!timeout) {
 			op = (power_on) ? "enable" : "disable";
 			pr_err("Power domain %s %s failed\n", domain->name, op);
+			if (!power_on)
+				exynos_pd_tz_ctrl(pd->tzpc_addr, true);
 			return -ETIMEDOUT;
 		}
 		timeout--;
 		cpu_relax();
 		usleep_range(80, 100);
+	}
+
+	if (power_on) {
+		ret = exynos_pd_tz_ctrl(pd->tzpc_addr, true);
+		if (ret) {
+			pr_err("Power domain %s DTZPC unlock failed (%d)\n",
+			       domain->name, ret);
+			return ret;
+		}
 	}
 
 	return 0;
@@ -162,6 +205,7 @@ static int exynos_pd_probe(struct platform_device *pdev)
 	pd->pd.power_off = exynos_pd_power_off;
 	pd->pd.power_on = exynos_pd_power_on;
 	pd->local_pwr_cfg = pm_domain_cfg->local_pwr_cfg;
+	of_property_read_u32(np, "samsung,tzpc-addr", &pd->tzpc_addr);
 
 	/*
 	 * Some Samsung platforms with bootloaders turning on the splash-screen

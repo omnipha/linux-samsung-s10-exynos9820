@@ -29,6 +29,13 @@
 #define MFC_CHROMA_PAD_BYTES_V12        256
 #define S5P_FIMV_D_ALIGN_PLANE_SIZE_V12 256
 
+/* MFCv13 (Exynos9820) variant defines */
+#define MFC_OTHER_DEC_CTX_BUF_SIZE_V13	(50 * SZ_1K)
+#define MFC_HEVC_ENC_CTX_BUF_SIZE_V13	(50 * SZ_1K)
+#define MFC_OTHER_ENC_CTX_BUF_SIZE_V13	(50 * SZ_1K)
+#define MFC_VERSION_V13			0xD0
+#define S5P_FIMV_CODEC_CLEAR_CTX_MEM_V13	BIT(16)
+
 /* Encoder buffer size for MFCv12 */
 #define ENC_V120_BASE_SIZE(x, y) \
 	((((x) + 3) * ((y) + 3) * 8) \

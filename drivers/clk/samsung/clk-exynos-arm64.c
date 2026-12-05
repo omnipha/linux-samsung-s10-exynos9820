@@ -303,24 +303,40 @@ int __init exynos_arm64_register_cmu_pm(struct platform_device *pdev,
 		dev_err(dev, "%s: could not enable bus clock %s; err = %d\n",
 		       __func__, cmu->clk_name, ret);
 
+	if (dev->pm_domain) {
+		/*
+		 * Domains like pd_mfc start powered off at boot; wake the
+		 * power domain before accessing CMU or sysreg registers.
+		 */
+		pm_runtime_enable(dev);
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret) {
+			pm_runtime_disable(dev);
+			return ret;
+		}
+	} else {
+		/*
+		 * Enable runtime PM here to allow the clock core using runtime
+		 * PM for the registered clocks. Additionally, we increase the
+		 * runtime PM usage count before registering the clocks, to
+		 * prevent the clock core from runtime suspending the device.
+		 */
+		pm_runtime_get_noresume(dev);
+		pm_runtime_set_active(dev);
+		pm_runtime_enable(dev);
+	}
+
 	if (init_clk_regs)
 		exynos_arm64_init_clocks(np, cmu);
 
 	reg_base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(reg_base))
+	if (IS_ERR(reg_base)) {
+		pm_runtime_put_sync(dev);
+		pm_runtime_disable(dev);
 		return PTR_ERR(reg_base);
+	}
 
 	data->ctx = samsung_clk_init(dev, reg_base, cmu->nr_clk_ids);
-
-	/*
-	 * Enable runtime PM here to allow the clock core using runtime PM
-	 * for the registered clocks. Additionally, we increase the runtime
-	 * PM usage count before registering the clocks, to prevent the
-	 * clock core from runtime suspending the device.
-	 */
-	pm_runtime_get_noresume(dev);
-	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
 
 	samsung_cmu_register_clocks(data->ctx, cmu, np);
 	samsung_clk_of_add_provider(dev->of_node, data->ctx);
@@ -335,6 +351,9 @@ int exynos_arm64_cmu_suspend(struct device *dev)
 {
 	struct exynos_arm64_cmu_data *data = dev_get_drvdata(dev);
 	int i;
+
+	if (!data || !data->ctx)
+		return 0;
 
 	samsung_clk_save(data->ctx->reg_base, NULL, data->clk_save,
 			 data->nr_clk_save);
@@ -361,6 +380,9 @@ int exynos_arm64_cmu_resume(struct device *dev)
 {
 	struct exynos_arm64_cmu_data *data = dev_get_drvdata(dev);
 	int i;
+
+	if (!data || !data->ctx)
+		return 0;
 
 	clk_prepare_enable(data->clk);
 

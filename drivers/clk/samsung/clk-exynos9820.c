@@ -10,6 +10,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 
 #include <dt-bindings/clock/exynos9820.h>
 
@@ -2583,6 +2584,237 @@ static const struct samsung_cmu_info dpu_cmu_info __initconst = {
 };
 
 /*
+ * Register offsets for CMU_MFC (0x18800000)
+ */
+#define PLL_CON0_MUX_CLKCMU_MFC_MFC_USER				0x0100
+#define PLL_CON0_MUX_CLKCMU_MFC_WFD_USER				0x0120
+#define MFC_CMU_MFC_CONTROLLER_OPTION					0x0800
+#define CLK_CON_DIV_DIV_CLK_MFC_BUSP					0x1804
+#define CLK_CON_GAT_CLK_BLK_MFC_UID_MFC_CMU_MFC_IPCLKPORT_PCLK		0x2000
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_MFC_IPCLKPORT_PCLKM		0x2004
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_MFC_IPCLKPORT_PCLKS		0x2008
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD0_IPCLKPORT_PCLKM	0x200c
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD0_IPCLKPORT_PCLKS	0x2010
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD1_IPCLKPORT_PCLKM	0x2014
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD1_IPCLKPORT_PCLKS	0x2018
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_AXI2APB_MFC_IPCLKPORT_ACLK		0x2044
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD0_IPCLKPORT_I_ACLK		0x2048
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD0_IPCLKPORT_I_PCLK		0x204c
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD1_IPCLKPORT_I_ACLK		0x2050
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD1_IPCLKPORT_I_PCLK		0x2054
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_D_TZPC_MFC_IPCLKPORT_PCLK		0x2058
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_LHM_AXI_P_MFC_IPCLKPORT_I_CLK	0x205c
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_LHS_AXI_D0_MFC_IPCLKPORT_I_CLK	0x2060
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_LHS_AXI_D1_MFC_IPCLKPORT_I_CLK	0x2064
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_MFC_IPCLKPORT_ACLK			0x2070
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD0_IPCLKPORT_ACLK		0x2074
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD0_IPCLKPORT_PCLK		0x2078
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD1_IPCLKPORT_ACLK		0x207c
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD1_IPCLKPORT_PCLK		0x2080
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_RSTNSYNC_CLK_MFC_BUSD_MFC_IPCLKPORT_CLK	0x2094
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_RSTNSYNC_CLK_MFC_BUSP_IPCLKPORT_CLK	0x20a4
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSMMU_MFCD0_IPCLKPORT_CLK		0x20a8
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSMMU_MFCD1_IPCLKPORT_CLK		0x20ac
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSREG_MFC_IPCLKPORT_PCLK		0x20b0
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_VGEN_MFC_IPCLKPORT_CLK		0x20b4
+#define CLK_CON_GAT_GOUT_BLK_MFC_UID_XIU_D_MFC_IPCLKPORT_ACLK		0x20bc
+
+static const unsigned long mfc_clk_regs[] __initconst = {
+	PLL_CON0_MUX_CLKCMU_MFC_MFC_USER,
+	PLL_CON0_MUX_CLKCMU_MFC_WFD_USER,
+	MFC_CMU_MFC_CONTROLLER_OPTION,
+	CLK_CON_DIV_DIV_CLK_MFC_BUSP,
+	CLK_CON_GAT_CLK_BLK_MFC_UID_MFC_CMU_MFC_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_MFC_IPCLKPORT_PCLKM,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_MFC_IPCLKPORT_PCLKS,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD0_IPCLKPORT_PCLKM,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD0_IPCLKPORT_PCLKS,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD1_IPCLKPORT_PCLKM,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD1_IPCLKPORT_PCLKS,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_AXI2APB_MFC_IPCLKPORT_ACLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD0_IPCLKPORT_I_ACLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD0_IPCLKPORT_I_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD1_IPCLKPORT_I_ACLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD1_IPCLKPORT_I_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_D_TZPC_MFC_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_LHM_AXI_P_MFC_IPCLKPORT_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_LHS_AXI_D0_MFC_IPCLKPORT_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_LHS_AXI_D1_MFC_IPCLKPORT_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_MFC_IPCLKPORT_ACLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD0_IPCLKPORT_ACLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD0_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD1_IPCLKPORT_ACLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD1_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_RSTNSYNC_CLK_MFC_BUSD_MFC_IPCLKPORT_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_RSTNSYNC_CLK_MFC_BUSP_IPCLKPORT_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSMMU_MFCD0_IPCLKPORT_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSMMU_MFCD1_IPCLKPORT_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSREG_MFC_IPCLKPORT_PCLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_VGEN_MFC_IPCLKPORT_CLK,
+	CLK_CON_GAT_GOUT_BLK_MFC_UID_XIU_D_MFC_IPCLKPORT_ACLK,
+};
+
+static const unsigned long mfc_sysreg_clk_regs[] __initconst = {
+	EXYNOS9820_DRCG_EN_OFFSET,
+	EXYNOS9820_MEMCLK_OFFSET,
+};
+
+static const struct samsung_clk_reg_dump mfc_suspend_regs[] = {
+	{ PLL_CON0_MUX_CLKCMU_MFC_MFC_USER, 0 },
+	{ PLL_CON0_MUX_CLKCMU_MFC_WFD_USER, 0 },
+};
+
+PNAME(mout_mfc_mfc_user_p) = { "oscclk", "dout_cmu_mfc_mfc" };
+PNAME(mout_mfc_wfd_user_p) = { "oscclk", "dout_cmu_mfc_wfd" };
+
+static const struct samsung_mux_clock mfc_mux_clks[] __initconst = {
+	MUX(CLK_MOUT_MFC_MFC_USER, "mout_mfc_mfc_user", mout_mfc_mfc_user_p,
+	    PLL_CON0_MUX_CLKCMU_MFC_MFC_USER, 4, 1),
+	MUX(CLK_MOUT_MFC_WFD_USER, "mout_mfc_wfd_user", mout_mfc_wfd_user_p,
+	    PLL_CON0_MUX_CLKCMU_MFC_WFD_USER, 4, 1),
+};
+
+static const struct samsung_div_clock mfc_div_clks[] __initconst = {
+	DIV(CLK_DOUT_MFC_BUSP, "dout_mfc_busp", "mout_mfc_mfc_user",
+	    CLK_CON_DIV_DIV_CLK_MFC_BUSP, 0, 3),
+};
+
+static const struct samsung_gate_clock mfc_gate_clks[] __initconst = {
+	GATE(CLK_GOUT_MFC_CMU_MFC_PCLK, "gout_mfc_cmu_mfc_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_CLK_BLK_MFC_UID_MFC_CMU_MFC_IPCLKPORT_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AS_APB_MFC_PCLKM, "gout_mfc_as_apb_mfc_pclkm",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_MFC_IPCLKPORT_PCLKM, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AS_APB_MFC_PCLKS, "gout_mfc_as_apb_mfc_pclks",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_MFC_IPCLKPORT_PCLKS, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AS_APB_SYSMMU_NS_MFCD0_PCLKM,
+	     "gout_mfc_as_apb_sysmmu_ns_mfcd0_pclkm", "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD0_IPCLKPORT_PCLKM,
+	     21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AS_APB_SYSMMU_NS_MFCD0_PCLKS,
+	     "gout_mfc_as_apb_sysmmu_ns_mfcd0_pclks", "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD0_IPCLKPORT_PCLKS,
+	     21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AS_APB_SYSMMU_NS_MFCD1_PCLKM,
+	     "gout_mfc_as_apb_sysmmu_ns_mfcd1_pclkm", "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD1_IPCLKPORT_PCLKM,
+	     21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AS_APB_SYSMMU_NS_MFCD1_PCLKS,
+	     "gout_mfc_as_apb_sysmmu_ns_mfcd1_pclks", "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AS_APB_SYSMMU_NS_MFCD1_IPCLKPORT_PCLKS,
+	     21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_AXI2APB_MFC_ACLK, "gout_mfc_axi2apb_mfc_aclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_AXI2APB_MFC_IPCLKPORT_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_BTM_MFCD0_I_ACLK, "gout_mfc_btm_mfcd0_i_aclk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD0_IPCLKPORT_I_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_BTM_MFCD0_I_PCLK, "gout_mfc_btm_mfcd0_i_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD0_IPCLKPORT_I_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_BTM_MFCD1_I_ACLK, "gout_mfc_btm_mfcd1_i_aclk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD1_IPCLKPORT_I_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_BTM_MFCD1_I_PCLK, "gout_mfc_btm_mfcd1_i_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_BTM_MFCD1_IPCLKPORT_I_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_D_TZPC_MFC_PCLK, "gout_mfc_d_tzpc_mfc_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_D_TZPC_MFC_IPCLKPORT_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_LHM_AXI_P_MFC_I_CLK, "gout_mfc_lhm_axi_p_mfc_i_clk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_LHM_AXI_P_MFC_IPCLKPORT_I_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_LHS_AXI_D0_MFC_I_CLK, "gout_mfc_lhs_axi_d0_mfc_i_clk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_LHS_AXI_D0_MFC_IPCLKPORT_I_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_LHS_AXI_D1_MFC_I_CLK, "gout_mfc_lhs_axi_d1_mfc_i_clk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_LHS_AXI_D1_MFC_IPCLKPORT_I_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_MFC_ACLK, "gout_mfc_mfc_aclk", "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_MFC_IPCLKPORT_ACLK, 21, 0, 0),
+	GATE(CLK_GOUT_MFC_PPMU_MFCD0_ACLK, "gout_mfc_ppmu_mfcd0_aclk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD0_IPCLKPORT_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_PPMU_MFCD0_PCLK, "gout_mfc_ppmu_mfcd0_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD0_IPCLKPORT_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_PPMU_MFCD1_ACLK, "gout_mfc_ppmu_mfcd1_aclk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD1_IPCLKPORT_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_PPMU_MFCD1_PCLK, "gout_mfc_ppmu_mfcd1_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_PPMU_MFCD1_IPCLKPORT_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_RSTNSYNC_CLK_MFC_BUSD_MFC_CLK,
+	     "gout_mfc_rstnsync_clk_mfc_busd_mfc_clk", "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_RSTNSYNC_CLK_MFC_BUSD_MFC_IPCLKPORT_CLK,
+	     21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_RSTNSYNC_CLK_MFC_BUSP_CLK,
+	     "gout_mfc_rstnsync_clk_mfc_busp_clk", "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_RSTNSYNC_CLK_MFC_BUSP_IPCLKPORT_CLK,
+	     21, CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_SYSMMU_MFCD0_CLK, "gout_mfc_sysmmu_mfcd0_clk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSMMU_MFCD0_IPCLKPORT_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_SYSMMU_MFCD1_CLK, "gout_mfc_sysmmu_mfcd1_clk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSMMU_MFCD1_IPCLKPORT_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_SYSREG_MFC_PCLK, "gout_mfc_sysreg_mfc_pclk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_SYSREG_MFC_IPCLKPORT_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_VGEN_MFC_CLK, "gout_mfc_vgen_mfc_clk",
+	     "dout_mfc_busp",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_VGEN_MFC_IPCLKPORT_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+	GATE(CLK_GOUT_MFC_XIU_D_MFC_ACLK, "gout_mfc_xiu_d_mfc_aclk",
+	     "mout_mfc_mfc_user",
+	     CLK_CON_GAT_GOUT_BLK_MFC_UID_XIU_D_MFC_IPCLKPORT_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
+};
+
+static const struct samsung_cmu_info mfc_cmu_info __initconst = {
+	.mux_clks		= mfc_mux_clks,
+	.nr_mux_clks		= ARRAY_SIZE(mfc_mux_clks),
+	.div_clks		= mfc_div_clks,
+	.nr_div_clks		= ARRAY_SIZE(mfc_div_clks),
+	.gate_clks		= mfc_gate_clks,
+	.nr_gate_clks		= ARRAY_SIZE(mfc_gate_clks),
+	.nr_clk_ids		= CLK_NR_MFC,
+	.clk_regs		= mfc_clk_regs,
+	.nr_clk_regs		= ARRAY_SIZE(mfc_clk_regs),
+	.sysreg_clk_regs	= mfc_sysreg_clk_regs,
+	.nr_sysreg_clk_regs	= ARRAY_SIZE(mfc_sysreg_clk_regs),
+	.suspend_regs		= mfc_suspend_regs,
+	.nr_suspend_regs	= ARRAY_SIZE(mfc_suspend_regs),
+	.clk_name		= "mfc",
+	.auto_clock_gate	= true,
+	.gate_dbg_offset	= EXYNOS9820_GATE_DBG_OFFSET,
+	.option_offset		= MFC_CMU_MFC_CONTROLLER_OPTION,
+	.drcg_offset		= EXYNOS9820_DRCG_EN_OFFSET,
+	.memclk_offset		= EXYNOS9820_MEMCLK_OFFSET,
+};
+
+/*
  * Register offsets for CMU_CORE (0x1a030000)
  */
 #define CORE_CMU_CORE_CONTROLLER_OPTION		0x0800
@@ -4097,8 +4329,44 @@ static struct platform_driver exynos9820_cmu_driver __refdata = {
 	.probe = exynos9820_cmu_probe,
 };
 
+static int __init exynos9820_cmu_pm_probe(struct platform_device *pdev)
+{
+	return exynos_arm64_register_cmu_pm(pdev, true);
+}
+
+static const struct of_device_id exynos9820_cmu_pm_of_match[] = {
+	{
+		.compatible = "samsung,exynos9820-cmu-mfc",
+		.data = &mfc_cmu_info,
+	}, {
+	},
+};
+
+static const struct dev_pm_ops exynos9820_cmu_pm_ops = {
+	SET_RUNTIME_PM_OPS(exynos_arm64_cmu_suspend, exynos_arm64_cmu_resume,
+			   NULL)
+	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				     pm_runtime_force_resume)
+};
+
+static struct platform_driver exynos9820_cmu_pm_driver __refdata = {
+	.driver = {
+		.name = "exynos9820-cmu-pm",
+		.of_match_table = exynos9820_cmu_pm_of_match,
+		.suppress_bind_attrs = true,
+		.pm = &exynos9820_cmu_pm_ops,
+	},
+	.probe = exynos9820_cmu_pm_probe,
+};
+
 static int __init exynos9820_cmu_init(void)
 {
-	return platform_driver_register(&exynos9820_cmu_driver);
+	int ret;
+
+	ret = platform_driver_register(&exynos9820_cmu_driver);
+	if (ret)
+		return ret;
+
+	return platform_driver_register(&exynos9820_cmu_pm_driver);
 }
 core_initcall(exynos9820_cmu_init);
