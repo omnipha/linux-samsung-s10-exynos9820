@@ -219,6 +219,9 @@ static int exynos9820_cpufreq_policy_cb(struct notifier_block *nb,
 	case CPUFREQ_REMOVE_POLICY:
 		if (cpumask_test_cpu(0, policy->cpus)) {
 			WRITE_ONCE(exynos9820_cl0_ready, false);
+			smp_mb();
+			if (exynos9820_cl1_in_c2())
+				kick_all_cpus_sync();
 			WRITE_ONCE(exynos9820_cl0_safe_freq, 0);
 			mutex_lock(&exynos9820_ank_lock);
 			if (exynos9820_cl0_qos_active) {
@@ -229,6 +232,9 @@ static int exynos9820_cpufreq_policy_cb(struct notifier_block *nb,
 			mutex_unlock(&exynos9820_ank_lock);
 		} else if (cpumask_test_cpu(4, policy->cpus)) {
 			WRITE_ONCE(exynos9820_cl1_ready, false);
+			smp_mb();
+			if (exynos9820_cl1_in_c2())
+				kick_all_cpus_sync();
 			WRITE_ONCE(exynos9820_cl1_req_freq, U32_MAX);
 			exynos9820_apply_cl0_min(0, false);
 		}
@@ -250,7 +256,8 @@ static int exynos9820_cpufreq_trans_cb(struct notifier_block *nb,
 			u32 req_cl0;
 
 			WRITE_ONCE(exynos9820_cl0_safe_freq, safe);
-			smp_wmb();
+			/* Pair with smp_mb() in cpu_pmu_offline() (Dekker). */
+			smp_mb();
 			WRITE_ONCE(exynos9820_cl0_ready, true);
 
 			req_cl0 = READ_ONCE(exynos9820_cl1_ready) ?
@@ -269,7 +276,8 @@ static int exynos9820_cpufreq_trans_cb(struct notifier_block *nb,
 			u32 req_cl0 = exynos9820_cl1_min_cl0_freq(worst);
 
 			WRITE_ONCE(exynos9820_cl1_req_freq, worst);
-			smp_wmb();
+			/* Pair with smp_mb() in cpu_pmu_offline() (Dekker). */
+			smp_mb();
 			WRITE_ONCE(exynos9820_cl1_ready, true);
 
 			exynos9820_apply_cl0_min(req_cl0, true);
@@ -393,8 +401,8 @@ static int exynos9820_cpu_pmu_restore(struct exynos_pmu_context *ctx,
 {
 	int ret, err;
 
-	if (exynos9820_c2_group_owner[regs->group] == (int)smp_processor_id())
-		exynos9820_c2_group_owner[regs->group] = -1;
+	if (READ_ONCE(exynos9820_c2_group_owner[regs->group]) == (int)smp_processor_id())
+		WRITE_ONCE(exynos9820_c2_group_owner[regs->group], -1);
 
 	ret = regmap_write(ctx->pmureg, regs->inform, CPU_INFORM_CLEAR);
 	err = regmap_update_bits(ctx->pmuintrgen, EXYNOS_GRP2_INTR_BID_ENABLE,
@@ -424,13 +432,19 @@ static int exynos9820_cpu_pmu_offline(struct exynos_pmu_context *ctx,
 
 	/* Idle path only: CPU hotplug programs the PMU unconditionally. */
 	if (!test_bit(cpu, ctx->in_cpuhp)) {
-		if ((regs.slot == 4 || regs.slot == 5) &&
-		    !exynos9820_cl1_c2_allowed())
+		int owner = READ_ONCE(exynos9820_c2_group_owner[regs.group]);
+
+		if (owner >= 0 && owner != (int)cpu)
 			return -EBUSY;
-		if (exynos9820_c2_group_owner[regs.group] >= 0 &&
-		    exynos9820_c2_group_owner[regs.group] != (int)cpu)
-			return -EBUSY;
-		exynos9820_c2_group_owner[regs.group] = cpu;
+		WRITE_ONCE(exynos9820_c2_group_owner[regs.group], cpu);
+		if (regs.slot == 4 || regs.slot == 5) {
+			/* Pair with smp_mb() in cpufreq notifiers (Dekker). */
+			smp_mb();
+			if (!exynos9820_cl1_c2_allowed()) {
+				WRITE_ONCE(exynos9820_c2_group_owner[regs.group], -1);
+				return -EBUSY;
+			}
+		}
 	}
 
 	ret = regmap_write(ctx->pmureg, regs.inform, CPU_INFORM_C2);
