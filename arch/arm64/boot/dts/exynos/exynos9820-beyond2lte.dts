@@ -1395,6 +1395,8 @@
 		CPVDD2-supply = <&ldo18m>;
 		DCVDD-supply = <&ldo18m>;
 		reset-gpios = <&gpg1 0 GPIO_ACTIVE_LOW>;
+		clocks = <&s2mps19_osc S2MPS11_CLK_BT>;
+		clock-names = "mclk2";
 		cirrus,dmic-ref = <0 0 1 1 0 0>;
 		cirrus,inmode = <0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0>;
 		cirrus,out-mono = <0 0 0 1 0 0>;
