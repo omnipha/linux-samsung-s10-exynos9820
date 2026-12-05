@@ -13,7 +13,7 @@ test:
 
 check: test
 	@if command -v udevadm >/dev/null 2>&1; then \
-		udevadm verify --no-style 90-beyond2lte-touchscreen.rules; \
+		udevadm verify --no-style 81-beyond2lte-sx9330.rules 90-beyond2lte-touchscreen.rules; \
 	fi
 	@if command -v systemd-hwdb >/dev/null 2>&1; then \
 		tmpdir=$$(mktemp -d); \
@@ -40,8 +40,10 @@ install-idle-config:
 
 install-udev:
 	install -d "$(UDEV_RULES_DIR)" "$(UDEV_HWDB_DIR)"
+	install -m 0644 81-beyond2lte-sx9330.rules "$(UDEV_RULES_DIR)/81-beyond2lte-sx9330.rules"
 	install -m 0644 90-beyond2lte-touchscreen.rules "$(UDEV_RULES_DIR)/90-beyond2lte-touchscreen.rules"
 	install -m 0644 70-beyond2lte-touchscreen.hwdb "$(UDEV_HWDB_DIR)/70-beyond2lte-touchscreen.hwdb"
 	systemd-hwdb update
 	udevadm control --reload
 	udevadm trigger --subsystem-match=input --action=change
+	udevadm trigger --subsystem-match=iio --action=change
