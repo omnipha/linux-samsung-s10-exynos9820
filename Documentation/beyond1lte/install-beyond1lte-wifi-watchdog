@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Install beyond1lte NetworkManager Wi-Fi stability config and brcmfmac watchdog.
+# Install beyond1lte NetworkManager Wi-Fi stability config, watchdog, and resume hook.
 
 set -eu
 
@@ -23,6 +23,7 @@ Installs:
   - 90-beyond1lte-wifi.conf          -> /etc/NetworkManager/conf.d/
   - beyond1lte-wifi-watchdog         -> /usr/local/sbin/
   - beyond1lte-wifi-watchdog.service -> /etc/systemd/system/
+  - beyond1lte-wifi-resume.service   -> /etc/systemd/system/
 
 Options:
   --force      Skip samsung,beyond1lte Device Tree check
@@ -64,6 +65,8 @@ install -m 0755 "$SCRIPT_DIR/beyond1lte-wifi-watchdog" \
 	"$SBIN_DIR/beyond1lte-wifi-watchdog"
 install -m 0644 "$SCRIPT_DIR/beyond1lte-wifi-watchdog.service" \
 	"$SYSTEMD_DIR/beyond1lte-wifi-watchdog.service"
+install -m 0644 "$SCRIPT_DIR/beyond1lte-wifi-resume.service" \
+	"$SYSTEMD_DIR/beyond1lte-wifi-resume.service"
 
 if [ -n "$DESTDIR" ] || [ "$NO_ENABLE" -eq 1 ]; then
 	echo "Installed files to ${DESTDIR:-/} (service reload skipped)."
@@ -72,5 +75,7 @@ fi
 
 nmcli general reload conf || true
 systemctl daemon-reload
+systemctl enable beyond1lte-wifi-resume.service
 systemctl enable --now beyond1lte-wifi-watchdog.service
+systemctl restart beyond1lte-wifi-watchdog.service
 "$SBIN_DIR/beyond1lte-wifi-watchdog" --status

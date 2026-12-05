@@ -2726,6 +2726,14 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	devinfo = bus->bus_priv.pcie->devinfo;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
+	/*
+	 * BCM4375 firmware can hit a fatal ThreadX TRAP 4 during post-D3 escan
+	 * after hot resume even when HOST_D0_INFORM is sent. Reset and re-probe
+	 * cleanly on resume instead.
+	 */
+	if (devinfo->ci->chip == BRCM_CC_4375_CHIP_ID)
+		goto cleanup;
+
 	/* Check if device is still up and running, if so we are ready */
 	intmask = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask);
 	if (intmask != 0 && intmask != U32_MAX) {
