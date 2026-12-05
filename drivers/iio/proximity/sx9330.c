@@ -15,6 +15,7 @@
 #include <linux/iio/iio.h>
 #include <linux/interrupt.h>
 #include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -304,9 +305,21 @@ static int sx9330_write_raw(struct iio_dev *indio_dev,
 		return -EINVAL;
 
 	freq_uhz = (u64)val * 1000000ULL + (u64)val2;
-	denom = freq_uhz * SX9330_TICK_HZ_DEN;
-	period = clamp_t(u64, DIV_ROUND_CLOSEST_ULL((u64)SX9330_TICK_HZ_NUM * 1000000ULL, denom),
-			 1, SX9330_SCANPERIOD_MASK);
+	/*
+	 * period = round_closest(TICK_HZ_NUM * 1e6 / (freq_uhz * TICK_HZ_DEN)).
+	 * Use 64-bit division because denom exceeds U32_MAX above ~0.52 Hz, and
+	 * cap at the 1-tick ceiling (4000000 * 1e6 / 8192 = 488281250 uHz) so
+	 * denom cannot overflow u64.
+	 */
+	if (freq_uhz >= 488281250ULL) {
+		period = 1;
+	} else {
+		denom = freq_uhz * SX9330_TICK_HZ_DEN;
+		period = clamp_t(u64,
+				 DIV64_U64_ROUND_CLOSEST((u64)SX9330_TICK_HZ_NUM * 1000000ULL,
+							 denom),
+				 1, SX9330_SCANPERIOD_MASK);
+	}
 
 	mutex_lock(&data->lock);
 	ret = regmap_update_bits(data->regmap, SX9330_REG_SCANPERIOD,
@@ -359,7 +372,12 @@ static int sx9330_write_event_value(struct iio_dev *indio_dev,
 	if (type != IIO_EV_TYPE_THRESH || info != IIO_EV_INFO_VALUE || val < 0)
 		return -EINVAL;
 
-	raw = min_t(unsigned int, int_sqrt((unsigned long)val * 2UL), 0xff);
+	if (val >= (0xff * 0xff) / 2)
+		raw = 0xff;
+	else if (!val)
+		raw = 0;
+	else
+		raw = int_sqrt((unsigned long)val * 2UL + 1UL);
 
 	mutex_lock(&data->lock);
 	ret = regmap_update_bits(data->regmap,
