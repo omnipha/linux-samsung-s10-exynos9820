@@ -397,6 +397,20 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
 	};
+
+	wpc_det: wpc-det-pins {
+		samsung,pins = "gpa2-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
+	wpc_int: wpc-int-pins {
+		samsung,pins = "gpa3-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
 };
 
 &pinctrl_cmgp {
@@ -1615,6 +1629,28 @@
 					regulator-always-on;
 				};
 			};
+		};
+	};
+};
+
+&usi_cmgp3_i2c {
+	samsung,mode = <USI_MODE_I2C>;
+	samsung,clkreq-on;
+	status = "okay";
+
+	hsi2c46: i2c@15d70000 {
+		clock-frequency = <100000>;
+		status = "okay";
+
+		mfc_charger: wireless-charger@3b {
+			compatible = "idt,mfc-charger", "idt,p9320";
+			reg = <0x3b>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&wpc_det &wpc_int>;
+			uno-supply = <&max77705_wc_uno>;
+			wpc-det-gpios = <&gpa2 0 GPIO_ACTIVE_HIGH>;
+			wpc-int-gpios = <&gpa3 1 GPIO_ACTIVE_LOW>;
+			mst-pwr-en-gpios = <&gpg3 5 GPIO_ACTIVE_HIGH>;
 		};
 	};
 };

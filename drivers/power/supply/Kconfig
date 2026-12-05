@@ -1186,4 +1186,12 @@ config MACSMC_POWER
 
 	  Say Y or M here if you have an Apple Silicon based Mac.
 
+config CHARGER_S10_MFC
+	tristate "Galaxy S10+ IDT P9320 wireless charger driver"
+	depends on I2C
+	help
+	  Say Y or M here to enable support for the IDT P9320 wireless
+	  power receiver / transmitter transceiver (mfc-charger@3b) used
+	  on the Samsung Galaxy S10+ (Exynos 9820).
+
 endif # POWER_SUPPLY

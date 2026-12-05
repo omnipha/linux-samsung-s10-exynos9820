@@ -97,7 +97,7 @@ static const struct regmap_irq_chip max77705_charger_irq_chip = {
 static int max77705_otg_enable(struct regulator_dev *rdev)
 {
 	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
-	unsigned int val;
+	unsigned int val, mode;
 	int err;
 
 	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &val);
@@ -105,6 +105,13 @@ static int max77705_otg_enable(struct regulator_dev *rdev)
 		return err;
 
 	if (val & MAX77705_CHGIN_OK)
+		return -EBUSY;
+
+	err = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (err)
+		return err;
+
+	if ((mode & MAX77705_OTG_CTRL) == MAX77705_BOOST_MASK)
 		return -EBUSY;
 
 	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
@@ -144,6 +151,81 @@ static const struct regulator_desc max77705_otg_desc = {
 	.type		= REGULATOR_VOLTAGE,
 	.owner		= THIS_MODULE,
 	.ops		= &max77705_otg_ops,
+	.fixed_uV	= 5000000,
+	.n_voltages	= 1,
+};
+
+/*
+ * Wireless charger UNO boost (WCIN output): sets BOOST (bit 3) without
+ * OTG (bit 1), keeping system BUCK/CHG bits intact (0x5 -> 0xd).
+ * Refused while OTG boost or an external wireless RX input (WCIN_OK) is active.
+ */
+static int max77705_uno_enable(struct regulator_dev *rdev)
+{
+	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
+	unsigned int val, mode;
+	int err;
+
+	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &val);
+	if (err)
+		return err;
+
+	if (val & MAX77705_WCIN_OK)
+		return -EBUSY;
+
+	err = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (err)
+		return err;
+
+	if (mode & MAX77705_OTG_MASK)
+		return -EBUSY;
+
+	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
+					MAX77705_BOOST_MASK, MAX77705_BOOST_MASK);
+}
+
+static int max77705_uno_disable(struct regulator_dev *rdev)
+{
+	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
+	unsigned int mode;
+	int err;
+
+	err = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (err)
+		return err;
+
+	if (mode & MAX77705_OTG_MASK)
+		return 0;
+
+	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
+					MAX77705_BOOST_MASK, 0);
+}
+
+static int max77705_uno_is_enabled(struct regulator_dev *rdev)
+{
+	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
+	unsigned int mode;
+	int err;
+
+	err = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
+	if (err)
+		return err;
+
+	return (mode & MAX77705_OTG_CTRL) == MAX77705_BOOST_MASK;
+}
+
+static const struct regulator_ops max77705_uno_ops = {
+	.enable		= max77705_uno_enable,
+	.disable	= max77705_uno_disable,
+	.is_enabled	= max77705_uno_is_enabled,
+};
+
+static const struct regulator_desc max77705_uno_desc = {
+	.name		= "wc-uno-vbus",
+	.of_match	= "wc-uno-vbus",
+	.type		= REGULATOR_VOLTAGE,
+	.owner		= THIS_MODULE,
+	.ops		= &max77705_uno_ops,
 	.fixed_uV	= 5000000,
 	.n_voltages	= 1,
 };
@@ -836,6 +918,10 @@ static int max77705_charger_probe(struct i2c_client *i2c)
 	rdev = devm_regulator_register(dev, &max77705_otg_desc, &rcfg);
 	if (IS_ERR(rdev))
 		return dev_err_probe(dev, PTR_ERR(rdev), "failed to register OTG regulator\n");
+
+	rdev = devm_regulator_register(dev, &max77705_uno_desc, &rcfg);
+	if (IS_ERR(rdev))
+		return dev_err_probe(dev, PTR_ERR(rdev), "failed to register UNO regulator\n");
 
 	return devm_add_action_or_reset(dev, max77705_charger_disable, chg);
 }
