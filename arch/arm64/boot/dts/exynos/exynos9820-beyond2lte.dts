@@ -1473,3 +1473,179 @@
 					     999 873 763 672 589>;
 	};
 };
+
+&exynos_adc {
+	status = "okay";
+};
+
+/ {
+	ap_thermistor: thermal-sensor-ap {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 0>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-20000) 3633 (-15000) 3516 (-10000) 3406 (-5000) 3264
+			0 3071 5000 2881 10000 2649 15000 2415
+			20000 2178 25000 1947 30000 1726 35000 1517
+			40000 1324 45000 1135 50000 965 55000 821
+			60000 702 65000 591 70000 521 75000 437
+			80000 371 85000 314 90000 251>;
+	};
+
+	usb_thermistor: thermal-sensor-usb {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 1>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-20000) 3547 (-15000) 3445 (-10000) 3334 (-5000) 3205
+			0 3044 5000 2864 10000 2660 15000 2443
+			20000 2213 25000 1993 30000 1769 35000 1572
+			40000 1373 45000 1192 50000 1027 55000 872
+			60000 747 65000 633 70000 560 75000 473
+			80000 401 85000 341 90000 292>;
+	};
+
+	wf_thermistor: thermal-sensor-wf {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 2>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-20000) 3633 (-15000) 3516 (-10000) 3406 (-5000) 3264
+			0 3071 5000 2881 10000 2649 15000 2415
+			20000 2178 25000 1947 30000 1726 35000 1517
+			40000 1324 45000 1135 50000 965 55000 821
+			60000 702 65000 591 70000 521 75000 437
+			80000 371 85000 314 90000 251>;
+	};
+
+	chg_thermistor: thermal-sensor-chg {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 3>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-20000) 3679 (-15000) 3548 (-10000) 3426 (-5000) 3284
+			0 3109 5000 2908 10000 2698 15000 2464
+			20000 2217 25000 1987 30000 1756 35000 1553
+			40000 1350 45000 1165 50000 996 55000 847
+			60000 724 65000 614 70000 543 75000 458
+			80000 389 85000 331 90000 283>;
+	};
+
+	wpc_thermistor: thermal-sensor-wpc {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 4>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-20000) 3684 (-15000) 3570 (-10000) 3444 (-5000) 3300
+			0 3128 5000 2931 10000 2715 15000 2485
+			20000 2241 25000 2012 30000 1783 35000 1581
+			40000 1381 45000 1199 50000 1036 55000 884
+			60000 762 65000 654 70000 587 75000 503
+			80000 435 85000 378 90000 332>;
+	};
+
+	pa_thermistor: thermal-sensor-pa {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 7>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			90000 3818 85000 3767 80000 3710 75000 3642
+			70000 3559 65000 3490 60000 3377 55000 3257
+			50000 3099 45000 2935 40000 2749 35000 2542
+			30000 2334 25000 2100 20000 1863 15000 1610
+			10000 1371 5000 1146 0 945 (-5000) 755
+			(-10000) 608 (-15000) 472 (-20000) 374>;
+	};
+
+	thermal-zones {
+		ap-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&ap_thermistor>;
+
+			trips {
+				ap_hot: ap-hot {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		usb-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&usb_thermistor>;
+
+			trips {
+				usb_hot: usb-hot {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		wf-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&wf_thermistor>;
+
+			trips {
+				wf_hot: wf-hot {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		chg-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&chg_thermistor>;
+
+			trips {
+				chg_hot: chg-hot {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		wpc-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&wpc_thermistor>;
+
+			trips {
+				wpc_hot: wpc-hot {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&pa_thermistor>;
+
+			trips {
+				pa_hot: pa-hot {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+	};
+};

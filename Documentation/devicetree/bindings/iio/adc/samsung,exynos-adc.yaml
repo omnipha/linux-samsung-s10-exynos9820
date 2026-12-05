@@ -15,9 +15,11 @@ properties:
       - enum:
           - samsung,exynos-adc-v1                 # Exynos5250
           - samsung,exynos-adc-v2
+          - samsung,exynos-adc-v3
           - samsung,exynos3250-adc
           - samsung,exynos4212-adc                # Exynos4212 and Exynos4412
           - samsung,exynos7-adc
+          - samsung,exynos9820-adc
           - samsung,s3c6410-adc
           - samsung,s5pv210-adc
       - items:
@@ -63,7 +65,6 @@ required:
   - clock-names
   - interrupts
   - "#io-channel-cells"
-  - vdd-supply
 
 additionalProperties:
   type: object
@@ -81,6 +82,19 @@ allOf:
     then:
       required:
         - samsung,syscon-phandle
+        - vdd-supply
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - samsung,exynos7-adc
+              - samsung,s3c6410-adc
+              - samsung,s5pv210-adc
+    then:
+      required:
+        - vdd-supply
 
   - if:
       properties:
