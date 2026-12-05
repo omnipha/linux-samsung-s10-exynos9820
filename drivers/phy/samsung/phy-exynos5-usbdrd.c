@@ -1873,12 +1873,18 @@ static void exynos9820_usbdrd_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 				 lcpll_reg & BIT(7), 40, 100000);
 	if (err) {
 		dev_err(phy_drd->dev,
-			"timed out waiting for Exynos9820 USBDP LCPLL lock: %#.8x (pmu=%#x/%#x link=%#.8x port=%#.8x clkrst=%#.8x pma_ctl=%#.8x)\n",
+			"timed out waiting for Exynos9820 USBDP LCPLL lock: %#.8x (pmu=%#x/%#x link=%#.8x port=%#.8x clkrst=%#.8x pma_ctl=%#.8x pma=%#x/%#x/%#x/%#x/%#x pcs=%#x)\n",
 			lcpll_reg, pmu_u2, pmu_ss,
 			readl(regs_phy + EXYNOS850_DRD_LINKCTRL),
 			readl(regs_phy + EXYNOS850_DRD_LINKPORT),
 			readl(regs_phy + EXYNOS850_DRD_CLKRST),
-			readl(regs_phy + EXYNOS850_DRD_SECPMACTL));
+			readl(regs_phy + EXYNOS850_DRD_SECPMACTL),
+			readl(regs_pma + 0x0054),
+			readl(regs_pma + 0x00e0),
+			readl(regs_pma + 0x0308),
+			readl(regs_pma + 0x0310),
+			readl(regs_pma + 0x0354),
+			readl(regs_pcs + EXYNOS9_PCS_EBUF_PARAM));
 		goto out_pclk;
 	}
 
@@ -1908,6 +1914,7 @@ static int exynos9820_usbdrd_phy_init(struct phy *phy)
 {
 	struct phy_usb_instance *inst = phy_get_drvdata(phy);
 	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	struct phy_usb_instance *pipe3_inst = &phy_drd->phys[EXYNOS5_DRDPHY_PIPE3];
 	int ret;
 
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
@@ -1918,6 +1925,12 @@ static int exynos9820_usbdrd_phy_init(struct phy *phy)
 				"Failed to enable PHY regulator(s)\n");
 			return ret;
 		}
+		/*
+		 * Release PIPE3 PMU isolation before UTMI init touches
+		 * shared CLKRST/LINKCTRL/SECPMACTL registers (matches vendor
+		 * dwc3_core_init order).
+		 */
+		exynos5_usbdrd_phy_isol(pipe3_inst, false);
 	}
 
 	exynos5_usbdrd_phy_isol(inst, false);
@@ -1937,9 +1950,12 @@ static int exynos9820_usbdrd_phy_init(struct phy *phy)
 
 err_isol:
 	exynos5_usbdrd_phy_isol(inst, true);
-	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI)
+	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
+		if (!phy_drd->pipe3_inited)
+			exynos5_usbdrd_phy_isol(pipe3_inst, true);
 		regulator_bulk_disable(phy_drd->drv_data->n_regulators,
 				       phy_drd->regulators);
+	}
 	return ret;
 }
 
@@ -1947,39 +1963,39 @@ static int exynos9820_usbdrd_phy_exit(struct phy *phy)
 {
 	struct phy_usb_instance *inst = phy_get_drvdata(phy);
 	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
-	int ret;
+	struct phy_usb_instance *pipe3_inst = &phy_drd->phys[EXYNOS5_DRDPHY_PIPE3];
 
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
-		ret = exynos850_usbdrd_phy_exit(phy);
-		if (ret)
-			return ret;
+		scoped_guard(mutex, &phy_drd->phy_mutex) {
+			void __iomem *regs_phy = phy_drd->reg_phy;
+			u32 reg;
+
+			reg = readl(regs_phy + EXYNOS850_DRD_UTMI);
+			reg &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
+			reg |= UTMI_FORCE_SUSPEND | UTMI_FORCE_SLEEP;
+			writel(reg, regs_phy + EXYNOS850_DRD_UTMI);
+
+			reg = readl(regs_phy + EXYNOS850_DRD_HSP_TEST);
+			reg |= HSP_TEST_SIDDQ;
+			writel(reg, regs_phy + EXYNOS850_DRD_HSP_TEST);
+
+			/* Disable forced Q-channel without pulsing LINK_SW_RST */
+			reg = readl(regs_phy + EXYNOS850_DRD_LINKCTRL);
+			reg &= ~LINKCTRL_FORCE_QACT;
+			writel(reg, regs_phy + EXYNOS850_DRD_LINKCTRL);
+		}
 
 		clk_bulk_disable_unprepare(phy_drd->drv_data->n_core_clks,
 					   phy_drd->core_clks);
 		exynos5_usbdrd_phy_isol(inst, true);
+		if (!phy_drd->pipe3_inited)
+			exynos5_usbdrd_phy_isol(pipe3_inst, true);
 		return regulator_bulk_disable(phy_drd->drv_data->n_regulators,
 					      phy_drd->regulators);
 	}
 
-	scoped_guard(mutex, &phy_drd->phy_mutex) {
-		void __iomem *regs_phy = phy_drd->reg_phy;
-		u32 reg;
-
-		reg = readl(regs_phy + EXYNOS850_DRD_CLKRST);
-		reg &= ~CLKRST_LINK_PCLK_SEL;
-		writel(reg, regs_phy + EXYNOS850_DRD_CLKRST);
-
-		reg = readl(regs_phy + EXYNOS850_DRD_SECPMACTL);
-		reg |= SECPMACTL_PMA_LOW_PWR | SECPMACTL_PMA_TRSV_SW_RST |
-		       SECPMACTL_PMA_CMN_SW_RST | SECPMACTL_PMA_INIT_SW_RST |
-		       SECPMACTL_PMA_APB_SW_RST;
-		writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
-		udelay(1);
-		reg &= ~(SECPMACTL_PMA_TRSV_SW_RST | SECPMACTL_PMA_CMN_SW_RST |
-			 SECPMACTL_PMA_INIT_SW_RST | SECPMACTL_PMA_APB_SW_RST);
-		writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+	scoped_guard(mutex, &phy_drd->phy_mutex)
 		phy_drd->pipe3_inited = false;
-	}
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_core_clks,
 				   phy_drd->core_clks);
