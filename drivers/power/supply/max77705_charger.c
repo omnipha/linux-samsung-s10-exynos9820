@@ -35,6 +35,7 @@ static enum power_supply_property max77705_charger_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
@@ -489,6 +490,35 @@ static int max77705_get_float_voltage(struct max77705_charger_data *chg,
 	return 0;
 }
 
+static int max77705_get_usb_type(struct max77705_charger_data *chg, int *val)
+{
+	struct power_supply *usbc;
+	union power_supply_propval usbc_val;
+	int online, ret;
+
+	ret = max77705_get_online(chg->regmap, &online);
+	if (ret)
+		return ret;
+	if (!online) {
+		*val = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		return 0;
+	}
+
+	usbc = power_supply_get_by_name("max77705-usbc");
+	if (usbc) {
+		ret = power_supply_get_property(usbc, POWER_SUPPLY_PROP_USB_TYPE,
+						&usbc_val);
+		power_supply_put(usbc);
+		if (!ret) {
+			*val = usbc_val.intval;
+			return 0;
+		}
+	}
+
+	*val = POWER_SUPPLY_USB_TYPE_C;
+	return 0;
+}
+
 static int max77705_chg_get_property(struct power_supply *psy,
 					enum power_supply_property psp,
 					union power_supply_propval *val)
@@ -507,6 +537,8 @@ static int max77705_chg_get_property(struct power_supply *psy,
 		return max77705_get_charge_type(chg, &val->intval);
 	case POWER_SUPPLY_PROP_HEALTH:
 		return max77705_get_health(chg, &val->intval);
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		return max77705_get_usb_type(chg, &val->intval);
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		return max77705_get_input_current(chg, &val->intval);
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
@@ -564,6 +596,9 @@ static int max77705_property_is_writeable(struct power_supply *psy,
 static const struct power_supply_desc max77705_charger_psy_desc = {
 	.name = "max77705-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+		     BIT(POWER_SUPPLY_USB_TYPE_C) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD),
 	.properties = max77705_charger_props,
 	.property_is_writeable = max77705_property_is_writeable,
 	.num_properties = ARRAY_SIZE(max77705_charger_props),
