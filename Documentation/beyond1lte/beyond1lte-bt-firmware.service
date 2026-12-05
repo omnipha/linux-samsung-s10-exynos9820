@@ -11,6 +11,7 @@ ConditionPathExistsGlob=/lib/firmware/brcm/BCM*.hcd
 Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=90
+ExecStartPre=-/usr/local/sbin/s10-bt-bluez-config
 ExecStart=/usr/local/sbin/beyond1lte-bt-firmware
 
 [Install]
