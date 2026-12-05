@@ -228,18 +228,30 @@ assert_eq "in-progress setup rev 0 wrote unbind" "$(cat "$SYS/bus/serial/drivers
 assert_eq "in-progress setup rev 0 wrote bind" "$(cat "$SYS/bus/serial/drivers/hci_uart_bcm/bind")" "serial0-0"
 cleanup_env
 
-# Test 11: Installer DESTDIR + mock XZ initramfs packing
+# Test 11: Installer DESTDIR + mock XZ initramfs packing + D-Bus resilience & BlueZ Pairable config
 setup_env
 DEST="$TMP/dest"
-mkdir -p "$DEST/lib/firmware/brcm" "$TMP/initrd/usr/lib/firmware/brcm"
+mkdir -p "$DEST/lib/firmware/brcm" "$DEST/etc/bluetooth" "$TMP/initrd/usr/lib/firmware/brcm"
 ln -s usr/lib "$TMP/initrd/lib"
 printf 'fake-hcd-payload\n' > "$DEST/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd"
+cat > "$DEST/etc/bluetooth/main.conf" <<'EOF'
+[General]
+#AlwaysPairable = false
+#PairableTimeout = 0
+EOF
 printf 'init-placeholder\n' > "$TMP/initrd/init"
 (cd "$TMP/initrd" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | cpio -H newc -o --quiet) | \
 	xz --check=crc32 > "$TMP/test-initramfs.img"
 DESTDIR="$DEST" "$SCRIPT_DIR/install-beyond1lte-bt-firmware" --no-enable --pack-initramfs "$TMP/test-initramfs.img" >/dev/null
 assert_eq "installer installed helper" "$(test -x "$DEST/usr/local/sbin/beyond1lte-bt-firmware" && echo yes || echo no)" "yes"
+assert_eq "installer installed bluez config helper" "$(test -x "$DEST/usr/local/sbin/s10-bt-bluez-config" && echo yes || echo no)" "yes"
 assert_eq "installer installed service" "$(test -f "$DEST/etc/systemd/system/beyond1lte-bt-firmware.service" && echo yes || echo no)" "yes"
+assert_eq "service runs s10-bt-bluez-config pre" "$(grep -Fxq 'ExecStartPre=-/usr/local/sbin/s10-bt-bluez-config' "$DEST/etc/systemd/system/beyond1lte-bt-firmware.service" && echo yes || echo no)" "yes"
+assert_eq "installer installed dbus resilience drop-in" "$(test -f "$DEST/etc/systemd/system/bluetooth.service.d/10-s10-dbus-resilience.conf" && echo yes || echo no)" "yes"
+assert_eq "drop-in sets BindsTo=dbus.service" "$(grep -Fxq 'BindsTo=dbus.service' "$DEST/etc/systemd/system/bluetooth.service.d/10-s10-dbus-resilience.conf" && echo yes || echo no)" "yes"
+assert_eq "drop-in sets Restart=always" "$(grep -Fxq 'Restart=always' "$DEST/etc/systemd/system/bluetooth.service.d/10-s10-dbus-resilience.conf" && echo yes || echo no)" "yes"
+assert_eq "installer updated BlueZ AlwaysPairable" "$(grep -Fxq 'AlwaysPairable = true' "$DEST/etc/bluetooth/main.conf" && echo yes || echo no)" "yes"
+assert_eq "installer updated BlueZ PairableTimeout" "$(grep -Fxq 'PairableTimeout = 0' "$DEST/etc/bluetooth/main.conf" && echo yes || echo no)" "yes"
 assert_eq "installer installed mkinitfs list" "$(test -f "$DEST/etc/mkinitfs/files/20-beyond1lte-bt-firmware.files" && echo yes || echo no)" "yes"
 assert_eq "packed initramfs contains hcd" "$(xz -dc "$TMP/test-initramfs.img" | cpio -t --quiet | grep -Fxq 'usr/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd' && echo yes || echo no)" "yes"
 cleanup_env
