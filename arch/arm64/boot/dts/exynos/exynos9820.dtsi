@@ -1045,14 +1045,23 @@
 		};
 
 		usbdrd_phy: phy@10b00000 {
-			compatible = "samsung,exynos990-usbdrd-phy";
-			reg = <0x10b00000 0x200>;
+			compatible = "samsung,exynos9820-usbdrd-phy";
+			reg = <0x10b00000 0x200>,
+			      <0x10af0000 0x800>,
+			      <0x10ae0000 0x2800>;
+			reg-names = "phy", "pcs", "pma";
 			#phy-cells = <1>;
 
 			clock-names = "phy",
-				      "ref";
+				      "ref",
+				      "ctrl_aclk",
+				      "scl_pclk",
+				      "pcs_pclk";
 			clocks = <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_ACLK_PHYCTRL>,
-				 <&oscclk>;
+				 <&oscclk>,
+				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_ACLK_BUS_PHYCTRL>,
+				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USBDPPHY_SCL_APB_PCLK>,
+				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USBPCS_APB_CLK>;
 
 			samsung,pmu-syscon = <&pmu_system_controller>;
 
