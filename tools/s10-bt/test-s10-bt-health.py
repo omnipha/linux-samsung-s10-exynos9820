@@ -15,6 +15,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -23,6 +24,9 @@ TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 SCRIPT_PATH = os.path.join(TOOLS_DIR, "s10-bt-health.py")
 HEALTH_SERVICE_PATH = os.path.join(TOOLS_DIR, "beyond2lte-bt-health.service")
 HEALTH_TIMER_PATH = os.path.join(TOOLS_DIR, "beyond2lte-bt-health.timer")
+SETUP_SERVICE_PATH = os.path.join(TOOLS_DIR, "beyond2lte-bt-setup.service")
+RESILIENCE_DROPIN_PATH = os.path.join(TOOLS_DIR, "bluetooth-dbus-resilience.conf")
+BLUEZ_CONFIG_SCRIPT_PATH = os.path.join(TOOLS_DIR, "s10-bt-bluez-config.sh")
 MAKEFILE_PATH = os.path.join(TOOLS_DIR, "Makefile")
 
 spec = importlib.util.spec_from_file_location("s10_bt_health", SCRIPT_PATH)
@@ -678,8 +682,69 @@ class TestS10BtHealth(unittest.TestCase):
             "s10-bt-health.py",
             "beyond2lte-bt-health.service",
             "beyond2lte-bt-health.timer",
+            "bluetooth-dbus-resilience.conf",
+            "10-s10-dbus-resilience.conf",
+            "s10-bt-bluez-config.sh",
         ):
             self.assertIn(expected, content)
+
+    def test_bluetooth_dbus_resilience_dropin_and_setup_pre(self):
+        dropin = parse_systemd_unit(RESILIENCE_DROPIN_PATH)
+        self.assertEqual(dropin["Unit"].get("After"), ["dbus.service"])
+        self.assertEqual(dropin["Unit"].get("BindsTo"), ["dbus.service"])
+        self.assertEqual(dropin["Unit"].get("StartLimitIntervalSec"), ["60s"])
+        self.assertEqual(dropin["Unit"].get("StartLimitBurst"), ["10"])
+        self.assertEqual(dropin["Service"].get("Restart"), ["always"])
+        self.assertEqual(dropin["Service"].get("RestartSec"), ["3s"])
+
+        setup = parse_systemd_unit(SETUP_SERVICE_PATH)
+        self.assertEqual(
+            setup["Service"].get("ExecStartPre"),
+            ["-/usr/local/sbin/s10-bt-bluez-config"],
+        )
+
+    def test_bluez_config_helper_updates_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conf = os.path.join(tmpdir, "main.conf")
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "[General]\n"
+                    "#AlwaysPairable = false\n"
+                    "#PairableTimeout = 0\n"
+                    "[Policy]\n"
+                    "AutoEnable=true\n"
+                )
+            rc1 = subprocess.run(["sh", BLUEZ_CONFIG_SCRIPT_PATH, conf], check=False).returncode
+            self.assertEqual(rc1, 0)
+            with open(conf, "r", encoding="utf-8") as fh:
+                updated = fh.read()
+            self.assertIn("AlwaysPairable = true\n", updated)
+            self.assertIn("PairableTimeout = 0\n", updated)
+            self.assertIn("[Policy]\nAutoEnable=true\n", updated)
+
+            # Second run must remain identical
+            rc2 = subprocess.run(["sh", BLUEZ_CONFIG_SCRIPT_PATH, conf], check=False).returncode
+            self.assertEqual(rc2, 0)
+            with open(conf, "r", encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), updated)
+
+            # Missing keys under [General] are inserted before next section
+            conf_missing = os.path.join(tmpdir, "missing_keys.conf")
+            with open(conf_missing, "w", encoding="utf-8") as fh:
+                fh.write("[General]\nName = S10\n[BR]\nPageTimeout = 8192\n")
+            rc3 = subprocess.run(["sh", BLUEZ_CONFIG_SCRIPT_PATH, conf_missing], check=False).returncode
+            self.assertEqual(rc3, 0)
+            with open(conf_missing, "r", encoding="utf-8") as fh:
+                text3 = fh.read()
+            self.assertIn("[General]\nName = S10\nAlwaysPairable = true\nPairableTimeout = 0\n[BR]\n", text3)
+
+            # Missing file exits 0 gracefully
+            rc4 = subprocess.run(
+                ["sh", BLUEZ_CONFIG_SCRIPT_PATH, os.path.join(tmpdir, "nope.conf")],
+                check=False,
+                capture_output=True,
+            ).returncode
+            self.assertEqual(rc4, 0)
 
 
 if __name__ == "__main__":
