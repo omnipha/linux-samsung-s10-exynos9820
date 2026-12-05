@@ -22,7 +22,6 @@
 #include <linux/module.h>
 #include <linux/mux/consumer.h>
 #include <linux/of.h>
-#include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
@@ -30,6 +29,8 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-subdev.h>
+
+#include "s10-cam-bus.h"
 
 #define S5K_REG_MODEL		0x0000
 #define S5K_REG_REVISION	0x0002
@@ -279,8 +280,7 @@ struct s5k {
 	bool shared_io_enabled;
 	struct mux_control *mux;
 	bool mux_selected;
-	struct pinctrl *pins;
-	struct pinctrl_state *pins_idle, *pins_active;
+	struct s10_cam_bus_client *bus_pins;
 	struct gpio_desc *reset;
 	struct clk *xclk;
 
@@ -413,7 +413,7 @@ static int s5k_power_on(struct device *dev)
 		usleep_range(500, 1000);
 	}
 
-	ret = pinctrl_select_state(s->pins, s->pins_active);
+	ret = s10_cam_bus_pins_acquire(s->bus_pins);
 	if (ret)
 		goto err_supplies;
 	udelay(10);
@@ -434,7 +434,7 @@ static int s5k_power_on(struct device *dev)
 
 err_reset:
 	gpiod_set_value_cansleep(s->reset, 1);
-	pinctrl_select_state(s->pins, s->pins_idle);
+	s10_cam_bus_pins_release(s->bus_pins);
 err_supplies:
 	while (s->enabled)
 		regulator_disable(s->supplies[--s->enabled].consumer);
@@ -456,8 +456,7 @@ static int s5k_power_off(struct device *dev)
 
 	gpiod_set_value_cansleep(s->reset, 1);
 	clk_disable_unprepare(s->xclk);
-	if (pinctrl_select_state(s->pins, s->pins_idle))
-		dev_err(dev, "failed to restore idle pins\n");
+	s10_cam_bus_pins_release(s->bus_pins);
 	while (s->enabled)
 		regulator_disable(s->supplies[--s->enabled].consumer);
 	if (s->shared_io_enabled) {
@@ -937,11 +936,6 @@ out:
 	return ret;
 }
 
-static void s5k_pinctrl_put(void *data)
-{
-	pinctrl_put(data);
-}
-
 static void s5k_release_firmware(void *data)
 {
 	release_firmware(data);
@@ -1106,17 +1100,9 @@ static int s5k_probe(struct i2c_client *client)
 	 * which must not drive them while the sensor is unpowered. The states
 	 * live on the controller node.
 	 */
-	s->pins = pinctrl_get(client->adapter->dev.parent);
-	if (IS_ERR(s->pins))
-		return dev_err_probe(dev, PTR_ERR(s->pins), "pinctrl\n");
-	ret = devm_add_action_or_reset(dev, s5k_pinctrl_put, s->pins);
-	if (ret)
-		return ret;
-	s->pins_idle = pinctrl_lookup_state(s->pins, "default");
-	s->pins_active = pinctrl_lookup_state(s->pins, "camera-on");
-	if (IS_ERR(s->pins_idle) || IS_ERR(s->pins_active))
-		return dev_err_probe(dev, -EINVAL,
-				     "adapter needs \"default\" and \"camera-on\" pin states\n");
+	s->bus_pins = s10_cam_bus_pins_get(dev, client->adapter);
+	if (IS_ERR(s->bus_pins))
+		return dev_err_probe(dev, PTR_ERR(s->bus_pins), "pinctrl\n");
 
 	ret = s5k_power_on(dev);
 	if (ret)
