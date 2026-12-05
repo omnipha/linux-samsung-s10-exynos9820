@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Semtech SX9330 (semtech,sx9330) on beyond2lte is a capacitive SAR/grip
+# sensor on the antenna frame, not a front-facing ear proximity sensor.
+# Clear IIO_SENSOR_PROXY_TYPE set by 80-iio-sensor-proxy.rules so
+# iio-sensor-proxy does not fail with:
+# "Found proximity sensor but no PROXIMITY_NEAR_LEVEL udev property".
+#
+# Install:
+#   sudo install -m 0644 81-beyond2lte-sx9330.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --subsystem-match=iio --action=change
+
+ACTION=="remove", GOTO="beyond2lte_sx9330_end"
+SUBSYSTEM!="iio", GOTO="beyond2lte_sx9330_end"
+
+TEST!="/sys/firmware/devicetree/base/compatible", GOTO="beyond2lte_sx9330_end"
+ATTR{name}=="sx9330", \
+  ENV{OF_COMPATIBLE_0}=="semtech,sx9330", \
+  PROGRAM="/bin/sh -c 'tr \"\\0\" \"\\n\" < /sys/firmware/devicetree/base/compatible | grep -qx samsung,beyond2lte'", \
+  ENV{IIO_SENSOR_PROXY_TYPE}=""
+
+LABEL="beyond2lte_sx9330_end"
