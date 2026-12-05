@@ -459,6 +459,13 @@
 		interrupts = <GIC_SPI 116 IRQ_TYPE_LEVEL_HIGH>;
 	};
 
+	hsi2c44_bus: hsi2c44-bus-pins {
+		samsung,pins = "gpm10-0", "gpm11-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
 	hsi2c45_bus: hsi2c45-bus-pins {
 		samsung,pins = "gpm12-0", "gpm13-0";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;

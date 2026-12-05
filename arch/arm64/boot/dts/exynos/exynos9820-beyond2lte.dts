@@ -1457,6 +1457,48 @@
 	status = "okay";
 };
 
+&usi_cmgp2_i2c {
+	samsung,mode = <USI_MODE_I2C>;
+	samsung,clkreq-on;
+	status = "okay";
+
+	hsi2c44: i2c@15d50000 {
+		clock-frequency = <100000>;
+		status = "okay";
+
+		s2dos05: pmic@60 {
+			compatible = "samsung,s2dos05";
+			reg = <0x60>;
+
+			regulators {
+				s2dos05_ldo1: ldo1 {
+					regulator-name = "s2dos05-vdd2";
+					regulator-min-microvolt = <1800000>;
+					regulator-max-microvolt = <1800000>;
+					regulator-boot-on;
+					regulator-always-on;
+				};
+
+				s2dos05_ldo4: ldo4 {
+					regulator-name = "s2dos05-vdd5";
+					regulator-min-microvolt = <3000000>;
+					regulator-max-microvolt = <3000000>;
+					regulator-boot-on;
+					regulator-always-on;
+				};
+
+				s2dos05_buck: buck {
+					regulator-name = "s2dos05-vdd1";
+					regulator-min-microvolt = <1500000>;
+					regulator-max-microvolt = <1600000>;
+					regulator-boot-on;
+					regulator-always-on;
+				};
+			};
+		};
+	};
+};
+
 &usi_nfc {
 	samsung,mode = <USI_MODE_I2C>;
 	status = "okay";
