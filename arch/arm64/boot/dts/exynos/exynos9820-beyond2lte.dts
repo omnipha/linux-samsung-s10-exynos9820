@@ -1953,3 +1953,7 @@
 &trng {
 	status = "okay";
 };
+
+&pdma0 {
+	status = "okay";
+};
