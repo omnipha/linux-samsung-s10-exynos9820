@@ -1235,14 +1235,18 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 		return -ENOMEM;
 
 	/*
-	 * Top-down dma-iommu places the first allocation near 0xffffffff and
-	 * caches the lowest allocated PFN in cached32_node. MFCv13 rejects
-	 * VB2 IOVAs below RISC_BASE_ADDRESS (error 0x37), so anchor the FW
-	 * and context pool in the lower 1 GiB (DMA_BIT_MASK(30)) while
-	 * holding/freeing a >=256 KiB top guard (bypassing iova rcache) so
-	 * subsequent VB2 allocations start near 0xffffffff above mem_base.
+	 * Top-down dma-iommu places the first allocation near the top of the
+	 * active DMA mask and caches the lowest allocated PFN in cached32_node.
+	 * MFCv13 rejects VB2 IOVAs below RISC_BASE_ADDRESS and also rejects
+	 * stream/CPB buffers at >= 0xff800000 with Interrupt Error 0x37.
+	 * Cap VB2 DMA/coherent masks to DMA_BIT_MASK(31) (allocating downward
+	 * from 0x7fffffff), hold a >=256 KiB top guard (bypassing iova rcache),
+	 * anchor the FW/context pool in the lower 1 GiB (DMA_BIT_MASK(30)),
+	 * restore coherent mask to DMA_BIT_MASK(31), and free the guard so
+	 * VB2 buffers allocate in [0x40000000, 0x7fffffff] above mem_base.
 	 */
-	if (exynos_is_iommu_available(dev) && IS_MFCV13(mfc_dev)) {
+	if (exynos_is_iommu_available(dev) && IS_MFCV13(mfc_dev) &&
+	    !dma_set_mask_and_coherent(dev, DMA_BIT_MASK(31))) {
 		top_virt = dma_alloc_coherent(dev, SZ_256K, &top_dma,
 					      GFP_KERNEL);
 		low_iova = !dma_set_coherent_mask(dev, DMA_BIT_MASK(30));
@@ -1251,7 +1255,7 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 	mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
 					       &mfc_dev->mem_base, GFP_KERNEL);
 	if (low_iova)
-		dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
+		dma_set_coherent_mask(dev, DMA_BIT_MASK(31));
 	if (top_virt)
 		dma_free_coherent(dev, SZ_256K, top_virt, top_dma);
 
