@@ -46,6 +46,9 @@
 #define ADC_V2_INT_ST(x)	((x) + 0x14)
 #define ADC_V2_VER(x)		((x) + 0x20)
 
+/* ADC_V3 (Exynos9820 / Exynos850) data register offset */
+#define ADC_V3_DAT_OFFSET	0x08
+
 /* Bit definitions for ADC_V1 */
 #define ADC_V1_CON_RES		(1u << 16)
 #define ADC_V1_CON_PRSCEN	(1u << 14)
@@ -69,7 +72,8 @@
 			 ADC_S3C2410_TSC_XY_PST(3))
 
 /* Bit definitions for ADC_V2 */
-#define ADC_V2_CON1_SOFT_RESET	(1u << 2)
+#define ADC_V2_CON1_SOFT_RESET		(1u << 2)
+#define ADC_V2_CON1_SOFT_NON_RESET	(1u << 1)
 
 #define ADC_V2_CON2_OSEL	(1u << 10)
 #define ADC_V2_CON2_ESEL	(1u << 9)
@@ -126,7 +130,9 @@ struct exynos_adc_data {
 	int num_channels;
 	bool needs_sclk;
 	bool needs_adc_phy;
+	bool optional_vdd;
 	int phy_offset;
+	unsigned int dat_offset;
 	u32 mask;
 
 	void (*init_hw)(struct exynos_adc *info);
@@ -397,6 +403,46 @@ static const struct exynos_adc_data exynos7_adc_data = {
 	.start_conv	= exynos_adc_v2_start_conv,
 };
 
+static void exynos_adc_v3_init_hw(struct exynos_adc *info)
+{
+	u32 con1, con2;
+
+	con1 = ADC_V2_CON1_SOFT_RESET;
+	writel(con1, ADC_V2_CON1(info->regs));
+
+	con1 = ADC_V2_CON1_SOFT_NON_RESET;
+	writel(con1, ADC_V2_CON1(info->regs));
+
+	con2 = ADC_V2_CON2_C_TIME(6);
+	writel(con2, ADC_V2_CON2(info->regs));
+
+	/* Enable interrupts */
+	writel(1, ADC_V2_INT_EN(info->regs));
+}
+
+static void exynos_adc_v3_exit_hw(struct exynos_adc *info)
+{
+	u32 con2;
+
+	con2 = readl(ADC_V2_CON2(info->regs));
+	con2 &= ~ADC_V2_CON2_C_TIME(7);
+	writel(con2, ADC_V2_CON2(info->regs));
+
+	writel(0, ADC_V2_INT_EN(info->regs));
+}
+
+static const struct exynos_adc_data exynos_adc_v3_data = {
+	.num_channels	= MAX_ADC_V2_CHANNELS,
+	.mask		= ADC_DATX_MASK, /* 12 bit ADC resolution */
+	.optional_vdd	= true,
+	.dat_offset	= ADC_V3_DAT_OFFSET,
+
+	.init_hw	= exynos_adc_v3_init_hw,
+	.exit_hw	= exynos_adc_v3_exit_hw,
+	.clear_irq	= exynos_adc_v2_clear_irq,
+	.start_conv	= exynos_adc_v2_start_conv,
+};
+
 static const struct of_device_id exynos_adc_match[] = {
 	{
 		.compatible = "samsung,s3c6410-adc",
@@ -413,6 +459,12 @@ static const struct of_device_id exynos_adc_match[] = {
 	}, {
 		.compatible = "samsung,exynos-adc-v2",
 		.data = &exynos_adc_v2_data,
+	}, {
+		.compatible = "samsung,exynos-adc-v3",
+		.data = &exynos_adc_v3_data,
+	}, {
+		.compatible = "samsung,exynos9820-adc",
+		.data = &exynos_adc_v3_data,
 	}, {
 		.compatible = "samsung,exynos3250-adc",
 		.data = &exynos3250_adc_data,
@@ -443,6 +495,9 @@ static int exynos_read_raw(struct iio_dev *indio_dev,
 	int ret;
 
 	if (mask == IIO_CHAN_INFO_SCALE) {
+		if (!info->vdd)
+			return -EINVAL;
+
 		ret = regulator_get_voltage(info->vdd);
 		if (ret < 0)
 			return ret;
@@ -487,7 +542,10 @@ static irqreturn_t exynos_adc_isr(int irq, void *dev_id)
 	u32 mask = info->data->mask;
 
 	/* Read value */
-	info->value = readl(ADC_V1_DATX(info->regs)) & mask;
+	if (info->data->dat_offset)
+		info->value = readl(info->regs + info->data->dat_offset) & mask;
+	else
+		info->value = readl(ADC_V1_DATX(info->regs)) & mask;
 
 	/* clear irq */
 	if (info->data->clear_irq)
@@ -590,13 +648,26 @@ static int exynos_adc_probe(struct platform_device *pdev)
 					     "failed getting sclk clock\n");
 	}
 
-	info->vdd = devm_regulator_get(dev, "vdd");
-	if (IS_ERR(info->vdd))
-		return dev_err_probe(dev, PTR_ERR(info->vdd), "failed getting regulator");
+	if (info->data->optional_vdd) {
+		info->vdd = devm_regulator_get_optional(dev, "vdd");
+		if (IS_ERR(info->vdd)) {
+			if (PTR_ERR(info->vdd) != -ENODEV)
+				return dev_err_probe(dev, PTR_ERR(info->vdd),
+						     "failed getting regulator");
+			info->vdd = NULL;
+		}
+	} else {
+		info->vdd = devm_regulator_get(dev, "vdd");
+		if (IS_ERR(info->vdd))
+			return dev_err_probe(dev, PTR_ERR(info->vdd),
+					     "failed getting regulator");
+	}
 
-	ret = regulator_enable(info->vdd);
-	if (ret)
-		return ret;
+	if (info->vdd) {
+		ret = regulator_enable(info->vdd);
+		if (ret)
+			return ret;
+	}
 
 	ret = exynos_adc_prepare_clk(info);
 	if (ret)
@@ -649,7 +720,8 @@ err_disable_clk:
 err_unprepare_clk:
 	exynos_adc_unprepare_clk(info);
 err_disable_reg:
-	regulator_disable(info->vdd);
+	if (info->vdd)
+		regulator_disable(info->vdd);
 	return ret;
 }
 
@@ -665,7 +737,8 @@ static void exynos_adc_remove(struct platform_device *pdev)
 		info->data->exit_hw(info);
 	exynos_adc_disable_clk(info);
 	exynos_adc_unprepare_clk(info);
-	regulator_disable(info->vdd);
+	if (info->vdd)
+		regulator_disable(info->vdd);
 }
 
 static int exynos_adc_suspend(struct device *dev)
@@ -676,7 +749,8 @@ static int exynos_adc_suspend(struct device *dev)
 	if (info->data->exit_hw)
 		info->data->exit_hw(info);
 	exynos_adc_disable_clk(info);
-	regulator_disable(info->vdd);
+	if (info->vdd)
+		regulator_disable(info->vdd);
 
 	return 0;
 }
@@ -687,9 +761,11 @@ static int exynos_adc_resume(struct device *dev)
 	struct exynos_adc *info = iio_priv(indio_dev);
 	int ret;
 
-	ret = regulator_enable(info->vdd);
-	if (ret)
-		return ret;
+	if (info->vdd) {
+		ret = regulator_enable(info->vdd);
+		if (ret)
+			return ret;
+	}
 
 	ret = exynos_adc_enable_clk(info);
 	if (ret)
