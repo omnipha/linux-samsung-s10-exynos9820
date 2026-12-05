@@ -40,6 +40,7 @@ struct exynos_pmu_context {
 	 */
 	raw_spinlock_t cpupm_lock;
 	unsigned long *in_cpuhp;
+	unsigned long *cpuidle_prepared;
 	bool sys_insuspend;
 	bool sys_inreboot;
 	int cpuhp_prepare_state;

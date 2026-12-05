@@ -219,7 +219,7 @@ EXPORT_SYMBOL_GPL(exynos_get_pmu_regmap_by_phandle);
 /* Called from CPU PM notifier (CPUIdle code path) with IRQs disabled */
 static int exynos_cpu_pmu_online(void)
 {
-	int cpu;
+	int cpu, ret;
 
 	raw_spin_lock(&pmu_context->cpupm_lock);
 
@@ -229,8 +229,17 @@ static int exynos_cpu_pmu_online(void)
 	}
 
 	cpu = smp_processor_id();
-	pmu_context->pmu_data->cpu_pmu_online(pmu_context, cpu);
+	if (!test_and_clear_bit(cpu, pmu_context->cpuidle_prepared)) {
+		raw_spin_unlock(&pmu_context->cpupm_lock);
+		return NOTIFY_OK;
+	}
+
+	ret = pmu_context->pmu_data->cpu_pmu_online(pmu_context, cpu);
 	raw_spin_unlock(&pmu_context->cpupm_lock);
+
+	/* Never stop the chain: GIC and other CPU context still need restoring. */
+	if (ret)
+		pr_err_ratelimited("exynos-pmu: CPU%d restore failed: %d\n", cpu, ret);
 
 	return NOTIFY_OK;
 }
@@ -282,9 +291,11 @@ static int exynos_cpu_pmu_offline(void)
 	}
 
 	ret = pmu_context->pmu_data->cpu_pmu_offline(pmu_context, cpu);
+	if (!ret)
+		set_bit(cpu, pmu_context->cpuidle_prepared);
 	raw_spin_unlock(&pmu_context->cpupm_lock);
 
-	return ret ? NOTIFY_BAD : NOTIFY_OK;
+	return ret ? notifier_from_errno(ret) : NOTIFY_OK;
 }
 
 /* Called from CPU hot plug callback with IRQs enabled */
@@ -314,27 +325,41 @@ static int exynos_cpuhp_pmu_power_down(unsigned int cpu)
 	return 0;
 }
 
-static int exynos_cpu_pm_notify_callback(struct notifier_block *self,
-					unsigned long action, void *v)
+/*
+ * Samsung's cpuidle path runs all CPU_PM_ENTER notifiers before PMUCAL and
+ * runs PMUCAL restore before CPU_PM_EXIT notifiers. Mirror that asymmetric
+ * ordering with separate priority endpoints: prep last on entry, restore
+ * first on exit.
+ */
+static int exynos_cpu_pm_prepare_callback(struct notifier_block *self,
+					  unsigned long action, void *v)
 {
-	switch (action) {
-	case CPU_PM_ENTER:
+	if (action == CPU_PM_ENTER)
 		return exynos_cpu_pmu_offline();
 
+	return NOTIFY_OK;
+}
+
+static int exynos_cpu_pm_restore_callback(struct notifier_block *self,
+					  unsigned long action, void *v)
+{
+	switch (action) {
 	case CPU_PM_EXIT:
+	case CPU_PM_ENTER_FAILED:
 		return exynos_cpu_pmu_online();
 	}
 
 	return NOTIFY_OK;
 }
 
-static struct notifier_block exynos_cpu_pm_notifier = {
-	.notifier_call = exynos_cpu_pm_notify_callback,
-	/*
-	 * We want to be called first, as the ACPM hint and handshake is what
-	 * puts the CPU into C2.
-	 */
-	.priority = INT_MAX
+static struct notifier_block exynos_cpu_pm_prepare_notifier = {
+	.notifier_call = exynos_cpu_pm_prepare_callback,
+	.priority = INT_MIN,
+};
+
+static struct notifier_block exynos_cpu_pm_restore_notifier = {
+	.notifier_call = exynos_cpu_pm_restore_callback,
+	.priority = INT_MAX,
 };
 
 static int exynos_cpupm_reboot_notifier(struct notifier_block *nb,
@@ -410,6 +435,11 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 						   GFP_KERNEL);
 	if (!pmu_context->in_cpuhp)
 		return -ENOMEM;
+	pmu_context->cpuidle_prepared = devm_bitmap_zalloc(dev,
+							   num_possible_cpus(),
+							   GFP_KERNEL);
+	if (!pmu_context->cpuidle_prepared)
+		return -ENOMEM;
 	bitmap_set(pmu_context->in_cpuhp, 0, num_possible_cpus());
 	debugfs_create_ulong("exynos_pmu_in_cpuhp", 0644, NULL,
 			     pmu_context->in_cpuhp);
@@ -448,17 +478,25 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 
 	pmu_context->cpuhp_online_state = ret;
 
-	/* register CPU PM notifiers for cpuidle */
-	ret = cpu_pm_register_notifier(&exynos_cpu_pm_notifier);
+	/* Restore before other CPU_PM_EXIT callbacks, as in Samsung's cpuidle. */
+	ret = cpu_pm_register_notifier(&exynos_cpu_pm_restore_notifier);
 	if (ret)
 		goto clean_cpuhp_states;
+
+	/* Prepare after all CPU_PM_ENTER callbacks, as in Samsung's cpuidle. */
+	ret = cpu_pm_register_notifier(&exynos_cpu_pm_prepare_notifier);
+	if (ret) {
+		cpu_pm_unregister_notifier(&exynos_cpu_pm_restore_notifier);
+		goto clean_cpuhp_states;
+	}
 
 	ret = register_reboot_notifier(&exynos_cpupm_reboot_nb);
 	if (!ret)
 		/* Success */
 		return ret;
 
-	cpu_pm_unregister_notifier(&exynos_cpu_pm_notifier);
+	cpu_pm_unregister_notifier(&exynos_cpu_pm_prepare_notifier);
+	cpu_pm_unregister_notifier(&exynos_cpu_pm_restore_notifier);
 
 clean_cpuhp_states:
 	if (pmu_context->cpuhp_online_state != CPUHP_INVALID) {
@@ -483,7 +521,8 @@ clean_cpuhp_states:
 
 static void destroy_cpuhp_and_cpuidle(void)
 {
-	cpu_pm_unregister_notifier(&exynos_cpu_pm_notifier);
+	cpu_pm_unregister_notifier(&exynos_cpu_pm_prepare_notifier);
+	cpu_pm_unregister_notifier(&exynos_cpu_pm_restore_notifier);
 	unregister_reboot_notifier(&exynos_cpupm_reboot_nb);
 
 	if (pmu_context->cpuhp_prepare_state != CPUHP_INVALID)
