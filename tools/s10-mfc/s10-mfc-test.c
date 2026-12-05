@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * V4L2 stateful M2M encode + decode verification for Exynos9820 MFCv13
+ * (/dev/video5 encoder, /dev/video4 decoder).
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_CHUNKS 64
+#define MAX_CAP_BUFS 32
+
+struct bs_chunk {
+	uint8_t *data;
+	size_t len;
+};
+
+static int xioctl(int fd, unsigned long req, void *arg)
+{
+	int r;
+
+	do {
+		r = ioctl(fd, req, arg);
+	} while (r == -1 && errno == EINTR);
+	return r;
+}
+
+static double now_sec(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* Fill an NV12M frame with 4 vertical luma/chroma bars that shift per index. */
+static void fill_nv12_bars(uint8_t *y, uint32_t y_stride, uint8_t *uv,
+			   uint32_t uv_stride, int w, int h, int idx)
+{
+	static const uint8_t y_bars[4] = { 235, 160, 90, 32 };
+	int bar_w = w / 4;
+
+	if (bar_w < 16)
+		bar_w = 16;
+
+	for (int r = 0; r < h; r++) {
+		uint8_t *row = y + (size_t)r * y_stride;
+
+		for (int c = 0; c < w; c++) {
+			int bar = ((c + idx * 32) / bar_w) & 3;
+
+			row[c] = y_bars[bar];
+		}
+	}
+	for (int r = 0; r < h / 2; r++) {
+		uint8_t *row = uv + (size_t)r * uv_stride;
+
+		for (int c = 0; c < w; c += 2) {
+			int bar = ((c + idx * 32) / bar_w) & 3;
+
+			row[c] = (bar & 1) ? 180 : 80;
+			row[c + 1] = (bar & 2) ? 180 : 80;
+		}
+	}
+}
+
+static int verify_bar_samples(const uint8_t *y, int w, int frame_idx)
+{
+	static const uint8_t expected[4] = { 235, 160, 90, 32 };
+	int bar_w = w / 4;
+
+	if (bar_w < 16)
+		bar_w = 16;
+
+	for (int b = 0; b < 4; b++) {
+		int x = b * bar_w + bar_w / 2;
+		int bar = ((x + frame_idx * 32) / bar_w) & 3;
+		uint8_t got = y[x];
+		uint8_t exp = expected[bar];
+		int diff = abs((int)got - (int)exp);
+
+		if (diff > 20) {
+			fprintf(stderr,
+				"bar %d mismatch at x=%d: got=%u expected~=%u\n",
+				b, x, got, exp);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int run_encode(const char *dev_path, uint32_t codec_fourcc,
+		      const char *name, int w, int h, int nframes,
+		      struct bs_chunk *chunks, int *nchunks)
+{
+	int fd = open(dev_path, O_RDWR);
+	void *out_map[2][2] = { { 0 } };
+	uint32_t out_sz[2][2] = { { 0 } };
+	void *cap_map[2] = { 0 };
+	uint32_t cap_sz[2] = { 0 };
+	struct v4l2_format fmt_out = { 0 };
+	struct v4l2_format fmt_cap = { 0 };
+	struct v4l2_requestbuffers req_out = {
+		.count = 2,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+	};
+	struct v4l2_requestbuffers req_cap = {
+		.count = 2,
+		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+	};
+	int type, rc = -1;
+	int c = 0;
+	double t0;
+
+	if (fd < 0) {
+		perror("open encoder");
+		return -1;
+	}
+
+	fmt_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	fmt_out.fmt.pix_mp.width = w;
+	fmt_out.fmt.pix_mp.height = h;
+	fmt_out.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12M;
+	fmt_out.fmt.pix_mp.num_planes = 2;
+	if (xioctl(fd, VIDIOC_S_FMT, &fmt_out) < 0) {
+		perror("enc S_FMT OUT");
+		goto out;
+	}
+
+	fmt_cap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	fmt_cap.fmt.pix_mp.width = w;
+	fmt_cap.fmt.pix_mp.height = h;
+	fmt_cap.fmt.pix_mp.pixelformat = codec_fourcc;
+	fmt_cap.fmt.pix_mp.num_planes = 1;
+	fmt_cap.fmt.pix_mp.plane_fmt[0].sizeimage = 4 * 1024 * 1024;
+	if (xioctl(fd, VIDIOC_S_FMT, &fmt_cap) < 0) {
+		perror("enc S_FMT CAP");
+		goto out;
+	}
+
+	if (xioctl(fd, VIDIOC_REQBUFS, &req_out) < 0 ||
+	    xioctl(fd, VIDIOC_REQBUFS, &req_cap) < 0) {
+		perror("enc REQBUFS");
+		goto out;
+	}
+
+	for (unsigned int i = 0; i < req_out.count; i++) {
+		struct v4l2_plane planes[2] = { 0 };
+		struct v4l2_buffer buf = {
+			.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.index = i,
+			.length = 2,
+			.m.planes = planes,
+		};
+
+		if (xioctl(fd, VIDIOC_QUERYBUF, &buf) < 0) {
+			perror("enc QUERYBUF OUT");
+			goto out;
+		}
+		for (int p = 0; p < 2; p++) {
+			out_sz[i][p] = planes[p].length;
+			out_map[i][p] = mmap(NULL, planes[p].length,
+					     PROT_READ | PROT_WRITE, MAP_SHARED,
+					     fd, planes[p].m.mem_offset);
+			if (out_map[i][p] == MAP_FAILED) {
+				out_map[i][p] = NULL;
+				goto out;
+			}
+		}
+	}
+
+	for (unsigned int i = 0; i < req_cap.count; i++) {
+		struct v4l2_plane planes[1] = { 0 };
+		struct v4l2_buffer buf = {
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.index = i,
+			.length = 1,
+			.m.planes = planes,
+		};
+
+		if (xioctl(fd, VIDIOC_QUERYBUF, &buf) < 0) {
+			perror("enc QUERYBUF CAP");
+			goto out;
+		}
+		cap_sz[i] = planes[0].length;
+		cap_map[i] = mmap(NULL, planes[0].length,
+				  PROT_READ | PROT_WRITE, MAP_SHARED,
+				  fd, planes[0].m.mem_offset);
+		if (cap_map[i] == MAP_FAILED) {
+			cap_map[i] = NULL;
+			goto out;
+		}
+		if (xioctl(fd, VIDIOC_QBUF, &buf) < 0) {
+			perror("enc QBUF CAP");
+			goto out;
+		}
+	}
+
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
+		perror("enc STREAMON CAP");
+		goto out;
+	}
+	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
+		perror("enc STREAMON OUT");
+		goto out;
+	}
+
+	t0 = now_sec();
+	for (int f = 0; f < nframes && c < MAX_CHUNKS; f++) {
+		int idx = f % req_out.count;
+		struct v4l2_plane planes[2] = { 0 };
+		struct v4l2_buffer buf = {
+			.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.index = idx,
+			.length = 2,
+			.m.planes = planes,
+		};
+		struct v4l2_plane cplanes[1] = { 0 };
+		struct v4l2_buffer cbuf = {
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.length = 1,
+			.m.planes = cplanes,
+		};
+		struct v4l2_plane dplanes[2] = { 0 };
+		struct v4l2_buffer dbuf = {
+			.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.length = 2,
+			.m.planes = dplanes,
+		};
+		uint32_t got;
+
+		fill_nv12_bars(out_map[idx][0],
+			       fmt_out.fmt.pix_mp.plane_fmt[0].bytesperline,
+			       out_map[idx][1],
+			       fmt_out.fmt.pix_mp.plane_fmt[1].bytesperline,
+			       w, h, f);
+		planes[0].bytesused = fmt_out.fmt.pix_mp.plane_fmt[0].sizeimage;
+		planes[1].bytesused = fmt_out.fmt.pix_mp.plane_fmt[1].sizeimage;
+		if (xioctl(fd, VIDIOC_QBUF, &buf) < 0) {
+			perror("enc QBUF OUT");
+			goto out_streamoff;
+		}
+		if (xioctl(fd, VIDIOC_DQBUF, &cbuf) < 0) {
+			perror("enc DQBUF CAP");
+			goto out_streamoff;
+		}
+		got = cplanes[0].bytesused;
+		chunks[c].data = malloc(got);
+		if (!chunks[c].data)
+			goto out_streamoff;
+		memcpy(chunks[c].data, cap_map[cbuf.index], got);
+		chunks[c].len = got;
+		c++;
+
+		cplanes[0].bytesused = 0;
+		if (xioctl(fd, VIDIOC_QBUF, &cbuf) < 0 ||
+		    xioctl(fd, VIDIOC_DQBUF, &dbuf) < 0) {
+			perror("enc requeue/DQBUF OUT");
+			goto out_streamoff;
+		}
+	}
+
+	*nchunks = c;
+	printf("[%s %dx%d enc] %d chunks in %.3fs\n",
+	       name, w, h, c, now_sec() - t0);
+	rc = 0;
+
+out_streamoff:
+	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	xioctl(fd, VIDIOC_STREAMOFF, &type);
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	xioctl(fd, VIDIOC_STREAMOFF, &type);
+out:
+	for (unsigned int i = 0; i < req_out.count; i++)
+		for (int p = 0; p < 2; p++)
+			if (out_map[i][p])
+				munmap(out_map[i][p], out_sz[i][p]);
+	for (unsigned int i = 0; i < req_cap.count; i++)
+		if (cap_map[i])
+			munmap(cap_map[i], cap_sz[i]);
+	close(fd);
+	return rc;
+}
+
+static int run_decode(const char *dev_path, uint32_t codec_fourcc,
+		      const char *name, int w, int h,
+		      const struct bs_chunk *chunks, int nchunks)
+{
+	int fd = open(dev_path, O_RDWR);
+	void *out_map[2] = { 0 };
+	uint32_t out_sz[2] = { 0 };
+	void *cap_map[MAX_CAP_BUFS][2] = { { 0 } };
+	uint32_t cap_sz[MAX_CAP_BUFS][2] = { { 0 } };
+	struct v4l2_format fmt_out = { 0 };
+	struct v4l2_format fmt_cap = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
+	struct v4l2_requestbuffers req_out = {
+		.count = 2,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+	};
+	struct v4l2_requestbuffers req_cap = { 0 };
+	struct v4l2_plane oplanes[1] = { { .bytesused = chunks[0].len } };
+	struct v4l2_buffer obuf = {
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+		.index = 0,
+		.length = 1,
+		.m.planes = oplanes,
+	};
+	struct v4l2_control ctrl = { .id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE };
+	struct v4l2_decoder_cmd stop_cmd = { .cmd = V4L2_DEC_CMD_STOP };
+	struct v4l2_plane dq_op[1] = { 0 };
+	struct v4l2_buffer dq_ob = {
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+		.length = 1,
+		.m.planes = dq_op,
+	};
+	int min_bufs = 4;
+	int decoded = 0;
+	int type, rc = -1;
+	double t0;
+
+	if (fd < 0) {
+		perror("open decoder");
+		return -1;
+	}
+
+	fmt_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	fmt_out.fmt.pix_mp.pixelformat = codec_fourcc;
+	fmt_out.fmt.pix_mp.num_planes = 1;
+	fmt_out.fmt.pix_mp.plane_fmt[0].sizeimage = 4 * 1024 * 1024;
+	if (xioctl(fd, VIDIOC_S_FMT, &fmt_out) < 0) {
+		perror("dec S_FMT OUT");
+		goto out;
+	}
+
+	if (xioctl(fd, VIDIOC_REQBUFS, &req_out) < 0) {
+		perror("dec REQBUFS OUT");
+		goto out;
+	}
+	for (unsigned int i = 0; i < req_out.count; i++) {
+		struct v4l2_plane planes[1] = { 0 };
+		struct v4l2_buffer buf = {
+			.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.index = i,
+			.length = 1,
+			.m.planes = planes,
+		};
+
+		if (xioctl(fd, VIDIOC_QUERYBUF, &buf) < 0) {
+			perror("dec QUERYBUF OUT");
+			goto out;
+		}
+		out_sz[i] = planes[0].length;
+		out_map[i] = mmap(NULL, planes[0].length,
+				  PROT_READ | PROT_WRITE, MAP_SHARED,
+				  fd, planes[0].m.mem_offset);
+		if (out_map[i] == MAP_FAILED) {
+			out_map[i] = NULL;
+			goto out;
+		}
+	}
+
+	memcpy(out_map[0], chunks[0].data, chunks[0].len);
+	if (xioctl(fd, VIDIOC_QBUF, &obuf) < 0) {
+		perror("dec QBUF header");
+		goto out;
+	}
+	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
+		perror("dec STREAMON OUT");
+		goto out;
+	}
+
+	for (int i = 0; i < 40; i++) {
+		if (xioctl(fd, VIDIOC_G_FMT, &fmt_cap) == 0 &&
+		    fmt_cap.fmt.pix_mp.width > 0)
+			break;
+		usleep(10000);
+	}
+	if (fmt_cap.fmt.pix_mp.width < (unsigned int)w ||
+	    fmt_cap.fmt.pix_mp.height < (unsigned int)h) {
+		fprintf(stderr, "[%s %dx%d dec] unexpected CAP fmt %ux%u\n",
+			name, w, h, fmt_cap.fmt.pix_mp.width,
+			fmt_cap.fmt.pix_mp.height);
+		goto out_streamoff;
+	}
+
+	if (xioctl(fd, VIDIOC_G_CTRL, &ctrl) == 0 && ctrl.value > 0)
+		min_bufs = ctrl.value;
+	if (min_bufs + 2 > MAX_CAP_BUFS)
+		min_bufs = MAX_CAP_BUFS - 2;
+
+	req_cap.count = min_bufs + 2;
+	req_cap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	req_cap.memory = V4L2_MEMORY_MMAP;
+	if (xioctl(fd, VIDIOC_REQBUFS, &req_cap) < 0) {
+		perror("dec REQBUFS CAP");
+		goto out_streamoff;
+	}
+
+	for (unsigned int i = 0; i < req_cap.count; i++) {
+		struct v4l2_plane planes[2] = { 0 };
+		struct v4l2_buffer buf = {
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.index = i,
+			.length = 2,
+			.m.planes = planes,
+		};
+
+		if (xioctl(fd, VIDIOC_QUERYBUF, &buf) < 0) {
+			perror("dec QUERYBUF CAP");
+			goto out_streamoff;
+		}
+		for (int p = 0; p < 2; p++) {
+			cap_sz[i][p] = planes[p].length;
+			cap_map[i][p] = mmap(NULL, planes[p].length,
+					     PROT_READ | PROT_WRITE, MAP_SHARED,
+					     fd, planes[p].m.mem_offset);
+			if (cap_map[i][p] == MAP_FAILED) {
+				cap_map[i][p] = NULL;
+				goto out_streamoff;
+			}
+		}
+		if (xioctl(fd, VIDIOC_QBUF, &buf) < 0) {
+			perror("dec QBUF CAP");
+			goto out_streamoff;
+		}
+	}
+
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
+		perror("dec STREAMON CAP");
+		goto out_streamoff;
+	}
+
+	t0 = now_sec();
+	if (xioctl(fd, VIDIOC_DQBUF, &dq_ob) < 0) {
+		perror("dec DQBUF header");
+		goto out_streamoff;
+	}
+
+	for (int c = 1; c < nchunks; c++) {
+		int idx = dq_ob.index;
+		struct pollfd dpfd = { .fd = fd, .events = POLLIN };
+
+		memcpy(out_map[idx], chunks[c].data, chunks[c].len);
+		oplanes[0].bytesused = chunks[c].len;
+		obuf.index = idx;
+		if (xioctl(fd, VIDIOC_QBUF, &obuf) < 0 ||
+		    xioctl(fd, VIDIOC_DQBUF, &dq_ob) < 0) {
+			perror("dec feed frame");
+			goto out_streamoff;
+		}
+
+		while (poll(&dpfd, 1, 0) > 0 && (dpfd.revents & POLLIN)) {
+			struct v4l2_plane planes[2] = { 0 };
+			struct v4l2_buffer buf = {
+				.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+				.memory = V4L2_MEMORY_MMAP,
+				.length = 2,
+				.m.planes = planes,
+			};
+
+			if (xioctl(fd, VIDIOC_DQBUF, &buf) < 0)
+				break;
+			if (planes[0].bytesused > 0) {
+				if (verify_bar_samples(cap_map[buf.index][0],
+						       w, decoded) != 0)
+					goto out_streamoff;
+				decoded++;
+			}
+			planes[0].bytesused = 0;
+			planes[1].bytesused = 0;
+			xioctl(fd, VIDIOC_QBUF, &buf);
+		}
+	}
+
+	xioctl(fd, VIDIOC_DECODER_CMD, &stop_cmd);
+	for (int iter = 0; iter < 64; iter++) {
+		struct pollfd dpfd = { .fd = fd, .events = POLLIN };
+		struct v4l2_plane planes[2] = { 0 };
+		struct v4l2_buffer buf = {
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.length = 2,
+			.m.planes = planes,
+		};
+
+		if (poll(&dpfd, 1, 500) <= 0)
+			break;
+		if (xioctl(fd, VIDIOC_DQBUF, &buf) < 0)
+			break;
+		if (planes[0].bytesused > 0) {
+			if (verify_bar_samples(cap_map[buf.index][0],
+					       w, decoded) != 0)
+				goto out_streamoff;
+			decoded++;
+		}
+		if (buf.flags & V4L2_BUF_FLAG_LAST)
+			break;
+		planes[0].bytesused = 0;
+		planes[1].bytesused = 0;
+		xioctl(fd, VIDIOC_QBUF, &buf);
+	}
+
+	printf("[%s %dx%d dec] coded=%ux%u min_bufs=%d decoded=%d/%d in %.3fs\n",
+	       name, w, h, fmt_cap.fmt.pix_mp.width, fmt_cap.fmt.pix_mp.height,
+	       min_bufs, decoded, nchunks - 1, now_sec() - t0);
+	rc = (decoded == nchunks - 1) ? 0 : -1;
+
+out_streamoff:
+	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	xioctl(fd, VIDIOC_STREAMOFF, &type);
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	xioctl(fd, VIDIOC_STREAMOFF, &type);
+out:
+	for (unsigned int i = 0; i < req_out.count; i++)
+		if (out_map[i])
+			munmap(out_map[i], out_sz[i]);
+	for (unsigned int i = 0; i < req_cap.count; i++)
+		for (int p = 0; p < 2; p++)
+			if (cap_map[i][p])
+				munmap(cap_map[i][p], cap_sz[i][p]);
+	close(fd);
+	return rc;
+}
+
+static int run_codec_case(const char *enc_dev, const char *dec_dev,
+			  uint32_t fourcc, const char *name,
+			  int w, int h, int nframes)
+{
+	struct bs_chunk chunks[MAX_CHUNKS] = { 0 };
+	int nchunks = 0;
+	int rc;
+
+	rc = run_encode(enc_dev, fourcc, name, w, h, nframes, chunks, &nchunks);
+	if (rc == 0)
+		rc = run_decode(dec_dev, fourcc, name, w, h, chunks, nchunks);
+	for (int i = 0; i < nchunks; i++)
+		free(chunks[i].data);
+	return rc;
+}
+
+int main(int argc, char **argv)
+{
+	const char *dec_dev = argc > 1 ? argv[1] : "/dev/video4";
+	const char *enc_dev = argc > 2 ? argv[2] : "/dev/video5";
+	int rc = 0;
+
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
+			     "H264", 128, 128, 4);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
+			     "HEVC", 128, 128, 4);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
+			     "H264", 1920, 1080, 10);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
+			     "HEVC", 1920, 1080, 10);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
+			     "H264", 3840, 2160, 4);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
+			     "HEVC", 3840, 2160, 4);
+	return rc ? 1 : 0;
+}

@@ -1220,6 +1220,10 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 	struct device *dev = &mfc_dev->plat_dev->dev;
 	unsigned long mem_size = SZ_4M;
 
+	void *top_virt = NULL;
+	dma_addr_t top_dma = 0;
+	bool low_iova = false;
+
 	if (IS_ENABLED(CONFIG_DMA_CMA) || exynos_is_iommu_available(dev))
 		mem_size = SZ_8M;
 
@@ -1230,8 +1234,27 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 	if (!mfc_dev->mem_bitmap)
 		return -ENOMEM;
 
+	/*
+	 * Top-down dma-iommu places the first allocation near 0xffffffff and
+	 * caches the lowest allocated PFN in cached32_node. MFCv13 rejects
+	 * VB2 IOVAs below RISC_BASE_ADDRESS (error 0x37), so anchor the FW
+	 * and context pool in the lower 1 GiB (DMA_BIT_MASK(30)) while
+	 * holding/freeing a >=256 KiB top guard (bypassing iova rcache) so
+	 * subsequent VB2 allocations start near 0xffffffff above mem_base.
+	 */
+	if (exynos_is_iommu_available(dev) && IS_MFCV13(mfc_dev)) {
+		top_virt = dma_alloc_coherent(dev, SZ_256K, &top_dma,
+					      GFP_KERNEL);
+		low_iova = !dma_set_coherent_mask(dev, DMA_BIT_MASK(30));
+	}
+
 	mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
 					       &mfc_dev->mem_base, GFP_KERNEL);
+	if (low_iova)
+		dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
+	if (top_virt)
+		dma_free_coherent(dev, SZ_256K, top_virt, top_dma);
+
 	if (!mfc_dev->mem_virt) {
 		bitmap_free(mfc_dev->mem_bitmap);
 		dev_err(dev, "failed to preallocate %ld MiB for the firmware and context buffers\n",
