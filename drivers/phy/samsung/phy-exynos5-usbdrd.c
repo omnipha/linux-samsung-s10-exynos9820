@@ -532,6 +532,7 @@ struct exynos5_usbdrd_phy {
 	struct typec_switch_dev *sw;
 	enum typec_orientation orientation;
 	enum phy_mode mode;
+	bool pipe3_inited;
 };
 
 static inline
@@ -1532,16 +1533,24 @@ static void exynos850_usbdrd_utmi_set_role(struct exynos5_usbdrd_phy *phy_drd,
 		reg = readl(regs_base + EXYNOS850_DRD_HSP);
 		reg &= ~(HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL);
 		writel(reg, regs_base + EXYNOS850_DRD_HSP);
-	} else {
-		reg = readl(regs_base + EXYNOS850_DRD_UTMI);
-		reg &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
-		reg |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
-		writel(reg, regs_base + EXYNOS850_DRD_UTMI);
-
-		reg = readl(regs_base + EXYNOS850_DRD_HSP);
-		reg |= HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL;
-		writel(reg, regs_base + EXYNOS850_DRD_HSP);
+		return;
 	}
+
+	reg = readl(regs_base + EXYNOS850_DRD_UTMI);
+	reg &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
+	if (!phy_drd->sw || phy_drd->orientation != TYPEC_ORIENTATION_NONE)
+		reg |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
+	else
+		reg &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
+	writel(reg, regs_base + EXYNOS850_DRD_UTMI);
+
+	reg = readl(regs_base + EXYNOS850_DRD_HSP);
+	reg |= HSP_VBUSVLDEXTSEL;
+	if (!phy_drd->sw || phy_drd->orientation != TYPEC_ORIENTATION_NONE)
+		reg |= HSP_VBUSVLDEXT;
+	else
+		reg &= ~HSP_VBUSVLDEXT;
+	writel(reg, regs_base + EXYNOS850_DRD_HSP);
 }
 
 static void exynos850_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
@@ -1588,8 +1597,7 @@ static void exynos850_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 	reg |= FIELD_PREP(LINKCTRL_BUS_FILTER_BYPASS, 0xf);
 	writel(reg, regs_base + EXYNOS850_DRD_LINKCTRL);
 
-	if (!phy_drd->sw)
-		exynos850_usbdrd_utmi_set_role(phy_drd, phy_drd->mode);
+	exynos850_usbdrd_utmi_set_role(phy_drd, phy_drd->mode);
 
 	reg = readl(regs_base + EXYNOS850_DRD_SSPPLLCTL);
 	reg &= ~SSPPLLCTL_FSEL;
@@ -1718,8 +1726,7 @@ static int exynos850_usbdrd_phy_set_mode(struct phy *phy,
 
 	scoped_guard(mutex, &phy_drd->phy_mutex) {
 		phy_drd->mode = mode;
-		if (!phy_drd->sw)
-			exynos850_usbdrd_utmi_set_role(phy_drd, mode);
+		exynos850_usbdrd_utmi_set_role(phy_drd, mode);
 	}
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
@@ -1734,6 +1741,263 @@ static const struct phy_ops exynos850_usbdrd_phy_ops = {
 	.power_off	= exynos5_usbdrd_phy_power_off,
 	.set_mode	= exynos850_usbdrd_phy_set_mode,
 	.owner		= THIS_MODULE,
+};
+
+static void exynos9820_usbdp_g2_cdr_strobe(void __iomem *regs_pma)
+{
+	static const u32 strobe_vals[] = { 0x08, 0x18, 0x1e };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(strobe_vals); i++) {
+		writel(strobe_vals[i], regs_pma + 0x0a34);
+		writel(strobe_vals[i], regs_pma + 0x1a34);
+	}
+}
+
+static void exynos9820_usbdp_g2_apply_role_tune(struct exynos5_usbdrd_phy *phy_drd,
+						enum phy_mode mode)
+{
+	void __iomem *regs_pma = phy_drd->reg_pma;
+	bool host = (mode == PHY_MODE_USB_HOST);
+	u32 reg;
+
+	/* ssrx_hf_eq_ctrl_ss: 0xe host / 0xc device */
+	reg = readl(regs_pma + 0x0c2c);
+	reg = (reg & ~0x1fU) | (host ? 0x0eU : 0x0cU);
+	writel(reg, regs_pma + 0x0c2c);
+	reg = readl(regs_pma + 0x1c2c);
+	reg = (reg & ~0x1fU) | (host ? 0x0eU : 0x0cU);
+	writel(reg, regs_pma + 0x1c2c);
+	exynos9820_usbdp_g2_cdr_strobe(regs_pma);
+
+	/* ssrx_dfe1_tap_ctrl: 0x2 host / 0x0 device */
+	reg = readl(regs_pma + 0x09e4);
+	reg = (reg & ~0xffU) | (host ? 0x02U : 0x00U);
+	writel(reg, regs_pma + 0x09e4);
+	reg = readl(regs_pma + 0x19e4);
+	reg = (reg & ~0xffU) | (host ? 0x02U : 0x00U);
+	writel(reg, regs_pma + 0x19e4);
+	exynos9820_usbdp_g2_cdr_strobe(regs_pma);
+}
+
+static void exynos9820_usbdp_g2_lane_mux_sel(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *regs_pma = phy_drd->reg_pma;
+	bool reversed = (phy_drd->orientation == TYPEC_ORIENTATION_REVERSE);
+	u32 reg;
+
+	writel(0x00, regs_pma + 0x0258);
+	writel(reversed ? 0x30 : 0xc0, regs_pma + 0x0288);
+	writel(0x18, regs_pma + 0x028c);
+
+	/* Beacon LFPS sync/out enable per orientation */
+	writel(reversed ? 0x28 : 0x08, regs_pma + 0x1000);
+	writel(reversed ? 0x08 : 0x28, regs_pma + 0x2000);
+
+	/* SIGVAL filter delay for active RX lane (lane 0 normal, lane 2 reversed) */
+	reg = readl(regs_pma + (reversed ? 0x1af0 : 0x0af0));
+	reg &= ~0x1cU;
+	writel(reg, regs_pma + (reversed ? 0x1af0 : 0x0af0));
+}
+
+static void exynos9820_usbdrd_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
+{
+	void __iomem *regs_phy = phy_drd->reg_phy;
+	void __iomem *regs_pma = phy_drd->reg_pma;
+	bool reversed = (phy_drd->orientation == TYPEC_ORIENTATION_REVERSE);
+	u32 reg;
+	int err;
+
+	if (!regs_pma || !phy_drd->reg_pcs)
+		return;
+
+	/* Prepare USBDP Gen2 PMA (derived from CruelKernel/samsung-exynos9820) */
+	udelay(100);
+	reg = readl(regs_phy + EXYNOS850_DRD_SECPMACTL);
+	reg &= ~(SECPMACTL_PMA_ROPLL_REF_CLK_SEL |
+		 SECPMACTL_PMA_LCPLL_REF_CLK_SEL |
+		 SECPMACTL_PMA_REF_FREQ_SEL);
+	reg |= FIELD_PREP(SECPMACTL_PMA_REF_FREQ_SEL, 1);
+	reg |= SECPMACTL_PMA_LOW_PWR | SECPMACTL_PMA_TRSV_SW_RST |
+	       SECPMACTL_PMA_CMN_SW_RST | SECPMACTL_PMA_INIT_SW_RST |
+	       SECPMACTL_PMA_APB_SW_RST;
+	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+	udelay(1);
+
+	reg &= ~SECPMACTL_PMA_LOW_PWR;
+	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+	udelay(1);
+
+	reg = readl(regs_phy + EXYNOS850_DRD_LINKCTRL);
+	reg &= ~LINKCTRL_FORCE_PIPE_EN;
+	writel(reg, regs_phy + EXYNOS850_DRD_LINKCTRL);
+	udelay(1);
+
+	reg = readl(regs_phy + EXYNOS850_DRD_SECPMACTL);
+	reg &= ~SECPMACTL_PMA_APB_SW_RST;
+	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+
+	exynos5_usbdrd_apply_phy_tunes(phy_drd, PTS_PIPE3_INIT);
+	exynos9820_usbdp_g2_apply_role_tune(phy_drd, phy_drd->mode);
+	exynos9820_usbdp_g2_lane_mux_sel(phy_drd);
+
+	/* Release PMA resets and wait for LCPLL + RX CDR lock */
+	reg = readl(regs_phy + EXYNOS850_DRD_SECPMACTL);
+	reg &= ~SECPMACTL_PMA_INIT_SW_RST;
+	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+	udelay(1);
+
+	reg &= ~(SECPMACTL_PMA_TRSV_SW_RST | SECPMACTL_PMA_CMN_SW_RST);
+	writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+	udelay(1000);
+
+	err = readl_poll_timeout(regs_pma + 0x0350, reg, reg & BIT(7),
+				 40, 100000);
+	if (err) {
+		dev_err(phy_drd->dev,
+			"timed out waiting for Exynos9820 USBDP LCPLL lock: %#.8x\n",
+			reg);
+		goto out_pclk;
+	}
+
+	/* Run RX/TX lane */
+	writel(0x00, regs_pma + 0x031c);
+	writel(0x00, regs_pma + 0x0328);
+	writel(0x00, regs_pma + 0x032c);
+
+	err = readl_poll_timeout(regs_pma + (reversed ? 0x1b84 : 0x0b84),
+				 reg, reg & BIT(0), 40, 100000);
+	if (err)
+		dev_dbg(phy_drd->dev,
+			"Exynos9820 USBDP CDR(l%d) lock timeout: %#.8x\n",
+			reversed ? 2 : 0, reg);
+
+out_pclk:
+	reg = readl(regs_phy + EXYNOS850_DRD_CLKRST);
+	reg |= CLKRST_LINK_PCLK_SEL;
+	writel(reg, regs_phy + EXYNOS850_DRD_CLKRST);
+	mdelay(3);
+}
+
+static int exynos9820_usbdrd_phy_init(struct phy *phy)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	int ret;
+
+	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
+		ret = regulator_bulk_enable(phy_drd->drv_data->n_regulators,
+					    phy_drd->regulators);
+		if (ret) {
+			dev_err(phy_drd->dev,
+				"Failed to enable PHY regulator(s)\n");
+			return ret;
+		}
+	}
+
+	exynos5_usbdrd_phy_isol(inst, false);
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		inst->phy_cfg->phy_init(phy_drd);
+		if (inst->phy_cfg->id == EXYNOS5_DRDPHY_PIPE3)
+			phy_drd->pipe3_inited = true;
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+
+	return 0;
+}
+
+static int exynos9820_usbdrd_phy_exit(struct phy *phy)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	int ret;
+
+	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
+		ret = exynos850_usbdrd_phy_exit(phy);
+		if (ret)
+			return ret;
+
+		exynos5_usbdrd_phy_isol(inst, true);
+		return regulator_bulk_disable(phy_drd->drv_data->n_regulators,
+					      phy_drd->regulators);
+	}
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		void __iomem *regs_phy = phy_drd->reg_phy;
+		u32 reg;
+
+		reg = readl(regs_phy + EXYNOS850_DRD_CLKRST);
+		reg &= ~CLKRST_LINK_PCLK_SEL;
+		writel(reg, regs_phy + EXYNOS850_DRD_CLKRST);
+
+		reg = readl(regs_phy + EXYNOS850_DRD_SECPMACTL);
+		reg |= SECPMACTL_PMA_LOW_PWR | SECPMACTL_PMA_TRSV_SW_RST |
+		       SECPMACTL_PMA_CMN_SW_RST | SECPMACTL_PMA_INIT_SW_RST |
+		       SECPMACTL_PMA_APB_SW_RST;
+		writel(reg, regs_phy + EXYNOS850_DRD_SECPMACTL);
+		phy_drd->pipe3_inited = false;
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+	exynos5_usbdrd_phy_isol(inst, true);
+
+	return 0;
+}
+
+static int exynos9820_usbdrd_phy_set_mode(struct phy *phy,
+					  enum phy_mode mode, int submode)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	int ret;
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		phy_drd->mode = mode;
+		if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI)
+			exynos850_usbdrd_utmi_set_role(phy_drd, mode);
+		else if (phy_drd->pipe3_inited && phy_drd->reg_pma)
+			exynos9820_usbdp_g2_apply_role_tune(phy_drd, mode);
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+
+	return 0;
+}
+
+static const struct phy_ops exynos9820_usbdrd_phy_ops = {
+	.init		= exynos9820_usbdrd_phy_init,
+	.exit		= exynos9820_usbdrd_phy_exit,
+	.power_on	= exynos5_usbdrd_phy_power_on,
+	.power_off	= exynos5_usbdrd_phy_power_off,
+	.set_mode	= exynos9820_usbdrd_phy_set_mode,
+	.owner		= THIS_MODULE,
+};
+
+static const struct exynos5_usbdrd_phy_config phy_cfg_exynos9820[] = {
+	{
+		.id		= EXYNOS5_DRDPHY_UTMI,
+		.phy_isol	= exynos5_usbdrd_phy_isol,
+		.phy_init	= exynos850_usbdrd_utmi_init,
+	},
+	{
+		.id		= EXYNOS5_DRDPHY_PIPE3,
+		.phy_isol	= exynos5_usbdrd_phy_isol,
+		.phy_init	= exynos9820_usbdrd_pipe3_init,
+	},
 };
 
 static void exynos5_usbdrd_gs101_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
@@ -1898,29 +2162,15 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
 	}
 
 	scoped_guard(mutex, &phy_drd->phy_mutex) {
-		void __iomem * const regs_base = phy_drd->reg_phy;
-		unsigned int reg;
-
-		if (orientation == TYPEC_ORIENTATION_NONE) {
-			reg = readl(regs_base + EXYNOS850_DRD_UTMI);
-			reg &= ~(UTMI_FORCE_VBUSVALID | UTMI_FORCE_BVALID);
-			writel(reg, regs_base +  EXYNOS850_DRD_UTMI);
-
-			reg = readl(regs_base + EXYNOS850_DRD_HSP);
-			reg |= HSP_VBUSVLDEXTSEL;
-			reg &= ~HSP_VBUSVLDEXT;
-			writel(reg, regs_base + EXYNOS850_DRD_HSP);
-		} else {
-			reg = readl(regs_base + EXYNOS850_DRD_UTMI);
-			reg |= UTMI_FORCE_VBUSVALID | UTMI_FORCE_BVALID;
-			writel(reg, regs_base +  EXYNOS850_DRD_UTMI);
-
-			reg = readl(regs_base + EXYNOS850_DRD_HSP);
-			reg |= HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT;
-			writel(reg, regs_base + EXYNOS850_DRD_HSP);
-		}
+		bool changed = (phy_drd->orientation != orientation);
 
 		phy_drd->orientation = orientation;
+		exynos850_usbdrd_utmi_set_role(phy_drd, phy_drd->mode);
+
+		if (changed && orientation != TYPEC_ORIENTATION_NONE &&
+		    phy_drd->pipe3_inited &&
+		    phy_drd->drv_data->phy_ops == &exynos9820_usbdrd_phy_ops)
+			exynos9820_usbdrd_pipe3_init(phy_drd);
 	}
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
@@ -2140,6 +2390,133 @@ static const struct exynos5_usbdrd_phy_tuning exynos990_tunes_utmi_postinit[] = 
 
 static const struct exynos5_usbdrd_phy_tuning *exynos990_tunes[PTS_MAX] = {
 	[PTS_UTMI_POSTINIT] = exynos990_tunes_utmi_postinit,
+};
+
+static const struct exynos5_usbdrd_phy_tuning exynos9820_tunes_pipe3_init[] = {
+	/* Exynos 9820 EVT1 USBDP Gen2 PMA + PCS init (CruelKernel/samsung-exynos9820) */
+	PHY_TUNING_ENTRY_PMA(0x0830, -1, 0x07),
+	PHY_TUNING_ENTRY_PMA(0x1830, -1, 0x07),
+	PHY_TUNING_ENTRY_PMA(0x085c, -1, 0x80),
+	PHY_TUNING_ENTRY_PMA(0x185c, -1, 0x80),
+	PHY_TUNING_ENTRY_PMA(0x1030, -1, 0x07),
+	PHY_TUNING_ENTRY_PMA(0x2030, -1, 0x07),
+	PHY_TUNING_ENTRY_PMA(0x105c, -1, 0x80),
+	PHY_TUNING_ENTRY_PMA(0x205c, -1, 0x80),
+	PHY_TUNING_ENTRY_PMA(0x0228, -1, 0x38),
+	PHY_TUNING_ENTRY_PMA(0x0104, -1, 0x44),
+	PHY_TUNING_ENTRY_PMA(0x0248, -1, 0x44),
+	PHY_TUNING_ENTRY_PMA(0x038c, 0x0e, 0x02),
+	PHY_TUNING_ENTRY_PMA(0x0878, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x1878, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x09a4, -1, 0x07),
+	PHY_TUNING_ENTRY_PMA(0x19a4, -1, 0x07),
+	PHY_TUNING_ENTRY_PMA(0x09a8, -1, 0x22),
+	PHY_TUNING_ENTRY_PMA(0x19a8, -1, 0x22),
+	PHY_TUNING_ENTRY_PMA(0x0994, -1, 0x12),
+	PHY_TUNING_ENTRY_PMA(0x1994, -1, 0x12),
+	PHY_TUNING_ENTRY_PMA(0x0998, -1, 0x12),
+	PHY_TUNING_ENTRY_PMA(0x1998, -1, 0x12),
+	PHY_TUNING_ENTRY_PMA(0x099c, -1, 0x48),
+	PHY_TUNING_ENTRY_PMA(0x199c, -1, 0x48),
+	PHY_TUNING_ENTRY_PMA(0x0898, -1, 0x77),
+	PHY_TUNING_ENTRY_PMA(0x1898, -1, 0x77),
+	PHY_TUNING_ENTRY_PMA(0x0054, -1, 0x01),
+	PHY_TUNING_ENTRY_PMA(0x00e0, -1, 0x38),
+	PHY_TUNING_ENTRY_PMA(0x0060, -1, 0x24),
+	PHY_TUNING_ENTRY_PMA(0x0064, -1, 0x77),
+	PHY_TUNING_ENTRY_PMA(0x0070, -1, 0x76),
+	/* beyond2lte usb_ss_tune common parameters */
+	PHY_TUNING_ENTRY_PMA(0x09b8, 0xf0, 0x40),
+	PHY_TUNING_ENTRY_PMA(0x19b8, 0xf0, 0x40),
+	PHY_TUNING_ENTRY_PMA(0x09c0, 0x0e, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x19c0, 0x0e, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x0904, 0x78, 0x70),
+	PHY_TUNING_ENTRY_PMA(0x1904, 0x78, 0x70),
+	PHY_TUNING_ENTRY_PMA(0x0c44, 0x1f, 0x06),
+	PHY_TUNING_ENTRY_PMA(0x1c44, 0x1f, 0x06),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x08),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x08),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x18),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x18),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x0c48, 0x1f, 0x06),
+	PHY_TUNING_ENTRY_PMA(0x1c48, 0x1f, 0x06),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x08),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x08),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x18),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x18),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x0c30, 0x1f, 0x0e),
+	PHY_TUNING_ENTRY_PMA(0x1c30, 0x1f, 0x0e),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x08),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x08),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x18),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x18),
+	PHY_TUNING_ENTRY_PMA(0x0a34, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x1a34, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x09e8, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x19e8, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x09ec, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x19ec, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x09f0, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x19f0, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x09f4, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x19f4, 0xff, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0af4, 0x1f, 0x1b),
+	PHY_TUNING_ENTRY_PMA(0x1af4, 0x1f, 0x1b),
+	PHY_TUNING_ENTRY_PMA(0x1010, 0x3f, 0x2b),
+	PHY_TUNING_ENTRY_PMA(0x2010, 0x3f, 0x2b),
+	PHY_TUNING_ENTRY_PMA(0x1014, 0x1f, 0x15),
+	PHY_TUNING_ENTRY_PMA(0x2014, 0x1f, 0x15),
+	PHY_TUNING_ENTRY_PMA(0x1018, 0x7c, 0x4c),
+	PHY_TUNING_ENTRY_PMA(0x2018, 0x7c, 0x4c),
+	PHY_TUNING_ENTRY_PMA(0x101c, 0xe0, 0xe0),
+	PHY_TUNING_ENTRY_PMA(0x201c, 0xe0, 0xe0),
+	PHY_TUNING_ENTRY_PMA(0x041c, 0x07, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0420, 0x07, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1080, 0xf0, 0x30),
+	PHY_TUNING_ENTRY_PMA(0x2080, 0xf0, 0x30),
+	PHY_TUNING_ENTRY_PMA(0x1080, 0x0f, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x2080, 0x0f, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x0310, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0308, -1, 0x00),
+	PHY_TUNING_ENTRY_PCS(EXYNOS9_PCS_EBUF_PARAM,
+			     EBUF_PARAM_SKP_REMOVE_TH_EMPTY_MODE | 0x3f, 0x01),
+	PHY_TUNING_ENTRY_PCS(0x0318, BIT(17), BIT(17)),
+	PHY_TUNING_ENTRY_PCS(EXYNOS9_PCS_BACK_END_MODE_VEC,
+			     BACK_END_MODE_VEC_DISABLE_DATA_MASK, 0x00),
+	PHY_TUNING_ENTRY_PCS(EXYNOS9_PCS_OUT_VEC_2, PCS_OUT_VEC_B4_DYNAMIC,
+			     PCS_OUT_VEC_B4_SEL_OUT),
+	PHY_TUNING_ENTRY_PCS(EXYNOS9_PCS_OUT_VEC_3,
+			     PCS_OUT_VEC_B7_DYNAMIC, PCS_OUT_VEC_B7_SEL_OUT),
+	PHY_TUNING_ENTRY_PMA(0x0a98, 0xf0, 0x20),
+	PHY_TUNING_ENTRY_PMA(0x1a98, 0xf0, 0x20),
+	PHY_TUNING_ENTRY_LAST
+};
+
+static const struct exynos5_usbdrd_phy_tuning *exynos9820_tunes[PTS_MAX] = {
+	[PTS_UTMI_POSTINIT] = exynos990_tunes_utmi_postinit,
+	[PTS_PIPE3_INIT] = exynos9820_tunes_pipe3_init,
+};
+
+static const char * const exynos9820_clk_names[] = {
+	"phy", "ctrl_aclk", "scl_pclk", "pcs_pclk",
+};
+
+static const struct exynos5_usbdrd_phy_drvdata exynos9820_usbdrd_phy = {
+	.phy_cfg			= phy_cfg_exynos9820,
+	.phy_tunes			= exynos9820_tunes,
+	.phy_ops			= &exynos9820_usbdrd_phy_ops,
+	.pmu_offset_usbdrd0_phy		= EXYNOS990_PHY_CTRL_USB20,
+	.pmu_offset_usbdrd0_phy_ss	= EXYNOS5_USBDRD_PHY_CONTROL,
+	.clk_names			= exynos9820_clk_names,
+	.n_clks				= ARRAY_SIZE(exynos9820_clk_names),
+	.core_clk_names			= exynos5_core_clk_names,
+	.n_core_clks			= ARRAY_SIZE(exynos5_core_clk_names),
+	.regulator_names		= exynos5_regulator_names,
+	.n_regulators			= ARRAY_SIZE(exynos5_regulator_names),
 };
 
 static const struct exynos5_usbdrd_phy_drvdata exynos990_usbdrd_phy = {
@@ -2947,6 +3324,9 @@ static const struct of_device_id exynos5_usbdrd_phy_of_match[] = {
 	}, {
 		.compatible = "samsung,exynos850-usbdrd-phy",
 		.data = &exynos850_usbdrd_phy
+	}, {
+		.compatible = "samsung,exynos9820-usbdrd-phy",
+		.data = &exynos9820_usbdrd_phy
 	}, {
 		.compatible = "samsung,exynos990-usbdrd-phy",
 		.data = &exynos990_usbdrd_phy
