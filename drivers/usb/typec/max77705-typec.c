@@ -1346,8 +1346,7 @@ static void max77705_usbc_work(struct work_struct *work)
 	 */
 	if (!any || overflow || resync) {
 		memset(&ev, 0, sizeof(ev));
-		if (resync)
-			ev.pd = MAX77705_PD_DATAROLE | MAX77705_PD_PSRDY;
+		ev.pd = MAX77705_PD_DATAROLE | MAX77705_PD_PSRDY;
 		max77705_usbc_handle_ev(u, &ev);
 	}
 

@@ -1076,9 +1076,15 @@
 			usbdrd_dwc3: usb@0 {
 				compatible = "snps,dwc3";
 				reg = <0x0 0x10000>;
+				clocks = <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USB31DRD_REF_CLK_40>;
+				clock-names = "ref";
 				interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>;
 				phys = <&usbdrd_phy 0>;
 				phy-names = "usb2-phy";
+				snps,quirk-frame-length-adjustment = <0x20>;
+				snps,has-lpm-erratum;
+				snps,dis-u2-freeclk-exists-quirk;
+				snps,dis_u2_susphy_quirk;
 			};
 		};
 
