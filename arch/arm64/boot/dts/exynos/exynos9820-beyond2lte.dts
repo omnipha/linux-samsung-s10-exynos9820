@@ -1949,3 +1949,7 @@
 &mfc {
 	status = "okay";
 };
+
+&trng {
+	status = "okay";
+};
