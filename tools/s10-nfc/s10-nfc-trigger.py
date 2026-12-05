@@ -90,7 +90,18 @@ def log(msg):
 
 
 def ensure_clkout_module():
-    """Ensure s10-nfc-clkout kernel module is loaded and PMU 0xa0c is enabled."""
+    """Ensure PMU 0xa0c (CLKOUT1 / OSC_NFC) is enabled via CCF or s10-nfc-clkout."""
+    ccf_enable_count = "/sys/kernel/debug/clk/clkout1/clk_enable_count"
+    if os.path.exists(ccf_enable_count):
+        try:
+            with open(ccf_enable_count, "r") as f:
+                cnt = int(f.read().strip())
+            if cnt > 0:
+                log(f"CCF clkout1 already active (clk_enable_count={cnt}); skipping s10-nfc-clkout")
+                return
+        except Exception:
+            pass
+
     mod_path = "/sys/module/s10_nfc_clkout"
     if not os.path.exists(mod_path):
         log("s10_nfc_clkout module not loaded; attempting to load...")
