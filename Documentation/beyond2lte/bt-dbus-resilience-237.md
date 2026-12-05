@@ -62,6 +62,9 @@ observed on `mb007`) or **in-tree** (verified in repository source).
   - `bluetoothctl --timeout 4 scan on` actively discovered nearby BLE devices.
   - `NetworkManager`, `wpa_supplicant`, and `bluetooth` all returned `active`;
     `wlan0` stayed `UP` with `0%` gateway ping loss (`2/2` packets).
-- Pending after reboot: verify `Pairable: yes` and `s10-bt-health` `exit_code=0`
-  directly after cold boot on promoted default `7.2.0-rc2-g74e51ba6be8e`
-  (`pmos-s10-prod-74e51ba6b.conf`).
+- **Cold-boot verification on promoted default `7.2.0-rc2-g74e51ba6be8e` (`pmos-s10-prod-74e51ba6b.conf`)**:
+  - `beyond2lte-bt-setup.service` (`ExecStartPre=/usr/local/sbin/s10-bt-bluez-config` + `ExecStart=/usr/local/sbin/s10-bt-setup-boot`) exited `0/SUCCESS`; `bluetooth.service` started with `/etc/systemd/system/bluetooth.service.d/10-s10-dbus-resilience.conf` active (`running`).
+  - `bluetoothctl show`: `Powered: yes`, `PowerState: on`, `Pairable: yes`.
+  - `s10-bt-health`: `adapter_present=yes`, `powered=yes`, `power_state=on`, `pairable=yes`, `address_type=public`, `bdaddr_class=valid-unicast-global`, `bdaddr_is_default=no`, `matches_target=yes`, `powered_flips=0`, `status=healthy`, `exit_code=0`.
+  - `bluetoothctl --timeout 4 scan on` discovered nearby BLE devices cleanly.
+  - Companion cold-boot checks: `mb007-audio-route.service` `0/SUCCESS` (`S10` and `S10Mic` present, capture-only `arecord` `48,000` frames with `ch0_rms=52.60`, `ch1_rms=86.48`, no playback), `wlan0` `UP` (`0%` gateway ping loss), `/sys/fs/pstore` empty.
