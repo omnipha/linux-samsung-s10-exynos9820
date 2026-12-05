@@ -2810,6 +2810,22 @@ pl330_prep_dma_memcpy(struct dma_chan *chan, dma_addr_t dst,
 	if (burst * 8 < pl330->pcfg.data_bus_width)
 		desc->rqcfg.brst_len = 1;
 
+	/*
+	 * Avoid starting a multi-beat burst at an address not aligned to the
+	 * burst footprint (burst * brst_len); Exynos9820 PDMA0 drops beats
+	 * when src or dst is unaligned to a multi-beat burst.
+	 */
+	if (desc->rqcfg.brst_len > 1) {
+		if (desc->rqcfg.brst_len & (desc->rqcfg.brst_len - 1)) {
+			if ((src | dst) % (burst * desc->rqcfg.brst_len))
+				desc->rqcfg.brst_len = 1;
+		} else {
+			while (desc->rqcfg.brst_len > 1 &&
+			       ((src | dst) & (burst * desc->rqcfg.brst_len - 1)))
+				desc->rqcfg.brst_len /= 2;
+		}
+	}
+
 	desc->bytes_requested = len;
 
 	return &desc->txd;
