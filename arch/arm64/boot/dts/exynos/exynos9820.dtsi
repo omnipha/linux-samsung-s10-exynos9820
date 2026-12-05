@@ -1330,6 +1330,9 @@
 				     "samsung,exynos7-pmu",
 				     "syscon";
 			reg = <0x15860000 0x10000>;
+			#clock-cells = <1>;
+			clock-names = "clkout0";
+			clocks = <&oscclk>;
 
 			google,pmu-intr-gen-syscon = <&pmu_intr_gen>;
 
