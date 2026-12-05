@@ -9,6 +9,7 @@
 #include "exynos9820-common.dtsi"
 #include <dt-bindings/clock/exynos9820.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/usb/pd.h>
 
 / {
 	model = "Samsung Galaxy S10 (SM-G973F)";
@@ -71,9 +72,52 @@
 	status = "okay";
 };
 
+&usbdrd_phy {
+	orientation-switch;
+
+	port {
+		usbdrd_phy_orien_sw: endpoint {
+			remote-endpoint = <&usbc_orien_sw>;
+		};
+	};
+};
+
 &usbdrd_dwc3 {
-	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	phys = <&usbdrd_phy 0>, <&usbdrd_phy 1>;
+	phy-names = "usb2-phy", "usb3-phy";
+	maximum-speed = "super-speed-plus";
+	snps,dis_u3_susphy_quirk;
+};
+
+&max77705_muic {
+	compatible = "maxim,max77705-usbc";
+	interrupt-parent = <&max77705>;
+	interrupts = <3>;
+	maxim,charger = <&max77705_charger>;
+	vbus-supply = <&max77705_otg_vbus>;
+
+	connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+			     PDO_FIXED_HIGHER_CAP | PDO_FIXED_USB_COMM |
+			     PDO_FIXED_DATA_SWAP)
+			     PDO_FIXED(9000, 2000, 0)>;
+		op-sink-microwatt = <15000000>;
+		usb-role-switch = <&usbdrd_dwc3>;
+
+		port {
+			usbc_orien_sw: endpoint {
+				remote-endpoint = <&usbdrd_phy_orien_sw>;
+			};
+		};
+	};
 };
 
 &pcie_wifi {
