@@ -19,6 +19,7 @@
 #include <linux/delay.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
+#include <linux/smp.h>
 
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/soc/samsung/exynos-pmu.h>
@@ -223,11 +224,6 @@ static int exynos_cpu_pmu_online(void)
 
 	raw_spin_lock(&pmu_context->cpupm_lock);
 
-	if (pmu_context->sys_inreboot) {
-		raw_spin_unlock(&pmu_context->cpupm_lock);
-		return NOTIFY_OK;
-	}
-
 	cpu = smp_processor_id();
 	if (!test_and_clear_bit(cpu, pmu_context->cpuidle_prepared)) {
 		raw_spin_unlock(&pmu_context->cpupm_lock);
@@ -373,6 +369,11 @@ static int exynos_cpupm_reboot_notifier(struct notifier_block *nb,
 		raw_spin_lock_irqsave(&pmu_context->cpupm_lock, flags);
 		pmu_context->sys_inreboot = true;
 		raw_spin_unlock_irqrestore(&pmu_context->cpupm_lock, flags);
+		/*
+		 * Wake any CPU already in C2 so exynos_cpu_pmu_online()
+		 * restores its PMU state before cpufreq/device shutdown.
+		 */
+		kick_all_cpus_sync();
 		break;
 	}
 
