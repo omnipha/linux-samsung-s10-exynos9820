@@ -48,14 +48,15 @@ config MAX30100
 	  module will be called max30100.
 
 config MAX30102
-	tristate "MAX30102 heart rate and pulse oximeter sensor"
+	tristate "MAX30102/MAX86915 heart rate and pulse oximeter sensor"
 	depends on I2C
 	select REGMAP_I2C
 	select IIO_BUFFER
 	select IIO_KFIFO_BUF
 	help
 	  Say Y here to build I2C interface support for the Maxim
-	  MAX30102 heart rate, and pulse oximeter sensor.
+	  MAX30102/MAX30105/MAX86915 heart rate, pulse oximeter, and
+	  optical particle/bio sensor.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called max30102.

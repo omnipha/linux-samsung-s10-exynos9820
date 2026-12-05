@@ -345,6 +345,20 @@
 		samsung,pin-drv = <3>;
 	};
 
+	hrm_irq: hrm-irq-pins {
+		samsung,pins = "gpp3-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <3>;
+	};
+
+	hrm_boost_en: hrm-boost-en-pins {
+		samsung,pins = "gpg0-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
 	ssp_gps_pwr_en_pins: ssp-gps-pwr-en-pins {
 		samsung,pins = "gpg0-2";
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
@@ -1411,6 +1425,21 @@
 			pinctrl-names = "default";
 			pinctrl-0 = <&nfc_en &nfc_firm &nfc_irq &nfc_clkreq>;
 			vdd-supply = <&ldo22m>;
+		};
+
+		max86915: sensor@57 {
+			compatible = "maxim,max86915";
+			reg = <0x57>;
+			interrupt-parent = <&gpp3>;
+			interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&hrm_irq &hrm_boost_en>;
+			vdd-supply = <&ldo22m>;
+			led-boost-gpios = <&gpg0 7 GPIO_ACTIVE_HIGH>;
+			maxim,ir-led-current-microamp = <14000>;
+			maxim,red-led-current-microamp = <14000>;
+			maxim,green-led-current-microamp = <7000>;
+			maxim,blue-led-current-microamp = <7000>;
 		};
 	};
 };

@@ -15,6 +15,7 @@ properties:
       - enum:
           - maxim,max30102
           - maxim,max30105
+          - maxim,max86915
       - items:
           - const: maxim,max30101
           - const: maxim,max30105
@@ -41,6 +42,18 @@ properties:
     minimum: 0
     maximum: 50800
 
+  maxim,blue-led-current-microamp:
+    description: Blue LED current (MAX86915). Each step is approximately 200 microamps.
+    minimum: 0
+    maximum: 50800
+
+  vdd-supply:
+    description: Optional 1.8V digital/I2C regulator supply.
+
+  led-boost-gpios:
+    maxItems: 1
+    description: Optional GPIO enabling the LED boost converter.
+
 allOf:
   - if:
       properties:
@@ -50,6 +63,15 @@ allOf:
     then:
       properties:
         maxim,green-led-current-microamp: false
+        maxim,blue-led-current-microamp: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: maxim,max30105
+    then:
+      properties:
+        maxim,blue-led-current-microamp: false
 
 additionalProperties: false
 
