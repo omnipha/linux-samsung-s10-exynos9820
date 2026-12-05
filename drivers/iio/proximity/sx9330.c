@@ -545,6 +545,8 @@ static int sx9330_probe(struct i2c_client *client)
 	ret = devm_regulator_get_enable_optional(dev, "vdd");
 	if (ret < 0 && ret != -ENODEV)
 		return dev_err_probe(dev, ret, "failed to enable vdd supply\n");
+	if (!ret)
+		msleep(20);
 
 	data->regmap = devm_regmap_init_i2c(client, &sx9330_regmap_config);
 	if (IS_ERR(data->regmap))

@@ -860,6 +860,12 @@
 						regulator-min-microvolt = <2800000>;
 						regulator-max-microvolt = <2800000>;
 					};
+
+					s2mpb02_ldo17: s2mpb02-ldo17 {
+						regulator-name = "VDD_GRIP_3P3";
+						regulator-min-microvolt = <2800000>;
+						regulator-max-microvolt = <3000000>;
+					};
 				};
 			};
 		};
@@ -1462,6 +1468,7 @@
 		sx9330: proximity@28 {
 			compatible = "semtech,sx9330";
 			reg = <0x28>;
+			vdd-supply = <&s2mpb02_ldo17>;
 			interrupt-parent = <&gpa3>;
 			interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
 			pinctrl-names = "default";

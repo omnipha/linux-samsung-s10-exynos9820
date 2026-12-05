@@ -157,6 +157,7 @@ static const struct regulator_desc pb02_secondary_desc[] = {
 	PB02_LDO(14, 25000),
 	PB02_LDO(15, 25000),
 	PB02_LDO(16, 25000),
+	PB02_LDO(17, 25000),
 };
 
 struct pb02 {
