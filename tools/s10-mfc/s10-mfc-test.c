@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * V4L2 stateful M2M encode + decode verification for Exynos9820 MFCv13
- * (/dev/video5 encoder, /dev/video4 decoder).
+ * (auto-discovers s5p-mfc-dec and s5p-mfc-enc, or takes [dec_dev enc_dev]).
  */
 
 #include <errno.h>
@@ -564,11 +564,48 @@ static int run_codec_case(const char *enc_dev, const char *dec_dev,
 	return rc;
 }
 
+static int find_mfc_dev(const char *card_name, char *buf, size_t len)
+{
+	for (int i = 0; i < 32; i++) {
+		char path[32];
+		struct v4l2_capability cap = { 0 };
+		int fd, rc;
+
+		snprintf(path, sizeof(path), "/dev/video%d", i);
+		fd = open(path, O_RDWR | O_NONBLOCK);
+		if (fd < 0)
+			continue;
+		rc = xioctl(fd, VIDIOC_QUERYCAP, &cap);
+		close(fd);
+		if (rc == 0 && strcmp((const char *)cap.card, card_name) == 0) {
+			snprintf(buf, len, "%s", path);
+			return 0;
+		}
+	}
+	return -1;
+}
+
 int main(int argc, char **argv)
 {
-	const char *dec_dev = argc > 1 ? argv[1] : "/dev/video4";
-	const char *enc_dev = argc > 2 ? argv[2] : "/dev/video5";
+	char dec_buf[32], enc_buf[32];
+	const char *dec_dev = argc > 1 ? argv[1] : NULL;
+	const char *enc_dev = argc > 2 ? argv[2] : NULL;
 	int rc = 0;
+
+	if (!dec_dev) {
+		if (find_mfc_dev("s5p-mfc-dec", dec_buf, sizeof(dec_buf)) < 0) {
+			fprintf(stderr, "s5p-mfc-dec not found in /dev/video*\n");
+			return 1;
+		}
+		dec_dev = dec_buf;
+	}
+	if (!enc_dev) {
+		if (find_mfc_dev("s5p-mfc-enc", enc_buf, sizeof(enc_buf)) < 0) {
+			fprintf(stderr, "s5p-mfc-enc not found in /dev/video*\n");
+			return 1;
+		}
+		enc_dev = enc_buf;
+	}
 
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
 			     "H264", 128, 128, 4);
