@@ -22,6 +22,13 @@ for full measurements, kernel/DT background, and stock evidence.
   `btbcm_set_bdaddr()` / HCI `0xFC01`).
 - `s10-bt-setup-boot.sh` — bounded boot wrapper with one 90 s delayed retry for
   transient MGMT index unavailability (`TimeoutStartSec=1170`).
+- `s10-bt-bluez-config.sh` — idempotent BlueZ `main.conf` helper enabling
+  `AlwaysPairable = true` and `PairableTimeout = 0` under `[General]` so
+  `Pairable: yes` persists across cold boots and `bluetoothd` restarts (#237).
+- `bluetooth-dbus-resilience.conf` — `bluetooth.service.d/10-s10-dbus-resilience.conf`
+  drop-in (`BindsTo=dbus.service`, `After=dbus.service`, `Restart=always`,
+  `RestartSec=3s`) so `bluetoothd` recovers automatically when `dbus-broker`
+  restarts (#237).
 - `s10-bt-pairing.py` — redacted BlueZ D-Bus read-only status check, non-audio
   peripheral pairing helper (keyboard/mouse/HID only; audio profiles refused),
   and post-reboot `verify-reconnect` persistence check (Phase 3).

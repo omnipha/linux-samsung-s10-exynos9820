@@ -15,6 +15,7 @@ RemainAfterExit=yes
 # the boot wrapper allows at most one 90 s delayed retry and enforces its own
 # 1140 s wall-clock budget (S10_BT_TOTAL_BUDGET), so stay above that.
 TimeoutStartSec=1170
+ExecStartPre=-/usr/local/sbin/s10-bt-bluez-config
 ExecStart=/usr/local/sbin/s10-bt-setup-boot
 
 [Install]

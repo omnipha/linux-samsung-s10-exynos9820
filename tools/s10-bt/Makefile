@@ -23,6 +23,7 @@ check-health:
 install:
 	install -D -m 0755 s10-bt-setup.py $(DESTDIR)$(SBINDIR)/s10-bt-setup
 	install -D -m 0755 s10-bt-setup-boot.sh $(DESTDIR)$(SBINDIR)/s10-bt-setup-boot
+	install -D -m 0755 s10-bt-bluez-config.sh $(DESTDIR)$(SBINDIR)/s10-bt-bluez-config
 	install -D -m 0755 s10-bt-pairing.py $(DESTDIR)$(SBINDIR)/s10-bt-pairing
 	install -D -m 0755 s10-bt-health.py $(DESTDIR)$(SBINDIR)/s10-bt-health
 	install -D -m 0644 beyond2lte-bt-setup.service $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup.service
@@ -30,10 +31,15 @@ install:
 	install -D -m 0644 beyond2lte-bt-setup-retry.timer $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup-retry.timer
 	install -D -m 0644 beyond2lte-bt-health.service $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.service
 	install -D -m 0644 beyond2lte-bt-health.timer $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.timer
+	install -D -m 0644 bluetooth-dbus-resilience.conf $(DESTDIR)$(SYSTEMD_UNITDIR)/bluetooth.service.d/10-s10-dbus-resilience.conf
+	@if [ -f "$(DESTDIR)/etc/bluetooth/main.conf" ]; then \
+		sh s10-bt-bluez-config.sh "$(DESTDIR)/etc/bluetooth/main.conf"; \
+	fi
 
 uninstall:
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-setup
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-setup-boot
+	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-bluez-config
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-pairing
 	rm -f $(DESTDIR)$(SBINDIR)/s10-bt-health
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup.service
@@ -41,3 +47,4 @@ uninstall:
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-setup-retry.timer
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.service
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/beyond2lte-bt-health.timer
+	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/bluetooth.service.d/10-s10-dbus-resilience.conf
