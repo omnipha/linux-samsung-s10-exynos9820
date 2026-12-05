@@ -29,6 +29,7 @@ properties:
               - samsung,exynos8895-chipid
               - samsung,exynos9610-chipid
               - samsung,exynos9810-chipid
+              - samsung,exynos9820-chipid
               - samsung,exynos990-chipid
               - samsung,exynosautov9-chipid
               - samsung,exynosautov920-chipid
