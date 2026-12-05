@@ -1566,6 +1566,42 @@
 			status = "disabled";
 		};
 
+		usi_cmgp2_i2c: usi@15d500c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x15d500c0 0x20>;
+			ranges;
+
+			clock-names = "pclk",
+				      "ipclk";
+			clocks = <&cmu_cmgp CLK_GOUT_CMGP_I2C_CMGP2_PCLK>,
+				 <&cmu_cmgp CLK_GOUT_CMGP_I2C_CMGP2_IPCLK>;
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			samsung,sysreg = <&sysreg_cmgp 0x2024>;
+			status = "disabled";
+
+			hsi2c44: i2c@15d50000 {
+				compatible = "samsung,exynosautov9-hsi2c";
+				reg = <0x15d50000 0xc0>;
+
+				clock-names = "hsi2c",
+					      "hsi2c_pclk";
+				clocks = <&cmu_cmgp CLK_GOUT_CMGP_I2C_CMGP2_IPCLK>,
+					 <&cmu_cmgp CLK_GOUT_CMGP_I2C_CMGP2_PCLK>;
+
+				interrupts = <GIC_SPI 81 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-0 = <&hsi2c44_bus>;
+				pinctrl-names = "default";
+
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				status = "disabled";
+			};
+		};
+
 		usi_cmgp3: usi@15d600c0 {
 			compatible = "samsung,exynos850-usi";
 			reg = <0x15d600c0 0x20>;
