@@ -734,6 +734,14 @@
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
 	};
 
+	hsi2c37_bus: hsi2c37-bus-pins {
+		samsung,pins = "gph0-4", "gph0-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
 	hsi2c38_bus: hsi2c38-bus-pins {
 		samsung,pins = "gph0-6", "gph0-7";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;

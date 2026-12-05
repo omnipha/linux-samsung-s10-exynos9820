@@ -119,6 +119,18 @@ config NVMEM_S10_CAM_EEPROM
 
 	  This driver is a module named s10-cam-eeprom.
 
+config VIDEO_S10_OIS_MCU
+	tristate "Galaxy S10 STM32 OIS & variable aperture MCU"
+	depends on I2C && OF && PM && GPIOLIB && REGULATOR && PINCTRL
+	depends on m
+	select S10_CAM_BUS
+	help
+	  Driver for the Galaxy S10+ rear camera STM32 OIS and variable
+	  aperture MCU (0x51 on hsi2c37), exposing OIS stabilization modes,
+	  rear main f/1.5 <-> f/2.4 aperture control, and self-test diagnostics.
+
+	  This driver is a module named s10-ois-mcu.
+
 config REGULATOR_S10_S2MPB03
 	tristate "Samsung S2MPB03 camera regulator"
 	depends on I2C && OF && REGULATOR
