@@ -6,6 +6,7 @@
  * Copyright (C) 2012 ARM Ltd.
  */
 
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/export.h>
 #include <linux/errno.h>
@@ -193,9 +194,67 @@ static int __init early_mem(char *p)
 }
 early_param("mem", early_mem);
 
+#ifdef CONFIG_ARCH_EXYNOS
+#define EXYNOS9820_BL2_DRAM_INFO_PAGE	0x02038000ULL
+#define EXYNOS9820_BL2_DRAM_BYTES_OFF	0x848
+#define EXYNOS9820_12G_DRAM_BYTES	0x300000000ULL
+#define EXYNOS9820_8G_TOP		0xa00000000ULL
+#define EXYNOS9820_12G_TOP		0xb00000000ULL
+#define EXYNOS9820_12G_EL2_EARLYMEM	0xafc800000ULL
+#define EXYNOS9820_12G_EL2_EARLYMEM_SZ	0x003800000ULL
+
+/*
+ * Chiffathefox's Exynos 9820 U-Boot port (CONFIG_NR_DRAM_BANKS=6) drops
+ * S-Boot's 0xa00000000 and 0xa80000000 banks from its EFI memory map on
+ * 12 GiB models, and U-Boot does not forward S-Boot's dynamic el2_earlymem
+ * carveout. Restore the upper 4 GiB when BL2 SRAM reports 12 GiB and mark
+ * UH's 0xafc800000..0xb00000000 region no-map.
+ */
+static void __init exynos9820_fixup_high_dram(void)
+{
+	void __iomem *bl2;
+	u64 dram_bytes;
+	unsigned long root;
+
+	if (!efi_enabled(EFI_BOOT) || !initial_boot_params)
+		return;
+
+	root = of_get_flat_dt_root();
+	if (!of_flat_dt_is_compatible(root, "samsung,exynos9820"))
+		return;
+
+	if (memblock_end_of_DRAM() < 0x900000000ULL)
+		return;
+
+	bl2 = early_ioremap(EXYNOS9820_BL2_DRAM_INFO_PAGE, PAGE_SIZE);
+	if (!bl2)
+		return;
+
+	dram_bytes = readq(bl2 + EXYNOS9820_BL2_DRAM_BYTES_OFF);
+	early_iounmap(bl2, PAGE_SIZE);
+
+	if (dram_bytes != EXYNOS9820_12G_DRAM_BYTES)
+		return;
+
+	if (memblock_end_of_DRAM() <= EXYNOS9820_8G_TOP)
+		memblock_add(EXYNOS9820_8G_TOP,
+			     EXYNOS9820_12G_TOP - EXYNOS9820_8G_TOP);
+
+	memblock_mark_nomap(EXYNOS9820_12G_EL2_EARLYMEM,
+			    EXYNOS9820_12G_EL2_EARLYMEM_SZ);
+	pr_info("exynos9820: enabled 12 GiB DRAM from BL2 (0xa00000000-0x%llx, el2_earlymem nomap 0x%llx-0x%llx)\n",
+		EXYNOS9820_12G_TOP - 1, EXYNOS9820_12G_EL2_EARLYMEM,
+		EXYNOS9820_12G_EL2_EARLYMEM + EXYNOS9820_12G_EL2_EARLYMEM_SZ - 1);
+}
+#else
+static inline void exynos9820_fixup_high_dram(void) { }
+#endif
+
 void __init arm64_memblock_init(void)
 {
 	s64 linear_region_size = PAGE_END - _PAGE_OFFSET(vabits_actual);
+
+	exynos9820_fixup_high_dram();
 
 	/*
 	 * Corner case: 52-bit VA capable systems running KVM in nVHE mode may
