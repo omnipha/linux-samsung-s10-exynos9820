@@ -337,7 +337,7 @@ static void csis_phy_configure(struct csis *c, u32 speed)
 	phy_bits(regs + 0x0010, 8, 2, clk_div);
 	writel(0x00000600, regs + 0x0014);
 	writel(0x00000301, regs + 0x0030);
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < min_t(unsigned int, c->lanes, 4); i++) {
 		void __iomem *l = regs + i * 0x100;
 
 		writel(0x00000001, l + 0x0100);	/* SD_GNR_CON0 */

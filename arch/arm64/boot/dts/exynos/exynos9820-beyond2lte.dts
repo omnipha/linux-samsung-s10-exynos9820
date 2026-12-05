@@ -101,6 +101,18 @@
 			};
 
 			/* Front depth sensor (S5K4HA) shares 108d0000.i2c with S5K3M3 */
+			ldo23m: ldo23m {
+				regulator-name = "VDDD_1.2V_FRONTSUB";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			ldo24m: ldo24m {
+				regulator-name = "VDDA_2.8V_FRONTSUB";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
 			ldo25m: ldo25m {
 				regulator-name = "VDDIO_1.8V_FRONTSUB";
 				regulator-min-microvolt = <1800000>;
@@ -530,6 +542,9 @@
 		reg = <0x1a24300c 0x4>;
 		#clock-cells = <0>;
 		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
+		pinctrl-names = "default", "active";
+		pinctrl-0 = <&s10_mclk1_idle>;
+		pinctrl-1 = <&s10_mclk1_active>;
 	};
 
 	camera_clock_cis3: camera-clock@1a243014 {
@@ -652,6 +667,42 @@
 					reg = <1>;
 					remote-endpoint = <&s5k3j1_ep>;
 					data-lanes = <1 2 3 4>;
+				};
+			};
+		};
+	};
+
+	camera_csis4: camera-csis@17090000 {
+		compatible = "samsung,exynos9820-csis";
+		reg = <0x17090000 0x1000>,
+		      <0x170e0000 0x100>,
+		      <0x17020500 0x4>,
+		      <0x19163600 0x300>,
+		      <0x170d0000 0x500>;
+		reg-names = "csis", "dma-top", "phy-reset", "phy", "dma";
+		interrupts = <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 318 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "csis", "dma";
+		samsung,pmu-syscon = <&pmu_system_controller>;
+		samsung,pmu-phy-offset = <0x730>;
+		samsung,phy-reset-bit = <4>;
+		power-domains = <&pd_isppre>;
+		clock-names = "csis", "dma", "mmu", "bus";
+		clocks = <&camera_clock_isppre 8>,
+			 <&camera_clock_isppre 4>,
+			 <&camera_clock_isppre 5>,
+			 <&cmu_top CLK_DOUT_CMU_ISPPRE_BUS>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				csis4_ep: endpoint {
+					remote-endpoint = <&s5k4ha_ep>;
+					data-lanes = <1 2>;
 				};
 			};
 		};
@@ -1035,8 +1086,8 @@
 			 <&cmu_peric1 CLK_GOUT_PERIC1_I2C_CAM2_PCLK>;
 		interrupts = <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH>;
 		pinctrl-names = "default", "camera-on";
-		pinctrl-0 = <&s10_front_i2c_idle &s10_mclk1_idle>;
-		pinctrl-1 = <&s10_front_i2c_active &s10_mclk1_active>;
+		pinctrl-0 = <&s10_front_i2c_idle>;
+		pinctrl-1 = <&s10_front_i2c_active>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 		clock-frequency = <100000>;
@@ -1110,6 +1161,29 @@
 					remote-endpoint = <&csis2_tele_ep>;
 					data-lanes = <1 2 3 4>;
 					link-frequencies = /bits/ 64 <598000000>;
+				};
+			};
+		};
+
+		s5k4ha: sensor@10 {
+			compatible = "samsung,s5k4ha";
+			reg = <0x10>;
+			reset-gpios = <&gpg2 3 GPIO_ACTIVE_LOW>;
+			clocks = <&camera_clock_cis1>;
+			clock-names = "mclk";
+			dvdd-supply = <&ldo23m>;
+			avdd-supply = <&ldo24m>;
+			iovdd-supply = <&ldo25m>;
+			/* Keep S5K3M3 I/O powered while sharing 108d0000.i2c */
+			shared-io-supply = <&s2mpb02_ldo7>;
+			orientation = <0>;
+			rotation = <90>;
+
+			port {
+				s5k4ha_ep: endpoint {
+					remote-endpoint = <&csis4_ep>;
+					data-lanes = <1 2>;
+					link-frequencies = /bits/ 64 <488500000>;
 				};
 			};
 		};
