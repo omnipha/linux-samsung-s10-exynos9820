@@ -584,6 +584,15 @@ config S3C2410_WATCHDOG
 	  The driver can be built as a module by choosing M, and will
 	  be called s3c2410_wdt.
 
+config S3C2410_WATCHDOG_ATBOOT
+	bool "Start S3C2410/Exynos watchdog at boot time"
+	depends on S3C2410_WATCHDOG=y
+	help
+	  Say Y here to arm the watchdog timer automatically when the
+	  driver probes during boot (equivalent to s3c2410_wdt.tmr_atboot=1).
+	  Requires CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y so the kernel feeds
+	  the watchdog until userspace opens /dev/watchdog.
+
 config SA1100_WATCHDOG
 	tristate "SA1100/PXA2xx watchdog"
 	depends on ARCH_SA1100 || ARCH_PXA || COMPILE_TEST
