@@ -96,6 +96,7 @@ enum max86915_led_idx {
 
 #define MAX30102_REG_SPO2_CONFIG		0x0a
 #define MAX30102_REG_SPO2_CONFIG_PULSE_411_US	0x03
+#define MAX86915_REG_SPO2_CONFIG_PULSE_120_US	0x01
 #define MAX30102_REG_SPO2_CONFIG_SR_400HZ	0x03
 #define MAX30102_REG_SPO2_CONFIG_SR_MASK	0x07
 #define MAX30102_REG_SPO2_CONFIG_SR_MASK_SHIFT	2
@@ -112,6 +113,8 @@ enum max86915_led_idx {
 #define MAX86915_REG_GREEN_LED_CONFIG		0x0e
 #define MAX86915_REG_BLUE_LED_CONFIG		0x0f
 #define MAX86915_REG_LED_RANGE			0x11
+#define MAX86915_REG_LED_SEQ_1			0x13
+#define MAX86915_REG_LED_SEQ_2			0x14
 #define MAX86915_SAMPLE_MASK			GENMASK(18, 0)
 
 #define MAX30102_REG_TEMP_CONFIG		0x21
@@ -274,12 +277,12 @@ static int max86915_program_slots(struct max30102_data *data, unsigned long mask
 	if (!idx)
 		return -EINVAL;
 
-	ret = regmap_write(data->regmap, MAX30102_REG_MODE_CONTROL_SLOT21,
+	ret = regmap_write(data->regmap, MAX86915_REG_LED_SEQ_1,
 			   MAX30102_MODE_CONTROL_LED_SLOTS(slots[1], slots[0]));
 	if (ret)
 		return ret;
 
-	return regmap_write(data->regmap, MAX30102_REG_MODE_CONTROL_SLOT43,
+	return regmap_write(data->regmap, MAX86915_REG_LED_SEQ_2,
 			    MAX30102_MODE_CONTROL_LED_SLOTS(slots[3], slots[2]));
 }
 
@@ -407,6 +410,9 @@ static int max30102_read_measurement(struct max30102_data *data,
 					    MAX30102_REG_FIFO_DATA_BYTES,
 					    buffer);
 
+	if (ret != measurements * MAX30102_REG_FIFO_DATA_BYTES)
+		return ret < 0 ? ret : -EIO;
+
 	switch (measurements) {
 	case 4:
 		MAX30102_COPY_DATA(3);
@@ -424,8 +430,15 @@ static int max30102_read_measurement(struct max30102_data *data,
 		return -EINVAL;
 	}
 
-	return (ret == measurements * MAX30102_REG_FIFO_DATA_BYTES) ?
-	       0 : -EINVAL;
+	if (data->chip_id == max86915) {
+		unsigned int i;
+
+		for (i = 0; i < measurements; i++)
+			data->processed_buffer[i] &=
+				cpu_to_be32(MAX86915_SAMPLE_MASK << 8);
+	}
+
+	return 0;
 }
 
 static irqreturn_t max30102_interrupt_handler(int irq, void *private)
@@ -594,13 +607,13 @@ static int max30102_chip_init(struct max30102_data *data)
 		if (ret)
 			return ret;
 
-		/* 32 uA full-scale ADC range, 400 Hz, 420 us (19-bit) */
+		/* 32 uA full-scale ADC range, 400 Hz, 120 us (19-bit) */
 		ret = regmap_write(data->regmap, MAX30102_REG_SPO2_CONFIG,
 				   (MAX86915_REG_SPO2_CONFIG_ADC_32UA <<
 				    MAX30102_REG_SPO2_CONFIG_ADC_MASK_SHIFT) |
 				   (MAX30102_REG_SPO2_CONFIG_SR_400HZ <<
 				    MAX30102_REG_SPO2_CONFIG_SR_MASK_SHIFT) |
-				   MAX30102_REG_SPO2_CONFIG_PULSE_411_US);
+				   MAX86915_REG_SPO2_CONFIG_PULSE_120_US);
 		if (ret)
 			return ret;
 
@@ -703,7 +716,7 @@ out:
 static int max86915_read_single(struct max30102_data *data, int scan_index,
 				int *val)
 {
-	unsigned int status;
+	unsigned int wr_ptr;
 	u8 buf[3];
 	int ret, restore_ret;
 
@@ -727,9 +740,8 @@ static int max86915_read_single(struct max30102_data *data, int scan_index,
 	if (ret)
 		goto out_poweroff;
 
-	ret = regmap_read_poll_timeout(data->regmap, MAX30102_REG_INT_STATUS,
-				       status,
-				       status & MAX30102_REG_INT_STATUS_PPG_RDY,
+	ret = regmap_read_poll_timeout(data->regmap, MAX30102_REG_FIFO_WR_PTR,
+				       wr_ptr, wr_ptr & 0x1f,
 				       2000, 100000);
 	if (ret)
 		goto out_poweroff;
