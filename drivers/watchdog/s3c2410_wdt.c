@@ -28,6 +28,8 @@
 #include <linux/regmap.h>
 #include <linux/delay.h>
 #include <linux/math64.h>
+#include <linux/minmax.h>
+#include <linux/time64.h>
 
 #define S3C2410_WTCON		0x00
 #define S3C2410_WTDAT		0x04
@@ -577,18 +579,24 @@ static int s3c2410wdt_set_heartbeat(struct watchdog_device *wdd,
 {
 	struct s3c2410_wdt *wdt = watchdog_get_drvdata(wdd);
 	unsigned long freq = s3c2410wdt_get_freq(wdt);
+	unsigned int max_hw_timeout = wdd->max_hw_heartbeat_ms / MSEC_PER_SEC;
+	unsigned int hw_timeout = timeout;
 	unsigned long count;
 	unsigned int divisor = 1;
 	unsigned long wtcon;
+	unsigned long flags;
 
 	if (timeout < 1)
 		return -EINVAL;
 
-	freq = DIV_ROUND_UP(freq, 128);
-	count = timeout * freq;
+	if (max_hw_timeout && hw_timeout > max_hw_timeout)
+		hw_timeout = max_hw_timeout;
 
-	dev_dbg(wdt->dev, "Heartbeat: count=%lu, timeout=%d, freq=%lu\n",
-		count, timeout, freq);
+	freq = DIV_ROUND_UP(freq, 128);
+	count = hw_timeout * freq;
+
+	dev_dbg(wdt->dev, "Heartbeat: count=%lu, timeout=%u (hw=%u), freq=%lu\n",
+		count, timeout, hw_timeout, freq);
 
 	/* if the count is bigger than the watchdog register,
 	   then work out what we need to do (and if) we can
@@ -604,10 +612,12 @@ static int s3c2410wdt_set_heartbeat(struct watchdog_device *wdd,
 		}
 	}
 
-	dev_dbg(wdt->dev, "Heartbeat: timeout=%d, divisor=%d, count=%lu (%08lx)\n",
+	dev_dbg(wdt->dev, "Heartbeat: timeout=%u, divisor=%u, count=%lu (%08lx)\n",
 		timeout, divisor, count, DIV_ROUND_UP(count, divisor));
 
 	count = DIV_ROUND_UP(count, divisor);
+
+	spin_lock_irqsave(&wdt->lock, flags);
 	wdt->count = count;
 
 	/* update the pre-scaler */
@@ -616,9 +626,15 @@ static int s3c2410wdt_set_heartbeat(struct watchdog_device *wdd,
 	wtcon |= S3C2410_WTCON_PRESCALE(divisor-1);
 
 	writel(count, wdt->reg_base + S3C2410_WTDAT);
+	if (watchdog_active(wdd))
+		writel(count, wdt->reg_base + S3C2410_WTCNT);
 	writel(wtcon, wdt->reg_base + S3C2410_WTCON);
+	spin_unlock_irqrestore(&wdt->lock, flags);
 
-	wdd->timeout = (count * divisor) / freq;
+	if (hw_timeout == timeout)
+		wdd->timeout = (count * divisor) / freq;
+	else
+		wdd->timeout = timeout;
 
 	return 0;
 }
@@ -816,7 +832,9 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 		wdt->max_cnt = S3C2410_WTCNT_MAXCNT_16;
 
 	wdt->wdt_device.min_timeout = 1;
-	wdt->wdt_device.max_timeout = s3c2410wdt_max_timeout(wdt);
+	wdt->wdt_device.max_hw_heartbeat_ms =
+		min_t(u64, (u64)s3c2410wdt_max_timeout(wdt) * MSEC_PER_SEC,
+		      UINT_MAX);
 
 	watchdog_set_drvdata(&wdt->wdt_device, wdt);
 
@@ -893,6 +911,16 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 static void s3c2410wdt_shutdown(struct platform_device *dev)
 {
 	struct s3c2410_wdt *wdt = platform_get_drvdata(dev);
+
+	/*
+	 * Keep a reboot-guarding watchdog armed across device_shutdown() and
+	 * machine_restart() so a late shutdown hang resets the SoC.
+	 */
+	if (system_state == SYSTEM_RESTART &&
+	    watchdog_active(&wdt->wdt_device)) {
+		s3c2410wdt_keepalive(&wdt->wdt_device);
+		return;
+	}
 
 	s3c2410wdt_enable(wdt, false);
 	s3c2410wdt_stop(&wdt->wdt_device);
