@@ -366,37 +366,6 @@ static void psci_cpu_deinit_idle(int cpu)
 	psci_cpuidle_use_syscore = false;
 }
 
-/*
- * Keep states marked samsung,cpuidle-disabled-by-default registered in sysfs
- * so userspace can enable them after arming a watchdog.
- */
-static void psci_dt_disable_idle_states_by_default(struct cpuidle_driver *drv,
-						   unsigned int cpu)
-{
-	struct device_node *cpu_node __free(device_node) =
-			of_cpu_device_node_get(cpu);
-	struct device_node *state_node;
-	unsigned int dt_idx, state_idx = 1;
-
-	if (!cpu_node)
-		return;
-
-	for (dt_idx = 0; state_idx < drv->state_count; dt_idx++) {
-		state_node = of_get_cpu_state_node(cpu_node, dt_idx);
-		if (!state_node)
-			break;
-
-		if (of_device_is_available(state_node)) {
-			if (of_property_read_bool(state_node,
-						  "samsung,cpuidle-disabled-by-default"))
-				drv->states[state_idx].flags |= CPUIDLE_FLAG_OFF;
-			state_idx++;
-		}
-
-		of_node_put(state_node);
-	}
-}
-
 static int psci_idle_init_cpu(struct device *dev, int cpu)
 {
 	struct cpuidle_driver *drv;
@@ -449,7 +418,6 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 	ret = dt_init_idle_driver(drv, psci_idle_state_match, 1);
 	if (ret <= 0)
 		return ret ? : -ENODEV;
-	psci_dt_disable_idle_states_by_default(drv, cpu);
 
 	/*
 	 * Initialize PSCI idle states.
