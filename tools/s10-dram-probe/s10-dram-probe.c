@@ -8,6 +8,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/printk.h>
+#include <linux/string.h>
 
 static bool read_chipid = true;
 module_param(read_chipid, bool, 0444);
@@ -28,6 +29,14 @@ MODULE_PARM_DESC(read_dmc, "Read DREX0..3 registers at 0x1b[c-f]30000");
 static bool query_smc;
 module_param(query_smc, bool, 0444);
 MODULE_PARM_DESC(query_smc, "Query EL3 protected DRAM hole SMCs");
+
+static bool read_uh_log;
+module_param(read_uh_log, bool, 0444);
+MODULE_PARM_DESC(read_uh_log, "Read UH log buffer at 0x87100000");
+
+static bool read_high_dram;
+module_param(read_high_dram, bool, 0444);
+MODULE_PARM_DESC(read_high_dram, "Read sample words in 0xa00000000..0xafd000000");
 
 static void probe_chipid(void)
 {
@@ -113,6 +122,54 @@ static void probe_smc(void)
 		res.a0, res.a1, res.a2, res.a3);
 }
 
+static void probe_uh_log(void)
+{
+	char *buf = memremap(0x87100000, 0x40000, MEMREMAP_WB);
+	size_t off = 0, len = 0;
+
+	if (!buf) {
+		pr_err("s10-dram-probe: memremap UH_LOG_START failed\n");
+		return;
+	}
+	while (len < 0x40000 && buf[len] != '\0')
+		len++;
+	pr_info("s10-dram-probe: uh_log len=%zu\n", len);
+	while (off < len) {
+		char *nl = memchr(buf + off, '\n', len - off);
+		size_t line_len = nl ? (size_t)(nl - (buf + off)) : (len - off);
+
+		if (line_len > 0)
+			pr_info("uh_log: %.*s\n", (int)min_t(size_t, line_len, 180),
+				buf + off);
+		off += line_len + (nl ? 1 : 0);
+	}
+	memunmap(buf);
+}
+
+static void probe_high_dram(void)
+{
+	static const phys_addr_t addrs[] = {
+		0xa00000000ULL, 0xa40000000ULL, 0xa80000000ULL,
+		0xac0000000ULL, 0xafc000000ULL,
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(addrs); i++) {
+		u64 *p = memremap(addrs[i], PAGE_SIZE, MEMREMAP_WB);
+		u64 val;
+
+		if (!p) {
+			pr_err("s10-dram-probe: memremap 0x%llx failed\n",
+			       (unsigned long long)addrs[i]);
+			continue;
+		}
+		val = READ_ONCE(*p);
+		pr_info("s10-dram-probe: [0x%llx] = 0x%016llx\n",
+			(unsigned long long)addrs[i], val);
+		memunmap(p);
+	}
+}
+
 static int __init s10_dram_probe_init(void)
 {
 	if (read_chipid)
@@ -125,6 +182,10 @@ static int __init s10_dram_probe_init(void)
 		probe_dmc();
 	if (query_smc)
 		probe_smc();
+	if (read_uh_log)
+		probe_uh_log();
+	if (read_high_dram)
+		probe_high_dram();
 	return 0;
 }
 
