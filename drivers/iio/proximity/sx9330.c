@@ -111,7 +111,9 @@
 struct sx9330_data {
 	struct regmap *regmap;
 	struct iio_dev *indio_dev;
+	struct regulator *vdd;
 	struct mutex lock;
+	bool vdd_enabled;
 	bool event_enabled;
 	u8 prev_prox_state;
 };
@@ -519,12 +521,23 @@ static int sx9330_init_chip(struct sx9330_data *data)
 	return 0;
 }
 
-static void sx9330_shutdown_action(void *arg)
+static void sx9330_power_off(struct sx9330_data *data)
 {
-	struct sx9330_data *data = arg;
+	mutex_lock(&data->lock);
+	if (data->regmap) {
+		regmap_write(data->regmap, SX9330_REG_HOSTIRQMSK, 0);
+		sx9330_send_cmd(data, SX9330_CMD_EN_SLEEP);
+	}
+	if (data->vdd_enabled) {
+		regulator_disable(data->vdd);
+		data->vdd_enabled = false;
+	}
+	mutex_unlock(&data->lock);
+}
 
-	regmap_write(data->regmap, SX9330_REG_HOSTIRQMSK, 0);
-	sx9330_send_cmd(data, SX9330_CMD_EN_SLEEP);
+static void sx9330_remove_action(void *arg)
+{
+	sx9330_power_off(arg);
 }
 
 static int sx9330_probe(struct i2c_client *client)
@@ -532,6 +545,8 @@ static int sx9330_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct iio_dev *indio_dev;
 	struct sx9330_data *data;
+	struct regulator *vdd;
+	struct regmap *regmap;
 	int ret;
 
 	indio_dev = devm_iio_device_alloc(dev, sizeof(*data));
@@ -541,25 +556,35 @@ static int sx9330_probe(struct i2c_client *client)
 	data = iio_priv(indio_dev);
 	data->indio_dev = indio_dev;
 	mutex_init(&data->lock);
+	i2c_set_clientdata(client, data);
 
-	ret = devm_regulator_get_enable_optional(dev, "vdd");
-	if (ret < 0 && ret != -ENODEV)
-		return dev_err_probe(dev, ret, "failed to enable vdd supply\n");
-	if (!ret)
+	vdd = devm_regulator_get_optional(dev, "vdd");
+	if (IS_ERR(vdd)) {
+		ret = PTR_ERR(vdd);
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret, "failed to get vdd supply\n");
+	} else {
+		data->vdd = vdd;
+		ret = regulator_enable(data->vdd);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable vdd supply\n");
+		data->vdd_enabled = true;
 		msleep(20);
+	}
 
-	data->regmap = devm_regmap_init_i2c(client, &sx9330_regmap_config);
-	if (IS_ERR(data->regmap))
-		return dev_err_probe(dev, PTR_ERR(data->regmap),
+	ret = devm_add_action_or_reset(dev, sx9330_remove_action, data);
+	if (ret)
+		return ret;
+
+	regmap = devm_regmap_init_i2c(client, &sx9330_regmap_config);
+	if (IS_ERR(regmap))
+		return dev_err_probe(dev, PTR_ERR(regmap),
 				     "failed to initialize regmap\n");
+	data->regmap = regmap;
 
 	ret = sx9330_init_chip(data);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize SX9330\n");
-
-	ret = devm_add_action_or_reset(dev, sx9330_shutdown_action, data);
-	if (ret)
-		return ret;
 
 	indio_dev->name = SX9330_DRV_NAME;
 	indio_dev->info = &sx9330_info;
@@ -581,6 +606,17 @@ static int sx9330_probe(struct i2c_client *client)
 	return devm_iio_device_register(dev, indio_dev);
 }
 
+static void sx9330_shutdown(struct i2c_client *client)
+{
+	struct sx9330_data *data = i2c_get_clientdata(client);
+
+	if (!data)
+		return;
+	if (client->irq)
+		disable_irq(client->irq);
+	sx9330_power_off(data);
+}
+
 static const struct i2c_device_id sx9330_id[] = {
 	{ "sx9330" },
 	{ }
@@ -599,6 +635,7 @@ static struct i2c_driver sx9330_driver = {
 		.of_match_table = sx9330_of_match,
 	},
 	.probe = sx9330_probe,
+	.shutdown = sx9330_shutdown,
 	.id_table = sx9330_id,
 };
 module_i2c_driver(sx9330_driver);
