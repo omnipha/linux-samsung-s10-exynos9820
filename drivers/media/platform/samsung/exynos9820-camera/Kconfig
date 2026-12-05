@@ -61,6 +61,17 @@ config VIDEO_EXYNOS9820_CSIS
 
 	  This driver is a module named exynos9820-csis.
 
+config S10_CAM_BUS
+	tristate "Galaxy S10 shared camera I2C bus pinctrl refcounter"
+	depends on I2C && PINCTRL
+	depends on m
+	help
+	  Shared per-adapter "default" and "camera-on" pinctrl refcounting for
+	  Galaxy S10 camera I2C buses shared across sensors, VCM actuators,
+	  and calibration EEPROMs.
+
+	  This driver is a module named s10-cam-bus.
+
 config VIDEO_S5K_CIS
 	tristate "Samsung S5K3P9/S5K3M3/S5K3J1/S5K2L4 sensors"
 	depends on I2C && OF && VIDEO_DEV && PM && COMMON_CLK
@@ -73,6 +84,7 @@ config VIDEO_S5K_CIS
 	select FW_LOADER
 	select MULTIPLEXER
 	select MUX_GPIO
+	select S10_CAM_BUS
 	help
 	  Video4Linux sensor driver for the Galaxy S10 S5K3P9, S5K3M3,
 	  S5K3J1 and S5K2L4 cameras. Sensor register programs are loaded
@@ -87,12 +99,25 @@ config VIDEO_AK7374
 	depends on m
 	select MEDIA_CONTROLLER
 	select VIDEO_V4L2_SUBDEV_API
+	select S10_CAM_BUS
 	help
 	  V4L2 subdevice driver for the AK7374 9-bit voice-coil autofocus
 	  actuators on Galaxy S10 cameras, exposing V4L2_CID_FOCUS_ABSOLUTE
 	  (0..511) with shared-bus pinctrl refcounting.
 
 	  This driver is a module named ak7374.
+
+config NVMEM_S10_CAM_EEPROM
+	tristate "Galaxy S10 camera calibration EEPROMs (read-only NVMEM)"
+	depends on I2C && OF && PM && NVMEM && REGULATOR && PINCTRL
+	depends on m
+	select S10_CAM_BUS
+	help
+	  Read-only NVMEM driver for the Galaxy S10 camera module I2C
+	  calibration EEPROMs (rear 64 KiB, rear ultra-wide 16 KiB, front
+	  16 KiB) with runtime-PM supply and shared-bus pinctrl sequencing.
+
+	  This driver is a module named s10-cam-eeprom.
 
 config REGULATOR_S10_S2MPB03
 	tristate "Samsung S2MPB03 camera regulator"

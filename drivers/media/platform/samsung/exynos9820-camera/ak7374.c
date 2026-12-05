@@ -16,14 +16,13 @@
  */
 #include <linux/delay.h>
 #include <linux/i2c.h>
-#include <linux/list.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
-#include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
+
+#include "s10-cam-bus.h"
 
 #define AK7374_REG_POS_HIGH	0x00
 #define AK7374_REG_POS_LOW	0x01
@@ -44,54 +43,9 @@ struct ak7374 {
 	struct v4l2_ctrl *focus;
 	struct regulator *vdd;
 	struct regulator *vddio;
-	struct pinctrl *pins;
-	struct pinctrl_state *pins_idle, *pins_active;
+	struct s10_cam_bus_client *bus_pins;
 	bool active;
-	bool pins_enabled;
-	struct list_head bus_node;
-	struct i2c_adapter *adapter;
 };
-
-/* Main (0x0c) and tele (0x0f) share CAM3. Keep pins active while either peer is up. */
-static LIST_HEAD(ak7374_lenses);
-static DEFINE_MUTEX(ak7374_bus_lock);
-
-static void ak7374_unlist(void *data)
-{
-	struct ak7374 *vcm = data;
-
-	mutex_lock(&ak7374_bus_lock);
-	list_del(&vcm->bus_node);
-	mutex_unlock(&ak7374_bus_lock);
-}
-
-static void ak7374_pinctrl_put(void *data)
-{
-	pinctrl_put(data);
-}
-
-static int ak7374_bus_pins(struct ak7374 *vcm, bool enable)
-{
-	struct ak7374 *peer;
-	int ret = 0;
-
-	mutex_lock(&ak7374_bus_lock);
-	if (enable) {
-		ret = pinctrl_select_state(vcm->pins, vcm->pins_active);
-		if (!ret)
-			vcm->pins_enabled = true;
-	} else {
-		vcm->pins_enabled = false;
-		list_for_each_entry(peer, &ak7374_lenses, bus_node) {
-			if (peer->adapter == vcm->adapter && peer->pins_enabled)
-				goto out;
-		}
-		ret = pinctrl_select_state(vcm->pins, vcm->pins_idle);
-	}
-out:
-	mutex_unlock(&ak7374_bus_lock);
-	return ret;
-}
 
 static inline struct ak7374 *sd_to_ak7374(struct v4l2_subdev *sd)
 {
@@ -191,7 +145,7 @@ static int ak7374_power_on(struct device *dev)
 		return ret;
 	}
 
-	ret = ak7374_bus_pins(vcm, true);
+	ret = s10_cam_bus_pins_acquire(vcm->bus_pins);
 	if (ret) {
 		regulator_disable(vcm->vdd);
 		if (vcm->vddio)
@@ -232,7 +186,7 @@ static int ak7374_power_off(struct device *dev)
 			dev_err(dev, "standby write failed: %d\n", ret);
 		vcm->active = false;
 	}
-	ak7374_bus_pins(vcm, false);
+	s10_cam_bus_pins_release(vcm->bus_pins);
 	regulator_disable(vcm->vdd);
 	if (vcm->vddio)
 		regulator_disable(vcm->vddio);
@@ -260,17 +214,9 @@ static int ak7374_probe(struct i2c_client *client)
 		vcm->vddio = NULL;
 	}
 
-	vcm->pins = pinctrl_get(client->adapter->dev.parent);
-	if (IS_ERR(vcm->pins))
-		return dev_err_probe(dev, PTR_ERR(vcm->pins), "pinctrl\n");
-	ret = devm_add_action_or_reset(dev, ak7374_pinctrl_put, vcm->pins);
-	if (ret)
-		return ret;
-	vcm->pins_idle = pinctrl_lookup_state(vcm->pins, "default");
-	vcm->pins_active = pinctrl_lookup_state(vcm->pins, "camera-on");
-	if (IS_ERR(vcm->pins_idle) || IS_ERR(vcm->pins_active))
-		return dev_err_probe(dev, -EINVAL,
-				     "adapter needs \"default\" and \"camera-on\" pin states\n");
+	vcm->bus_pins = s10_cam_bus_pins_get(dev, client->adapter);
+	if (IS_ERR(vcm->bus_pins))
+		return dev_err_probe(dev, PTR_ERR(vcm->bus_pins), "pinctrl\n");
 
 	v4l2_i2c_subdev_init(&vcm->sd, client, &ak7374_ops);
 	vcm->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
@@ -292,14 +238,6 @@ static int ak7374_probe(struct i2c_client *client)
 	ret = media_entity_pads_init(&vcm->sd.entity, 0, NULL);
 	if (ret)
 		goto err_ctrls;
-
-	vcm->adapter = client->adapter;
-	mutex_lock(&ak7374_bus_lock);
-	list_add(&vcm->bus_node, &ak7374_lenses);
-	mutex_unlock(&ak7374_bus_lock);
-	ret = devm_add_action_or_reset(dev, ak7374_unlist, vcm);
-	if (ret)
-		goto err_entity;
 
 	ret = v4l2_async_register_subdev(&vcm->sd);
 	if (ret < 0)
