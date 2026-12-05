@@ -6,8 +6,8 @@ PREFIX ?= /usr/local
 
 all: s5k2l4-capture s5k3j1-capture s5k3p9-capture s5k3m3-capture s10-focus-sweep
 
-s5k2l4-capture: s5k2l4-capture.c
-	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
+s5k2l4-capture: s5k2l4-capture.c s10-ae.c s10-ae.h
+	$(CC) $(CFLAGS) -o $@ s5k2l4-capture.c s10-ae.c $(LDFLAGS)
 
 s5k3j1-capture: s5k3j1-capture.c s5k-capture-common.c s5k-capture-common.h
 	$(CC) $(CFLAGS) -o $@ s5k3j1-capture.c s5k-capture-common.c $(LDFLAGS)
@@ -18,8 +18,8 @@ s5k3p9-capture: s5k3p9-capture.c
 s5k3m3-capture: s5k3m3-capture.c s5k-capture-common.c s5k-capture-common.h
 	$(CC) $(CFLAGS) -o $@ s5k3m3-capture.c s5k-capture-common.c $(LDFLAGS)
 
-s10-focus-sweep: s10-focus-sweep.c
-	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
+s10-focus-sweep: s10-focus-sweep.c s10-ae.c s10-ae.h
+	$(CC) $(CFLAGS) -o $@ s10-focus-sweep.c s10-ae.c $(LDFLAGS)
 
 install: s5k2l4-capture s5k3j1-capture s5k3p9-capture s5k3m3-capture s10-focus-sweep
 	install -d $(DESTDIR)$(PREFIX)/bin

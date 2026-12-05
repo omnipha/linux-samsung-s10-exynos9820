@@ -33,6 +33,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "s10-ae.h"
+
 /* ---------------------------------------------------------- SHA-256 ---- */
 
 struct sha256_ctx {
@@ -145,76 +147,11 @@ static void sha256_final(struct sha256_ctx *c, uint8_t out[32])
 	}
 }
 
-/* ------------------------------------------------------- device lookup -- */
-
-/*
- * Read /sys/class/video4linux/<node>/name for every node and return the
- * /dev/<node> path whose name contains @needle, or NULL when not found.
- * The returned string is dynamically allocated; the caller must free it.
- *
- * @prefer: optional device address (e.g. "17030000.camera-csis") matched
- * against the v4l device's parent, so the rear-main capture binds to CSIS0
- * even when the ultra-wide (17040000) or front (17050000) CSIS nodes are
- * also registered.  Without @prefer the first name match wins.
- */
-static char *find_v4l_dev(const char *needle, const char *prefer)
-{
-	DIR *d = opendir("/sys/class/video4linux");
-	struct dirent *de;
-	char *first_hit = NULL;
-
-	if (!d)
-		return NULL;
-	while ((de = readdir(d))) {
-		char namefile[512], name[256];
-		FILE *f;
-		size_t len;
-
-		if (de->d_name[0] == '.')
-			continue;
-		snprintf(namefile, sizeof(namefile),
-			 "/sys/class/video4linux/%s/name", de->d_name);
-		f = fopen(namefile, "r");
-		if (!f)
-			continue;
-		len = fread(name, 1, sizeof(name) - 1, f);
-		fclose(f);
-		name[len] = '\0';
-		if (len && name[len - 1] == '\n')
-			name[len - 1] = '\0';
-		if (strstr(name, needle)) {
-			char path[256], link[512], target[512];
-			char *resolved;
-
-			snprintf(path, sizeof(path), "/dev/%s", de->d_name);
-			if (!prefer) {
-				closedir(d);
-				return strdup(path);
-			}
-			snprintf(link, sizeof(link),
-				 "/sys/class/video4linux/%s/device", de->d_name);
-			resolved = realpath(link, target);
-			if (resolved && strstr(resolved, prefer)) {
-				closedir(d);
-				free(first_hit);
-				return strdup(path);
-			}
-			if (!first_hit)
-				first_hit = strdup(path);
-		}
-	}
-	closedir(d);
-	return first_hit;
-}
-
 /* ------------------------------------------------------------- capture -- */
 
 #define S5K2L4_CSIS_PREFER "17030000.camera-csis"
-
-struct buffer {
-	void *start;
-	size_t length;
-};
+#define S5K2L4_CSIS_SUBDEV "csis-17030000.camera-csis"
+#define S5K2L4_MEDIA_BUS   "platform:17030000.camera-csis"
 
 static int set_pad_format(int fd, unsigned int pad, unsigned int width,
 			  unsigned int height, unsigned int code)
@@ -238,48 +175,78 @@ static int set_pad_format(int fd, unsigned int pad, unsigned int width,
 
 int main(int argc, char **argv)
 {
-	const char *outfile = argc > 1 ? argv[1] : "/root/s5k2l4-frame.raw";
+	const char *outfile = "/root/s5k2l4-frame.raw";
 	unsigned int want_w = 4032, want_h = 3024;
 	unsigned int bufcount = 4;
 	int want_exposure = -1, want_gain = -1;
+	int want_focus = -1, settle_ms = 35, target_luma = 320;
+	bool auto_exposure = false;
 	unsigned int skip_frames = 2;
 	char *s5k_path = NULL, *csis_path = NULL, *vid_path = NULL;
-	int s5k_fd = -1, csis_fd = -1, vid_fd = -1, out_fd = -1;
+	char *media_path = NULL, *lens_path = NULL;
+	char sensor_entity[256] = "", lens_entity[256] = "";
+	int s5k_fd = -1, csis_fd = -1, vid_fd = -1, lens_fd = -1, out_fd = -1;
 	struct v4l2_capability cap;
 	struct v4l2_format fmt;
 	struct v4l2_requestbuffers req;
 	struct v4l2_buffer buf;
-	struct buffer *bufs = NULL;
+	struct s10_ae_buf *bufs = NULL;
 	struct sha256_ctx sha;
 	uint8_t digest[32];
 	unsigned char *data = NULL;
 	size_t size = 0;
 	double sum = 0.0, var = 0.0;
 	unsigned int i;
-	int n, ret = 0;
+	int n, ret = 0, pos_idx = 0;
 	ssize_t w;
 	const char *env_exp, *env_gain, *env_skip;
+	const char *pos_args[6] = { NULL };
 
-	if (argc > 3) {
-		want_w = (unsigned int)strtoul(argv[2], NULL, 0);
-		want_h = (unsigned int)strtoul(argv[3], NULL, 0);
+	for (n = 1; n < argc; n++) {
+		if (!strcmp(argv[n], "--ae") || !strcmp(argv[n], "--auto-exposure")) {
+			auto_exposure = true;
+		} else if (!strcmp(argv[n], "--target-luma") && n + 1 < argc) {
+			target_luma = (int)strtol(argv[++n], NULL, 0);
+		} else if (!strcmp(argv[n], "--focus") && n + 1 < argc) {
+			want_focus = (int)strtol(argv[++n], NULL, 0);
+		} else if (!strcmp(argv[n], "--settle-ms") && n + 1 < argc) {
+			settle_ms = (int)strtol(argv[++n], NULL, 0);
+		} else if (!strcmp(argv[n], "--help") || !strcmp(argv[n], "-h")) {
+			fprintf(stderr,
+				"usage: %s [--ae] [--target-luma N] [--focus N] [--settle-ms N] "
+				"[outfile [width height [bufcount [exposure [gain]]]]]\n",
+				argv[0]);
+			return 0;
+		} else if (argv[n][0] == '-') {
+			fprintf(stderr, "unknown option: %s\n", argv[n]);
+			return 1;
+		} else if (pos_idx < 6) {
+			pos_args[pos_idx++] = argv[n];
+		}
+	}
+
+	if (pos_idx > 0)
+		outfile = pos_args[0];
+	if (pos_idx > 2) {
+		want_w = (unsigned int)strtoul(pos_args[1], NULL, 0);
+		want_h = (unsigned int)strtoul(pos_args[2], NULL, 0);
 		if (!want_w || !want_h) {
-			fprintf(stderr, "bad size %s %s\n", argv[2], argv[3]);
+			fprintf(stderr, "bad size %s %s\n", pos_args[1], pos_args[2]);
 			return 1;
 		}
 	}
-	if (argc > 4)
-		bufcount = (unsigned int)strtoul(argv[4], NULL, 0);
+	if (pos_idx > 3)
+		bufcount = (unsigned int)strtoul(pos_args[3], NULL, 0);
 	if (bufcount < 2)
 		bufcount = 2;
 
-	if (argc > 5)
-		want_exposure = (int)strtol(argv[5], NULL, 0);
+	if (pos_idx > 4)
+		want_exposure = (int)strtol(pos_args[4], NULL, 0);
 	else if ((env_exp = getenv("S5K2L4_EXPOSURE")) != NULL)
 		want_exposure = (int)strtol(env_exp, NULL, 0);
 
-	if (argc > 6)
-		want_gain = (int)strtol(argv[6], NULL, 0);
+	if (pos_idx > 5)
+		want_gain = (int)strtol(pos_args[5], NULL, 0);
 	else if ((env_gain = getenv("S5K2L4_GAIN")) != NULL)
 		want_gain = (int)strtol(env_gain, NULL, 0);
 
@@ -292,12 +259,17 @@ int main(int argc, char **argv)
 	/* Allow up to 5 seconds for subdevs and capture nodes to appear */
 	for (n = 0; n < 10; n++) {
 		if (!s5k_path)
-			s5k_path = find_v4l_dev("s5k2l4 ", NULL);
+			s5k_path = s10_find_v4l_dev("v4l-subdev", "s5k2l4 ",
+						    false, NULL, sensor_entity,
+						    sizeof(sensor_entity));
 		if (!csis_path)
-			csis_path = find_v4l_dev("csis-", S5K2L4_CSIS_PREFER);
+			csis_path = s10_find_v4l_dev("v4l-subdev", S5K2L4_CSIS_SUBDEV,
+						     true, S5K2L4_CSIS_PREFER,
+						     NULL, 0);
 		if (!vid_path)
-			vid_path = find_v4l_dev("exynos9820-csis capture",
-						S5K2L4_CSIS_PREFER);
+			vid_path = s10_find_v4l_dev("video", "exynos9820-csis capture",
+						    true, S5K2L4_CSIS_PREFER,
+						    NULL, 0);
 		if (s5k_path && csis_path && vid_path)
 			break;
 		if (n == 0 && (!s5k_path || !csis_path || !vid_path))
@@ -312,6 +284,44 @@ int main(int argc, char **argv)
 	if (!s5k_path || !csis_path || !vid_path) {
 		ret = 2;
 		goto out;
+	}
+
+	if (want_focus >= 0) {
+		struct v4l2_control fctrl;
+
+		media_path = s10_find_media_dev(S5K2L4_MEDIA_BUS);
+		if (!media_path) {
+			fprintf(stderr, "missing media device for %s\n", S5K2L4_MEDIA_BUS);
+			ret = 2;
+			goto out;
+		}
+		lens_path = s10_find_lens_dev(media_path, sensor_entity,
+					      S5K2L4_CSIS_SUBDEV, false,
+					      lens_entity, sizeof(lens_entity));
+		if (!lens_path) {
+			fprintf(stderr, "no ancillary lens-focus subdev for %s\n",
+				sensor_entity);
+			ret = 2;
+			goto out;
+		}
+		lens_fd = open(lens_path, O_RDWR);
+		if (lens_fd < 0) {
+			fprintf(stderr, "open %s: %s\n", lens_path, strerror(errno));
+			ret = 2;
+			goto out;
+		}
+		fctrl.id = V4L2_CID_FOCUS_ABSOLUTE;
+		fctrl.value = want_focus;
+		if (ioctl(lens_fd, VIDIOC_S_CTRL, &fctrl) < 0) {
+			fprintf(stderr, "set focus %d: %s\n", want_focus, strerror(errno));
+			ret = 3;
+			goto out;
+		}
+		if (settle_ms > 0)
+			usleep((useconds_t)settle_ms * 1000);
+		fprintf(stderr, "lens %s (%s) focus set to %d\n",
+			lens_entity, lens_path, want_focus);
+		printf("focus_pos=%d\n", want_focus);
 	}
 
 	s5k_fd = open(s5k_path, O_RDWR);
@@ -479,6 +489,32 @@ int main(int argc, char **argv)
 	}
 	fprintf(stderr, "streaming, waiting for a frame\n");
 
+	if (auto_exposure) {
+		struct s10_ae_params ae = {
+			.s5k_fd = s5k_fd,
+			.vid_fd = vid_fd,
+			.bufs = bufs,
+			.bufcount = req.count,
+			.width = fmt.fmt.pix.width,
+			.height = fmt.fmt.pix.height,
+			.stride_px = fmt.fmt.pix.bytesperline / 2,
+			.discard_frames = skip_frames < 2 ? 2 : skip_frames,
+			.target_luma = target_luma,
+			.init_exposure = want_exposure,
+			.init_gain = want_gain,
+		};
+
+		if (s10_run_auto_exposure(&ae) < 0) {
+			fprintf(stderr, "auto-exposure failed\n");
+			ret = 14;
+			goto streamoff;
+		}
+		printf("ae_exposure=%d\n", ae.out_exposure);
+		printf("ae_gain=%d\n", ae.out_gain);
+		printf("ae_mean_10bit=%.3f\n", ae.out_mean);
+		skip_frames = 0;
+	}
+
 	memset(&buf, 0, sizeof(buf));
 	buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	buf.memory = V4L2_MEMORY_MMAP;
@@ -611,6 +647,8 @@ out:
 		free(bufs);
 	}
 	free(data);
+	free(lens_path);
+	free(media_path);
 	free(s5k_path);
 	free(csis_path);
 	free(vid_path);
@@ -618,6 +656,8 @@ out:
 		close(out_fd);
 	if (vid_fd >= 0)
 		close(vid_fd);
+	if (lens_fd >= 0)
+		close(lens_fd);
 	if (s5k_fd >= 0)
 		close(s5k_fd);
 	if (csis_fd >= 0)

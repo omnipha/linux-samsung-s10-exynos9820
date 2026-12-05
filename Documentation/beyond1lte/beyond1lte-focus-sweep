@@ -1,0 +1,159 @@
+#!/bin/sh
+# Contrast-based autofocus sweep + simple auto-exposure capture for beyond1lte.
+#
+# Performs a coarse-to-fine V4L2_CID_FOCUS_ABSOLUTE sweep using s10-focus-sweep
+# (central-ROI green-channel Laplacian variance + proportional AE) and optionally
+# captures a focused raw SGRBG10 frame at 2016x1512 or full-res 4032x3024.
+#
+# SPDX-License-Identifier: GPL-2.0
+set -eu
+
+SENSOR=s5k2l4
+TORCH=""
+TARGET_LUMA=320
+COARSE_STEP=32
+FINE_STEP=8
+FINE_RADIUS=48
+SETTLE_MS=35
+OUT_FILE=""
+FULL_RES=0
+USE_AE=1
+EXPOSURE=""
+GAIN=""
+SWEEP_BIN=${S10_FOCUS_SWEEP:-/usr/local/bin/s10-focus-sweep}
+CAP_BIN=${S5K2L4_CAPTURE:-/usr/local/bin/s5k2l4-capture}
+TORCH_SYSFS=/sys/class/leds/white:torch/brightness
+ORIG_TORCH=""
+
+usage() {
+	cat <<EOF
+Usage: $0 [options]
+  --sensor NAME       Sensor profile (default: s5k2l4)
+  --torch N           Set white:torch brightness (0..10) during sweep/capture
+  --target-luma N     10-bit ROI mean target for AE (default: 320)
+  --coarse-step N     Coarse focus step (default: 32)
+  --fine-step N       Fine focus step around peak (default: 8)
+  --fine-radius N     Half-window for fine sweep (default: 48)
+  --settle-ms N       Actuator settle delay in ms (default: 35)
+  --exposure N        Manual exposure (disables AE unless --ae is set)
+  --gain N            Manual analogue gain
+  --out FILE          Save best-focus raw SGRBG10 frame to FILE
+  --full-res          Use 4032x3024 via s5k2l4-capture for --out (needs cma=256M)
+  -h, --help          Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--sensor) SENSOR=$2; shift 2 ;;
+	--torch) TORCH=$2; shift 2 ;;
+	--target-luma) TARGET_LUMA=$2; shift 2 ;;
+	--coarse-step) COARSE_STEP=$2; shift 2 ;;
+	--fine-step) FINE_STEP=$2; shift 2 ;;
+	--fine-radius) FINE_RADIUS=$2; shift 2 ;;
+	--settle-ms) SETTLE_MS=$2; shift 2 ;;
+	--exposure) EXPOSURE=$2; USE_AE=0; shift 2 ;;
+	--gain) GAIN=$2; USE_AE=0; shift 2 ;;
+	--out) OUT_FILE=$2; shift 2 ;;
+	--full-res) FULL_RES=1; shift ;;
+	-h|--help) usage; exit 0 ;;
+	*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+	esac
+done
+
+restore_torch() {
+	if [ -n "$ORIG_TORCH" ] && [ -w "$TORCH_SYSFS" ]; then
+		echo "$ORIG_TORCH" > "$TORCH_SYSFS" 2>/dev/null || true
+	fi
+}
+trap restore_torch EXIT INT TERM
+
+for mod in s10-isppre-hold s10-isppre-clock s10-s2mpb02 s10-s2mpb03 \
+	   s10-cis-clock ak7374 s5k-cis exynos9820-csis; do
+	modprobe "$mod" 2>/dev/null || true
+done
+
+if ! grep -q "^$SENSOR " /sys/class/video4linux/v4l-subdev*/name 2>/dev/null; then
+	modprobe -r s5k-cis 2>/dev/null || true
+	modprobe s5k-cis 2>/dev/null || true
+fi
+
+if [ -n "$TORCH" ]; then
+	if [ ! -w "$TORCH_SYSFS" ]; then
+		echo "torch sysfs $TORCH_SYSFS not writable" >&2
+		exit 1
+	fi
+	ORIG_TORCH=$(cat "$TORCH_SYSFS")
+	echo "$TORCH" > "$TORCH_SYSFS"
+	sleep 1
+fi
+
+if [ ! -x "$SWEEP_BIN" ]; then
+	echo "missing $SWEEP_BIN (build and install tools/s10-camera first)" >&2
+	exit 1
+fi
+
+TMP_COARSE=$(mktemp "${TMPDIR:-/tmp}/s10-coarse.XXXXXX")
+TMP_FINE=$(mktemp "${TMPDIR:-/tmp}/s10-fine.XXXXXX")
+cleanup_tmp() {
+	rm -f "$TMP_COARSE" "$TMP_FINE"
+	restore_torch
+}
+trap cleanup_tmp EXIT INT TERM
+
+set -- "$SENSOR" --min 0 --max 511 --step "$COARSE_STEP" --settle-ms "$SETTLE_MS"
+if [ "$USE_AE" -eq 1 ]; then
+	set -- "$@" --ae --target-luma "$TARGET_LUMA"
+else
+	[ -n "$EXPOSURE" ] && set -- "$@" --exposure "$EXPOSURE"
+	[ -n "$GAIN" ] && set -- "$@" --gain "$GAIN"
+fi
+
+echo "=== Coarse sweep ($SENSOR, step=$COARSE_STEP, ae=$USE_AE) ==="
+"$SWEEP_BIN" "$@" | tee "$TMP_COARSE"
+
+COARSE_BEST=$(sed -n 's/.*SUMMARY .*best_pos=\([0-9][0-9]*\).*/\1/p' "$TMP_COARSE" | tail -n 1)
+if [ -z "$COARSE_BEST" ]; then
+	echo "coarse sweep did not produce SUMMARY best_pos" >&2
+	exit 1
+fi
+
+if [ "$USE_AE" -eq 1 ]; then
+	AE_LINE=$(grep '^AE_RESULT ' "$TMP_COARSE" | tail -n 1 || true)
+	EXPOSURE=$(printf '%s\n' "$AE_LINE" | sed -n 's/.*exposure=\([0-9][0-9]*\).*/\1/p')
+	GAIN=$(printf '%s\n' "$AE_LINE" | sed -n 's/.*gain=\([0-9][0-9]*\).*/\1/p')
+fi
+
+FINE_MIN=$((COARSE_BEST - FINE_RADIUS))
+FINE_MAX=$((COARSE_BEST + FINE_RADIUS))
+[ "$FINE_MIN" -lt 0 ] && FINE_MIN=0
+[ "$FINE_MAX" -gt 511 ] && FINE_MAX=511
+
+set -- "$SENSOR" --min "$FINE_MIN" --max "$FINE_MAX" --step "$FINE_STEP" --settle-ms "$SETTLE_MS"
+[ -n "$EXPOSURE" ] && set -- "$@" --exposure "$EXPOSURE"
+[ -n "$GAIN" ] && set -- "$@" --gain "$GAIN"
+if [ -n "$OUT_FILE" ] && [ "$FULL_RES" -eq 0 ]; then
+	set -- "$@" --out-best "$OUT_FILE"
+fi
+
+echo "=== Fine sweep ([$FINE_MIN, $FINE_MAX], step=$FINE_STEP, exp=${EXPOSURE:-default}, gain=${GAIN:-default}) ==="
+"$SWEEP_BIN" "$@" | tee "$TMP_FINE"
+
+FINE_BEST=$(sed -n 's/.*SUMMARY .*best_pos=\([0-9][0-9]*\).*/\1/p' "$TMP_FINE" | tail -n 1)
+echo "=== Peak focus: coarse=$COARSE_BEST fine=${FINE_BEST:-$COARSE_BEST} ==="
+
+if [ -n "$OUT_FILE" ] && [ "$FULL_RES" -eq 1 ]; then
+	if [ ! -x "$CAP_BIN" ]; then
+		echo "missing $CAP_BIN for --full-res" >&2
+		exit 1
+	fi
+	BEST_POS=${FINE_BEST:-$COARSE_BEST}
+	echo "=== Capturing 4032x3024 raw frame at focus=$BEST_POS ==="
+	if [ "$USE_AE" -eq 1 ]; then
+		"$CAP_BIN" --ae --target-luma "$TARGET_LUMA" --focus "$BEST_POS" \
+			--settle-ms "$SETTLE_MS" "$OUT_FILE" 4032 3024
+	else
+		"$CAP_BIN" --focus "$BEST_POS" --settle-ms "$SETTLE_MS" \
+			"$OUT_FILE" 4032 3024 4 "${EXPOSURE:-25232}" "${GAIN:-512}"
+	fi
+fi
