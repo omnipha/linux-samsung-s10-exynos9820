@@ -1073,10 +1073,12 @@
 			#clock-cells = <1>;
 
 			clock-names = "oscclk",
+				      "bus",
 				      "usb31drd",
 				      "usbdp_debug";
 			clocks = <&oscclk>,
 				 <&cmu_top CLK_DOUT_CMU_FSYS0A_BUS>,
+				 <&cmu_top CLK_DOUT_CMU_FSYS0A_USB31DRD>,
 				 <&cmu_top CLK_DOUT_CMU_FSYS0A_USBDP_DEBUG>;
 		};
 

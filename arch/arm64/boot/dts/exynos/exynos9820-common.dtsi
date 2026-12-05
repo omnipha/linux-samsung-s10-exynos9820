@@ -7,6 +7,7 @@
 
 /dts-v1/;
 #include "exynos9820.dtsi"
+#include <dt-bindings/clock/samsung,s2mps11.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/soc/samsung,exynos-usi.h>
@@ -220,6 +221,13 @@
 		compatible = "samsung,s2mps19-pmic";
 		interrupts-extended = <&gpa0 1 IRQ_TYPE_LEVEL_LOW>;
 		wakeup-source;
+
+		s2mps19_osc: clocks {
+			compatible = "samsung,s2mps19-clk";
+			#clock-cells = <1>;
+			clock-output-names = "s2mps19_ap", "s2mps19_cp",
+					     "s2mps19_bt";
+		};
 
 		regulators {
 			ldo19m: ldo19m {
