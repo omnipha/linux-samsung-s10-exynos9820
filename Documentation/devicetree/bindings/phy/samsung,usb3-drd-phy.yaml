@@ -245,6 +245,8 @@ allOf:
             - description: Gate of control interface AXI clock
             - description: Gate of SCL APB clock
             - description: Gate of PCS APB clock
+            - description: Gate of USB31DRD bus clock
+            - description: Gate of USBDP PHY SoC PLL reference clock
 
         clock-names:
           items:
@@ -253,6 +255,8 @@ allOf:
             - const: ctrl_aclk
             - const: scl_pclk
             - const: pcs_pclk
+            - const: aclk_bus
+            - const: ref_soc_pll
 
         reg:
           minItems: 3

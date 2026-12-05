@@ -183,6 +183,7 @@
 	phy-names = "usb2-phy", "usb3-phy";
 	maximum-speed = "super-speed-plus";
 	snps,dis_u3_susphy_quirk;
+	snps,dis_rxdet_inp3_quirk;
 };
 
 &max77705_muic {
