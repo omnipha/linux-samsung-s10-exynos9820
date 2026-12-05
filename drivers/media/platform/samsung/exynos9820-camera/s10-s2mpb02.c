@@ -10,11 +10,12 @@
  * B1CTRL2=0xc0 (selector 1.6 V). BUCK1 is initialized to 1.3 V and kept
  * enabled for the rear main S2MPB03 supply path.
  *
- * Any secondary camera rails (BUCK2 and LDOs) declared under the DT
- * regulators child node are registered only when confirmed inactive at
- * boot; their initial register values are snapshotted and restored on
- * unload and shutdown. Undeclared or already-active secondary registers
- * are left untouched.
+ * Any secondary camera/grip rails (BUCK2 and LDOs) declared under the DT
+ * regulators child node are registered as Linux regulators. Rails that are
+ * inactive at boot have their initial register values snapshotted and restored
+ * on unload and shutdown; rails already active at boot (for instance after an
+ * unclean reset) are still registered so consumers can bind, without forcing
+ * them back on at teardown. Undeclared secondary registers are left untouched.
  */
 #include <linux/bitmap.h>
 #include <linux/delay.h>
@@ -157,6 +158,7 @@ static const struct regulator_desc pb02_secondary_desc[] = {
 	PB02_LDO(14, 25000),
 	PB02_LDO(15, 25000),
 	PB02_LDO(16, 25000),
+	PB02_LDO(17, 25000),
 };
 
 struct pb02 {
@@ -380,6 +382,7 @@ static int pb02_register_secondary(struct device *dev, struct pb02 *pb02)
 
 	for (i = 0; i < ARRAY_SIZE(pb02_secondary_desc); i++) {
 		const struct regulator_desc *desc = &pb02_secondary_desc[i];
+		bool boot_active;
 
 		child = of_get_child_by_name(regulators_np, desc->of_match);
 		if (!child)
@@ -394,11 +397,10 @@ static int pb02_register_secondary(struct device *dev, struct pb02 *pb02)
 					     desc->name, desc->enable_reg);
 		}
 		en_match = desc->enable_val ? desc->enable_val : desc->enable_mask;
-		if ((en_val & desc->enable_mask) == en_match) {
-			dev_warn(dev, "%s already active at boot (%#04x); leaving untouched\n",
+		boot_active = (en_val & desc->enable_mask) == en_match;
+		if (boot_active)
+			dev_warn(dev, "%s already active at boot (%#04x); registering anyway\n",
 				 desc->name, en_val);
-			continue;
-		}
 
 		if (desc->vsel_reg != desc->enable_reg) {
 			ret = regmap_read(pb02->map, desc->vsel_reg, &vsel_val);
@@ -408,15 +410,19 @@ static int pb02_register_secondary(struct device *dev, struct pb02 *pb02)
 						     "failed to read %s vsel reg %#x\n",
 						     desc->name, desc->vsel_reg);
 			}
-			pb02->saved[pb02->num_saved].reg = desc->vsel_reg;
-			pb02->saved[pb02->num_saved].val = vsel_val;
-			pb02->num_saved++;
+			if (!boot_active) {
+				pb02->saved[pb02->num_saved].reg = desc->vsel_reg;
+				pb02->saved[pb02->num_saved].val = vsel_val;
+				pb02->num_saved++;
+			}
 			set_bit(desc->vsel_reg, pb02->writable);
 		}
 
-		pb02->saved[pb02->num_saved].reg = desc->enable_reg;
-		pb02->saved[pb02->num_saved].val = en_val;
-		pb02->num_saved++;
+		if (!boot_active) {
+			pb02->saved[pb02->num_saved].reg = desc->enable_reg;
+			pb02->saved[pb02->num_saved].val = en_val;
+			pb02->num_saved++;
+		}
 		set_bit(desc->enable_reg, pb02->writable);
 
 		rdev = devm_regulator_register(dev, desc, &config);
