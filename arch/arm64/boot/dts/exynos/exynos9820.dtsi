@@ -1056,12 +1056,16 @@
 				      "ref",
 				      "ctrl_aclk",
 				      "scl_pclk",
-				      "pcs_pclk";
+				      "pcs_pclk",
+				      "aclk_bus",
+				      "ref_soc_pll";
 			clocks = <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_ACLK_PHYCTRL>,
 				 <&oscclk>,
 				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_ACLK_BUS_PHYCTRL>,
 				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USBDPPHY_SCL_APB_PCLK>,
-				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USBPCS_APB_CLK>;
+				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USBPCS_APB_CLK>,
+				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_ACLK_BUS>,
+				 <&cmu_fsys0a CLK_GOUT_FSYS0A_USB31DRD_I_USBDPPHY_REF_SOC_PLL>;
 
 			samsung,pmu-syscon = <&pmu_system_controller>;
 

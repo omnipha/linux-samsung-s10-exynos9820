@@ -1630,6 +1630,7 @@ static int max77705_usbc_probe(struct i2c_client *client)
 	cap.type = TYPEC_PORT_DRP;
 	cap.data = TYPEC_PORT_DRD;
 	cap.prefer_role = TYPEC_NO_PREFERRED_ROLE;
+	cap.orientation_aware = true;
 	ret = typec_get_fw_cap(&cap, connector);
 	if (ret) {
 		dev_err_probe(dev, ret, "connector properties\n");
