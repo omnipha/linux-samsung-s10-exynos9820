@@ -312,6 +312,13 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
 	};
+
+	grip_irq: grip-irq-pins {
+		samsung,pins = "gpa3-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
 };
 
 &pinctrl_cmgp {
@@ -852,6 +859,12 @@
 						regulator-name = "VDDAF_2.8V_VT";
 						regulator-min-microvolt = <2800000>;
 						regulator-max-microvolt = <2800000>;
+					};
+
+					s2mpb02_ldo17: s2mpb02-ldo17 {
+						regulator-name = "VDD_GRIP_3P3";
+						regulator-min-microvolt = <2800000>;
+						regulator-max-microvolt = <3000000>;
 					};
 				};
 			};
@@ -1440,6 +1453,26 @@
 			maxim,red-led-current-microamp = <14000>;
 			maxim,green-led-current-microamp = <7000>;
 			maxim,blue-led-current-microamp = <7000>;
+		};
+	};
+};
+
+&usi5 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+
+	hsi2c14: i2c@104f0000 {
+		clock-frequency = <400000>;
+		status = "okay";
+
+		sx9330: proximity@28 {
+			compatible = "semtech,sx9330";
+			reg = <0x28>;
+			vdd-supply = <&s2mpb02_ldo17>;
+			interrupt-parent = <&gpa3>;
+			interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&grip_irq>;
 		};
 	};
 };

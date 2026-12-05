@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/proximity/semtech,sx9330.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Semtech SX9330 capacitive SAR proximity sensor
+
+maintainers:
+  - Gregor Sprint <gregor@sprintcx.de>
+
+description: |
+  Semtech SX9330 4-channel smart capacitive SAR proximity sensor connected
+  over I2C.
+
+properties:
+  compatible:
+    const: semtech,sx9330
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    description:
+      Active-low falling-edge interrupt from SX9330 NIRQ pin.
+    maxItems: 1
+
+  vdd-supply:
+    description: Optional sensor power supply.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    i2c {
+      #address-cells = <1>;
+      #size-cells = <0>;
+      proximity@28 {
+        compatible = "semtech,sx9330";
+        reg = <0x28>;
+        interrupt-parent = <&gpa3>;
+        interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+      };
+    };
