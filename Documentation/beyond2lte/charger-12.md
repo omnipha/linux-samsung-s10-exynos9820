@@ -243,3 +243,20 @@ Verified on one-shot boot `7.2.0-rc2-g90e3918d1835` (`#10 SMP PREEMPT Fri Dec 4 
 1. **Physical USB cable plug/unplug transitions:** Measure `online`, `status`, `current_now`, `input_current_limit`, and `upower -d` across physical unplug/replug (unplugging kills USB-SSH unless performed by a person or over WLAN).
 2. **Discharged-battery (`< 80 %` SOC) charging curve:** Verify sustained `2850 mA` / supply-limited CC charging on a discharged battery.
 3. **Hardware `CHG_EN = 0` readback:** `max77705_get_status()` `!chg_en -> POWER_SUPPLY_STATUS_NOT_CHARGING` fix is verified by inspection (`CHG_EN` is not exposed as a writable sysfs property).
+
+---
+
+## 7. Live Boot Verification of Health & Regmap Error-Handling Fix (`mb007`, 2026-12-05, `7.2.0-rc2-gd0f1fa2c373d`) [`measured`]
+
+Verified on one-shot boot `7.2.0-rc2-gd0f1fa2c373d` (`#51 SMP PREEMPT Sat Dec 5 16:34:58 UTC 2026`, branch `issue-12-charger-health-fix`, commit `d0f1fa2c3`) carrying the `max77705_charger.c` fixes for `MAX77705_BATTERY_PREQUALIFICATION` (`*value = POWER_SUPPLY_HEALTH_GOOD`), OVP reporting in `max77705_get_health()` regardless of `is_online`, `POWER_SUPPLY_HEALTH_UNKNOWN` default in `max77705_get_vbus_state()`, and `regmap_read()` / `regmap_field_read()` error propagation across all property getters:
+
+1. **Sysfs & UPower readback (`max77705-charger` / `max170xx_battery`):**
+   - `max77705-charger`: `health = Good`, `status = Charging`, `online = 1`, `present = 1`, `charge_type = Fast`, `constant_charge_current = 2850000` µA, `constant_charge_voltage = 4350000` µV, `input_current_limit = 1650000` µA, `voltage_max_design = 4350000` µV.
+   - `max170xx_battery`: `health = Good`, `status = Charging`, `present = 1`, `capacity = 95` %, `current_now = 332187` µA, `voltage_now = 4337031` µV, `charge_now = 3694000` µAh, `charge_full = 3930000` µAh.
+   - `upower -d`: `line_power_max77705_usbc` `online: yes`; `battery_max170xx_battery` `state: charging`, `percentage: 95%`, `voltage: 4.33797 V`, `energy-rate: 1.06676 W`, `time to full: 44.8 minutes`, `temperature: 29.5 degrees C`.
+2. **`input_current_limit` write/restore & 30 s stability:**
+   - `input_current_limit` write/restore (`1650000 -> 1625000 -> 1650000` µA) read back exact `1625000` and `1650000` µA.
+   - 30 s sampling (`15` samples @ `2 s`): `max77705-charger/health = Good` (`15/15`), `max77705-charger/status = Charging` (`15/15`), `max170xx_battery/status = Charging` (`15/15`), `current_now` `293750..356875` µA.
+3. **Companion subsystems & kernel health on `7.2.0-rc2-gd0f1fa2c373d`:**
+   - `0` Oops / `0` BUG / `0` WARNING / `0` unbalanced regulator warnings in `dmesg`, `/sys/fs/pstore` empty, `tainted = 4100` (`[S] + [O]`).
+   - `cma: Reserved 192 MiB at 0x00000000d4000000`, `s3c2410-wdt` armed at `0.113085 s` and handed off to `systemd` (`/sys/class/watchdog/watchdog0/state = active`, `timeout = 60`), `wlan0` UP, `/usr/local/sbin/s10-bt-health` `exit_code=0`, `mb007-audio-route.service` `status=0/SUCCESS`, `s10-g3d-render 3` `68.5 fps` (`rc=0`), `./tools/s10-mfc/s10-mfc-test` `12/12` H.264/HEVC pipelines `rc=0`.
