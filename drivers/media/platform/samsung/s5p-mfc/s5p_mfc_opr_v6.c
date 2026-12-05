@@ -594,6 +594,11 @@ static int s5p_mfc_set_dec_stream_buffer_v6(struct s5p_mfc_ctx *ctx,
 	struct s5p_mfc_dev *dev = ctx->dev;
 	const struct s5p_mfc_regs *mfc_regs = dev->mfc_regs;
 	const struct s5p_mfc_buf_size *buf_size = dev->variant->buf_size;
+	unsigned int cpb_size = buf_size->cpb;
+
+	if (IS_MFCV13(dev) && ctx->dec_src_buf_size)
+		cpb_size = min_t(unsigned int, buf_size->cpb,
+				 ALIGN(ctx->dec_src_buf_size, 512));
 
 	mfc_debug_enter();
 	mfc_debug(2, "inst_no: %d, buf_addr: 0x%08x,\n"
@@ -601,7 +606,7 @@ static int s5p_mfc_set_dec_stream_buffer_v6(struct s5p_mfc_ctx *ctx,
 		ctx->inst_no, buf_addr, strm_size, strm_size);
 	writel(strm_size, mfc_regs->d_stream_data_size);
 	writel(buf_addr, mfc_regs->d_cpb_buffer_addr);
-	writel(buf_size->cpb, mfc_regs->d_cpb_buffer_size);
+	writel(cpb_size, mfc_regs->d_cpb_buffer_size);
 	writel(start_num_byte, mfc_regs->d_cpb_buffer_offset);
 
 	mfc_debug_leave();
@@ -2660,6 +2665,13 @@ const struct s5p_mfc_regs *s5p_mfc_init_regs_v6_plus(struct s5p_mfc_dev *dev)
 	R(e_hevc_lf_beta_offset_div2, S5P_FIMV_E_HEVC_LF_BETA_OFFSET_DIV2_V10);
 	R(e_hevc_lf_tc_offset_div2, S5P_FIMV_E_HEVC_LF_TC_OFFSET_DIV2_V10);
 	R(e_hevc_nal_control, S5P_FIMV_E_HEVC_NAL_CONTROL_V10);
+
+	if (!IS_MFCV13(dev))
+		goto done;
+
+	R(d_display_aspect_ratio, S5P_FIMV_D_DISPLAY_ASPECT_RATIO_V13);
+	R(d_display_extended_ar, S5P_FIMV_D_DISPLAY_EXTENDED_AR_V13);
+	R(d_h264_info, S5P_FIMV_D_H264_INFO_V13);
 
 done:
 	return &mfc_regs;

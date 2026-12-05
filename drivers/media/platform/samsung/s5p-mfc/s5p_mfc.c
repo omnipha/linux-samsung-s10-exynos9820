@@ -437,6 +437,7 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
 		ctx->consumed_stream += s5p_mfc_hw_call(dev->mfc_ops,
 						get_consumed_stream, dev);
 		if (ctx->codec_mode != S5P_MFC_CODEC_H264_DEC &&
+			ctx->codec_mode != S5P_MFC_CODEC_HEVC_DEC &&
 			ctx->codec_mode != S5P_MFC_CODEC_VP8_DEC &&
 			ctx->consumed_stream + STUFF_BYTE <
 			src_buf->b->vb2_buf.planes[0].bytesused) {
@@ -546,7 +547,8 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
 			ctx->state = MFCINST_HEAD_PARSED;
 
 		if ((ctx->codec_mode == S5P_MFC_CODEC_H264_DEC ||
-			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC) &&
+			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC ||
+			ctx->codec_mode == S5P_MFC_CODEC_HEVC_DEC) &&
 				!list_empty(&ctx->src_queue)) {
 			struct s5p_mfc_buf *src_buf;
 
@@ -1219,6 +1221,8 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 {
 	struct device *dev = &mfc_dev->plat_dev->dev;
 	unsigned long mem_size = SZ_4M;
+	u64 saved_coherent_mask = dev->coherent_dma_mask;
+	bool mfcv13_iommu = exynos_is_iommu_available(dev) && IS_MFCV13(mfc_dev);
 
 	if (IS_ENABLED(CONFIG_DMA_CMA) || exynos_is_iommu_available(dev))
 		mem_size = SZ_8M;
@@ -1230,8 +1234,37 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
 	if (!mfc_dev->mem_bitmap)
 		return -ENOMEM;
 
-	mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
-					       &mfc_dev->mem_base, GFP_KERNEL);
+	/*
+	 * MFCv13 RISC firmware translates every buffer DMA address as an
+	 * unsigned offset from RISC_BASE_ADDRESS (mem_base) within [0, 0xC0000000].
+	 * Place the firmware/context pool near 0x4F800000 and reset the iova
+	 * domain's cached32_node to the top of 32-bit space via a temporary
+	 * >256 KiB high-IOVA bounce free so all subsequent vb2/codec IOVAs
+	 * allocate top-down in [0x50000000, 0x100000000).
+	 */
+	if (mfcv13_iommu) {
+		void *anchor_virt;
+		dma_addr_t anchor_dma;
+
+		dev->coherent_dma_mask = min_t(u64, saved_coherent_mask,
+					       0xFFEFFFFFULL);
+		anchor_virt = dma_alloc_coherent(dev, SZ_512K, &anchor_dma,
+						 GFP_KERNEL);
+		dev->coherent_dma_mask = min_t(u64, saved_coherent_mask,
+					       0x4FFFFFFFULL);
+		mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
+						       &mfc_dev->mem_base,
+						       GFP_KERNEL);
+		dev->coherent_dma_mask = saved_coherent_mask;
+		if (anchor_virt)
+			dma_free_coherent(dev, SZ_512K, anchor_virt,
+					  anchor_dma);
+	} else {
+		mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
+						       &mfc_dev->mem_base,
+						       GFP_KERNEL);
+	}
+
 	if (!mfc_dev->mem_virt) {
 		bitmap_free(mfc_dev->mem_bitmap);
 		dev_err(dev, "failed to preallocate %ld MiB for the firmware and context buffers\n",
