@@ -180,6 +180,7 @@ struct csis {
 	struct regmap *pmu;
 	u32 pmu_phy_offset, phy_reset_bit;
 	bool phy_dc_combo;
+	bool phy_split_2lane;
 	bool pdaf_vc1;
 	unsigned int lanes, nr_sensors;
 	struct clk_bulk_data clks[C_NUM];
@@ -318,6 +319,8 @@ static void csis_phy_configure(struct csis *c, u32 speed)
 {
 	u32 hs_settle = settle ?: csis_settle_for(speed);
 	void __iomem *regs = c->phy;
+	void __iomem *sc = regs + (c->phy_split_2lane ? 0x0500 : 0x0000);
+	void __iomem *sd_base = regs + (c->phy_split_2lane ? 0x0000 : 0x0100);
 	u32 settle_clk_sel = 1, skew_delay_sel = 0, skew_cal_en = 0, t_clk_miss = 3;
 	u32 clk_div;
 	int i;
@@ -328,33 +331,38 @@ static void csis_phy_configure(struct csis *c, u32 speed)
 		if (speed < 4000)
 			skew_delay_sel = speed >= 3000 ? 1 : speed >= 2000 ? 2 : 3;
 	}
-	writel(0x00000001, regs + 0x0000);	/* SC_GNR_CON0 */
-	writel(0x00001450, regs + 0x0004);
-	writel(speed > 4500 ? 0 : 4, regs + 0x0008);
-	writel(speed > 4500 ? 0x8000 : 0x9000, regs + 0x000c);
-	writel(0x00000005, regs + 0x0010);
+	writel(0x00000001, sc + 0x0000);	/* SC_GNR_CON0 */
+	writel(0x00001450, sc + 0x0004);
+	writel(speed > 4500 ? 0 : 4, sc + 0x0008);
+	writel(speed > 4500 ? 0x8000 : 0x9000, sc + 0x000c);
+	writel(0x00000005, sc + 0x0010);
 	clk_div = max(0, (int)(5 - DIV_ROUND_UP(((t_clk_miss - 1) * speed) >> 2, 26)));
-	phy_bits(regs + 0x0010, 8, 2, clk_div);
-	writel(0x00000600, regs + 0x0014);
-	writel(0x00000301, regs + 0x0030);
-	for (i = 0; i < 4; i++) {
-		void __iomem *l = regs + i * 0x100;
+	phy_bits(sc + 0x0010, 8, 2, clk_div);
+	writel(0x00000600, sc + 0x0014);
+	writel(0x00000301, sc + 0x0030);
+	for (i = 0; i < min_t(unsigned int, c->lanes, 4); i++) {
+		void __iomem *l = sd_base + i * 0x100;
 
-		writel(0x00000001, l + 0x0100);	/* SD_GNR_CON0 */
-		writel(0x00001450, l + 0x0104);
-		writel(speed > 4500 ? 0 : 4, l + 0x0108);
-		writel(speed > 4500 ? 0x8260 : speed == 4500 ? 0x9260 : 0x9000, l + 0x010c);
-		writel(0x00000005, l + 0x0110);
-		phy_bits(l + 0x0110, 8, 2, skew_delay_sel);
-		writel(0x00000600, l + 0x0114);
+		writel(0x00000001, l + 0x0000);	/* SD_GNR_CON0 */
+		writel(0x00001450, l + 0x0004);
+		writel(speed > 4500 ? 0 : 4, l + 0x0008);
+		writel(speed > 4500 ? 0x8260 : speed == 4500 ? 0x9260 : 0x9000, l + 0x000c);
+		writel(0x00000005, l + 0x0010);
+		phy_bits(l + 0x0010, 8, 2, skew_delay_sel);
+		if (c->phy_split_2lane) {
+			phy_bits(l + 0x0010, 15, 1, 1);	/* RESETN_CFG_SEL */
+			phy_bits(l + 0x0010, 7, 1, 1);	/* RXDDRCLKHS_SEL */
+		}
+		writel(0x00000600, l + 0x0014);
 		/* D/C-PHY combo lanes 0..2 (Samsung PHY type 0xDC: CSIS0, CSIS2) */
-		if ((dc_combo < 0 ? c->phy_dc_combo : dc_combo) && i < 3)
-			writel(0x00000040, l + 0x0124);	/* SD_ANA_CON7 */
-		phy_bits(l + 0x0130, 0, 8, hs_settle);
-		phy_bits(l + 0x0130, 8, 1, settle_clk_sel);
-		writel(0x00000003, l + 0x0134);
-		phy_bits(l + 0x0140, 0, 1, skew_cal_en);
-		writel(0x0000081a, l + 0x0150);
+		if (!c->phy_split_2lane &&
+		    (dc_combo < 0 ? c->phy_dc_combo : dc_combo) && i < 3)
+			writel(0x00000040, l + 0x0024);	/* SD_ANA_CON7 */
+		phy_bits(l + 0x0030, 0, 8, hs_settle);
+		phy_bits(l + 0x0030, 8, 1, settle_clk_sel);
+		writel(0x00000003, l + 0x0034);
+		phy_bits(l + 0x0040, 0, 1, skew_cal_en);
+		writel(0x0000081a, l + 0x0050);
 	}
 }
 
@@ -1199,6 +1207,7 @@ static int csis_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL,
 				     "samsung,pmu-phy-offset / samsung,phy-reset-bit missing\n");
 	c->phy_dc_combo = of_property_read_bool(dev->of_node, "samsung,phy-dc-combo");
+	c->phy_split_2lane = of_property_read_bool(dev->of_node, "samsung,phy-split-2lane");
 	c->pdaf_vc1 = of_property_read_bool(dev->of_node, "samsung,pdaf-vc1");
 	c->pmu = syscon_regmap_lookup_by_phandle(dev->of_node, "samsung,pmu-syscon");
 	if (IS_ERR(c->pmu))

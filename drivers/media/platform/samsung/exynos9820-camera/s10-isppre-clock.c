@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* S10 camera clock diagnostic. Provider indices: 1 bus, 2 bus/4, 3 CSIS1,
- * 4 PDP DMA, 5 SYSMMU, 6 CSIS0, 7 CSIS2. Samsung exposes CSIS clocks as Q-channels.
+ * 4 PDP DMA, 5 SYSMMU, 6 CSIS0, 7 CSIS2, 8 CSIS4 (CSIS3_1). Samsung exposes CSIS clocks as Q-channels.
  * Leave all internal/manual gate words and reset clocks untouched. Only the
  * explicitly requested receiver Q-channel is changed, then restored.
  */
@@ -14,7 +14,7 @@
 
 extern bool s10_isppre_held;
 
-#define S10_NUM_QCH 5
+#define S10_NUM_QCH 6
 
 struct s10_camera_qch {
 	struct clk_hw hw;
@@ -80,6 +80,7 @@ static int s10_isppre_probe(struct platform_device *pdev)
 		{ "s10-isppre-sysmmu", 0x3088 },
 		{ "s10-isppre-csis0", 0x304c },
 		{ "s10-isppre-csis2", 0x3054 },
+		{ "s10-isppre-csis4", 0x3084 },
 	};
 	struct device *dev = &pdev->dev;
 	struct clk_hw_onecell_data *data;

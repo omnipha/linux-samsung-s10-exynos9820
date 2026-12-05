@@ -35,6 +35,7 @@
 #define S5K_REG_REVISION	0x0002
 #define S5K_REG_FRAME_COUNT	0x0005
 #define S5K_REG_MODE_SELECT	0x0100
+#define S5K_REG_ORIENTATION	0x0101
 #define S5K_REG_COARSE_INTEG	0x0202
 #define S5K_REG_ANALOG_GAIN	0x0204
 #define S5K_REG_FRAME_LENGTH	0x0340
@@ -73,8 +74,10 @@ struct s5k_model {
 	const char *name;
 	const char *firmware_name, *firmware_sha256;
 	bool has_master;
+	bool has_page;
+	u8 data_lanes;
 	u16 model_id;		/* 0: not known yet, only logged */
-	u16 revision;
+	u16 revision;		/* 0: not known yet, only logged */
 	u32 native_width, native_height;
 	u32 mbus_code;
 	u8 orientation;		/* image_orientation (0x0101): bit 0 H, bit 1 V flip */
@@ -120,6 +123,10 @@ static const char * const s5k3j1_supplies[] = {
 static const char * const s5k2l4_supplies[] = {
 	"retention", "avdd28", "avdd24", "core", "iovdd", "vddq",
 };
+/* Samsung's S5K4HA NORMAL/ON order: analog 2.8 V, core 1.2 V, I/O 1.8 V */
+static const char * const s5k4ha_supplies[] = {
+	"avdd", "dvdd", "iovdd",
+};
 
 #define MODE(_w, _h, _llp, _fll, _pclk, _link, _cx, _cy, _cw, _ch) { \
 	.width = _w, .height = _h, .line_length = _llp, .frame_length = _fll, \
@@ -164,11 +171,21 @@ static const struct s5k_mode s5k2l4_modes[] = {
 	     0, 0, 4032, 3024),
 };
 
+/* pclk = 278.2 MHz, 977 Mbit/s per lane on 2 data lanes */
+static const struct s5k_mode s5k4ha_modes[] = {
+	MODE(3104, 2326, 4880, 2375, 278200000, 488500000,
+	     88, 68, 3104, 2326),
+	MODE(768, 576, 3688, 628, 278200000, 488500000,
+	     104, 80, 3072, 2304),
+};
+
 static const struct s5k_model s5k3p9_model = {
 	.name = "s5k3p9",
 	.firmware_name = "samsung/s10/s5k3p9.s5k",
 	.firmware_sha256 = S5K3P9_FW_SHA256,
 	.has_master = true,
+	.has_page = true,
+	.data_lanes = 4,
 	.model_id = 0x3109, .revision = 0xa101,
 	.native_width = 4608, .native_height = 3456,
 	.mbus_code = S5K_MBUS_CODE,
@@ -184,6 +201,8 @@ static const struct s5k_model s5k3m3_model = {
 	.firmware_name = "samsung/s10/s5k3m3.s5k",
 	.firmware_sha256 = S5K3M3_FW_SHA256,
 	.has_master = false,
+	.has_page = true,
+	.data_lanes = 4,
 	.model_id = 0x30d3, .revision = 0xa301,
 	.native_width = 4208, .native_height = 3120,
 	.mbus_code = S5K_MBUS_CODE,
@@ -199,6 +218,8 @@ static const struct s5k_model s5k3j1_model = {
 	.firmware_name = "samsung/s10/s5k3j1.s5k",
 	.firmware_sha256 = S5K3J1_FW_SHA256,
 	.has_master = true,
+	.has_page = true,
+	.data_lanes = 4,
 	.model_id = 0x30a1, .revision = 0xa101,
 	.native_width = 3976, .native_height = 2736,
 	.mbus_code = S5K_MBUS_CODE,
@@ -215,6 +236,8 @@ static const struct s5k_model s5k2l4_model = {
 	.firmware_name = "samsung/s10/s5k2l4.s5k",
 	.firmware_sha256 = S5K2L4_FW_SHA256,
 	.has_master = false,
+	.has_page = true,
+	.data_lanes = 4,
 	.model_id = 0x20c4, .revision = 0xa102,
 	.native_width = 4032, .native_height = 3024,
 	.mbus_code = S5K_MBUS_CODE,
@@ -225,6 +248,23 @@ static const struct s5k_model s5k2l4_model = {
 	.reset_before_clk = false,
 	.exposure_min = 16, .exposure_margin = 48,
 	.modes = s5k2l4_modes, .num_modes = ARRAY_SIZE(s5k2l4_modes),
+};
+
+static const struct s5k_model s5k4ha_model = {
+	.name = "s5k4ha",
+	.firmware_name = "samsung/s10/s5k4ha.s5k",
+	.firmware_sha256 = S5K4HA_FW_SHA256,
+	.has_master = false,
+	.has_page = false,
+	.data_lanes = 2,
+	.model_id = 0x48ab, .revision = 0x0000,
+	.native_width = 3264, .native_height = 2448,
+	.mbus_code = S5K_MBUS_CODE,
+	.supplies = s5k4ha_supplies, .num_supplies = ARRAY_SIZE(s5k4ha_supplies),
+	.mux_state = -1,
+	.reset_before_clk = false,
+	.exposure_min = 4, .exposure_margin = 6,
+	.modes = s5k4ha_modes, .num_modes = ARRAY_SIZE(s5k4ha_modes),
 };
 
 struct s5k {
@@ -601,7 +641,8 @@ static int s5k_check_id(struct s5k *s)
 		return ret;
 	dev_info(&s->client->dev, "%s: model %#06x revision %#06x\n", m->name,
 		 model, revision);
-	if ((m->model_id && model != m->model_id) || revision != m->revision) {
+	if ((m->model_id && model != m->model_id) ||
+	    (m->revision && revision != m->revision)) {
 		dev_err(&s->client->dev,
 			"sensor %#06x/%#06x is not supported (need %#06x/%#06x)\n",
 			model, revision, m->model_id, m->revision);
@@ -617,6 +658,7 @@ static int s5k_enable_streams(struct v4l2_subdev *sd,
 	struct s5k *s = to_s5k(sd);
 	const struct s5k_model *m = s->model;
 	struct device *dev = &s->client->dev;
+	u8 mode_sel;
 	u16 val;
 	int ret;
 
@@ -627,10 +669,15 @@ static int s5k_enable_streams(struct v4l2_subdev *sd,
 	ret = s5k_check_id(s);
 	if (ret)
 		goto err_rpm;
-	ret = s5k_read16(s, S5K_REG_MODE_SELECT, &val);
+	if (m->has_page) {
+		ret = s5k_read16(s, S5K_REG_MODE_SELECT, &val);
+		mode_sel = val >> 8;
+	} else {
+		ret = s5k_read(s, S5K_REG_MODE_SELECT, &mode_sel, 1);
+	}
 	if (ret)
 		goto err_rpm;
-	if (val >> 8) {
+	if (mode_sel) {
 		ret = -EBUSY;
 		goto err_rpm;
 	}
@@ -639,7 +686,8 @@ static int s5k_enable_streams(struct v4l2_subdev *sd,
 	ret = ret ?: s5k_write_table(s, s->mode->regs, s->mode->num_regs);
 	if (m->master)
 		ret = ret ?: s5k_write_table(s, m->master, m->num_master);
-	ret = ret ?: s5k_write16(s, S5K_REG_PAGE, 0x4000);
+	if (m->has_page)
+		ret = ret ?: s5k_write16(s, S5K_REG_PAGE, 0x4000);
 	if (ret)
 		goto err_rpm;
 
@@ -648,9 +696,14 @@ static int s5k_enable_streams(struct v4l2_subdev *sd,
 	if (ret)
 		goto err_rpm;
 
-	ret = s5k_write16(s, S5K_REG_PAGE, 0x4000);
-	/* 16-bit write: mode_select (0x0100) and image_orientation (0x0101) */
-	ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, 0x0100 | m->orientation);
+	if (m->has_page) {
+		ret = s5k_write16(s, S5K_REG_PAGE, 0x4000);
+		/* 16-bit write: mode_select (0x0100) and image_orientation (0x0101) */
+		ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, 0x0100 | m->orientation);
+	} else {
+		ret = s5k_write(s, S5K_REG_ORIENTATION, m->orientation, 1);
+		ret = ret ?: s5k_write(s, S5K_REG_MODE_SELECT, 0x01, 1);
+	}
 	ret = ret ?: s5k_stream_wait(s, true);
 	if (ret) {
 		dev_err(dev, "failed to start streaming: %d\n", ret);
@@ -672,8 +725,12 @@ static int s5k_disable_streams(struct v4l2_subdev *sd,
 	struct device *dev = &s->client->dev;
 	int ret;
 
-	ret = s5k_write16(s, S5K_REG_PAGE, 0x4000);
-	ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, s->model->orientation);
+	if (s->model->has_page) {
+		ret = s5k_write16(s, S5K_REG_PAGE, 0x4000);
+		ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, s->model->orientation);
+	} else {
+		ret = s5k_write(s, S5K_REG_MODE_SELECT, 0x00, 1);
+	}
 	ret = ret ?: s5k_stream_wait(s, false);
 	if (ret)
 		dev_err(dev, "sensor stop not confirmed: %d\n", ret);
@@ -836,8 +893,9 @@ static int s5k_check_hwcfg(struct s5k *s)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot parse endpoint\n");
 
-	if (ep.bus.mipi_csi2.num_data_lanes != 4) {
-		ret = dev_err_probe(dev, -EINVAL, "only 4 data lanes are supported\n");
+	if (ep.bus.mipi_csi2.num_data_lanes != m->data_lanes) {
+		ret = dev_err_probe(dev, -EINVAL, "only %u data lanes are supported\n",
+				    m->data_lanes);
 		goto out;
 	}
 
@@ -1134,6 +1192,7 @@ static const struct of_device_id s5k_of_match[] = {
 	{ .compatible = "samsung,s5k3m3", .data = &s5k3m3_model },
 	{ .compatible = "samsung,s5k3j1", .data = &s5k3j1_model },
 	{ .compatible = "samsung,s5k2l4", .data = &s5k2l4_model },
+	{ .compatible = "samsung,s5k4ha", .data = &s5k4ha_model },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, s5k_of_match);
@@ -1154,10 +1213,11 @@ static struct i2c_driver s5k_driver = {
 module_i2c_driver(s5k_driver);
 
 MODULE_SOFTDEP("pre: mux-gpio ak7374");
-MODULE_DESCRIPTION("Samsung S5K3P9 / S5K3M3 / S5K3J1 / S5K2L4 image sensor driver (Galaxy S10)");
+MODULE_DESCRIPTION("Samsung S5K3P9 / S5K3M3 / S5K3J1 / S5K2L4 / S5K4HA image sensor driver (Galaxy S10)");
 MODULE_LICENSE("GPL");
 
 MODULE_FIRMWARE("samsung/s10/s5k3p9.s5k");
 MODULE_FIRMWARE("samsung/s10/s5k3m3.s5k");
 MODULE_FIRMWARE("samsung/s10/s5k3j1.s5k");
 MODULE_FIRMWARE("samsung/s10/s5k2l4.s5k");
+MODULE_FIRMWARE("samsung/s10/s5k4ha.s5k");
