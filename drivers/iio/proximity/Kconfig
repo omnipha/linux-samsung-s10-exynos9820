@@ -182,6 +182,17 @@ config SX9324
 	  To compile this driver as a module, choose M here: the
 	  module will be called sx9324.
 
+config SX9330
+	tristate "SX9330 Semtech capacitive SAR proximity sensor"
+	select REGMAP_I2C
+	depends on I2C
+	help
+	  Say Y here to build a driver for Semtech's SX9330
+	  capacitive SAR proximity sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called sx9330.
+
 config SX9360
 	tristate "SX9360 Semtech proximity sensor"
 	select IIO_BUFFER
