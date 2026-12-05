@@ -336,6 +336,10 @@
 		max77705_otg_vbus: usb-otg-vbus {
 			regulator-name = "usb-otg-vbus";
 		};
+
+		max77705_wc_uno: wc-uno-vbus {
+			regulator-name = "wc-uno-vbus";
+		};
 	};
 
 	max77705_muic: typec@25 {
