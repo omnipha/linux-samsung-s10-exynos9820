@@ -257,7 +257,7 @@ static const struct s5k_model s5k4ha_model = {
 	.has_master = false,
 	.has_page = false,
 	.data_lanes = 2,
-	.model_id = 0x0000, .revision = 0x0000,
+	.model_id = 0x48ab, .revision = 0x0000,
 	.native_width = 3264, .native_height = 2448,
 	.mbus_code = S5K_MBUS_CODE,
 	.supplies = s5k4ha_supplies, .num_supplies = ARRAY_SIZE(s5k4ha_supplies),

@@ -90,11 +90,11 @@ MODELS = {
         ],
     },
     "s5k4ha": {
-        "model_id": 0x0000,
+        "model_id": 0x48AB,
         "revision": 0x0000,
         "input_file": "fimc-is-cis-4ha-setA.h",
         "input_sha256": "1251d34578f6bcbc08e79e3eb910b53e5279d9841217eee066235a31531dd797",
-        "output_sha256": "d8254d7df316e94292c9adb7b583c4472a0db5ed103a55bc0f4feadf89e6caab",
+        "output_sha256": "6748c778328938f2221e6c2ed869be800153f02f72fa40ef99bc31c31cf66deb",
         "tables": [
             (TABLE_GLOBAL, ["sensor_4ha_setfile_A_Global"]),
             (TABLE_MODE_BASE + 0, ["sensor_4ha_setfile_A_3104x2326_24fps"]),

@@ -677,7 +677,7 @@
 		reg = <0x17090000 0x1000>,
 		      <0x170e0000 0x100>,
 		      <0x17020500 0x4>,
-		      <0x19163600 0x300>,
+		      <0x19163600 0x600>,
 		      <0x170d0000 0x500>;
 		reg-names = "csis", "dma-top", "phy-reset", "phy", "dma";
 		interrupts = <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>,
@@ -686,6 +686,7 @@
 		samsung,pmu-syscon = <&pmu_system_controller>;
 		samsung,pmu-phy-offset = <0x730>;
 		samsung,phy-reset-bit = <4>;
+		samsung,phy-split-2lane;
 		power-domains = <&pd_isppre>;
 		clock-names = "csis", "dma", "mmu", "bus";
 		clocks = <&camera_clock_isppre 8>,
