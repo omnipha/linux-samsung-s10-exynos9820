@@ -219,8 +219,27 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 					   struct cpuidle_driver *drv, int idx)
 {
 	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
+	int ret;
 
-	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
+	if (!idx) {
+		cpu_do_idle();
+		return 0;
+	}
+
+	/*
+	 * Fall back to WFI when a CPU_PM_ENTER notifier vetoes deeper idle
+	 * (e.g. Exynos9820 C2 group exclusion or s2idle sys_insuspend).
+	 * RCU idle was already entered by cpuidle_enter_state().
+	 */
+	if (cpu_pm_enter()) {
+		cpu_do_idle();
+		return 0;
+	}
+
+	ret = psci_cpu_suspend_enter(state[idx]);
+	cpu_pm_exit();
+
+	return ret ? -1 : idx;
 }
 
 static const struct of_device_id psci_idle_state_match[] = {
