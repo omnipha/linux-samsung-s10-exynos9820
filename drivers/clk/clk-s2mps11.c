@@ -15,6 +15,7 @@
 #include <linux/mfd/samsung/s2mps11.h>
 #include <linux/mfd/samsung/s2mps13.h>
 #include <linux/mfd/samsung/s2mps14.h>
+#include <linux/mfd/samsung/s2mps19.h>
 #include <linux/mfd/samsung/s5m8767.h>
 #include <linux/mfd/samsung/core.h>
 
@@ -122,6 +123,7 @@ static int s2mps11_clk_probe(struct platform_device *pdev)
 {
 	struct sec_pmic_dev *iodev = dev_get_drvdata(pdev->dev.parent);
 	struct s2mps11_clk *s2mps11_clks;
+	struct clk_init_data *clks_init;
 	struct clk_hw_onecell_data *clk_data;
 	unsigned int s2mps11_reg;
 	int i, ret = 0;
@@ -130,6 +132,11 @@ static int s2mps11_clk_probe(struct platform_device *pdev)
 	s2mps11_clks = devm_kcalloc(&pdev->dev, S2MPS11_CLKS_NUM,
 				sizeof(*s2mps11_clks), GFP_KERNEL);
 	if (!s2mps11_clks)
+		return -ENOMEM;
+
+	clks_init = devm_kmemdup(&pdev->dev, s2mps11_clks_init,
+				 sizeof(s2mps11_clks_init), GFP_KERNEL);
+	if (!clks_init)
 		return -ENOMEM;
 
 	clk_data = devm_kzalloc(&pdev->dev,
@@ -153,6 +160,12 @@ static int s2mps11_clk_probe(struct platform_device *pdev)
 	case S2MPS14X:
 		s2mps11_reg = S2MPS14_REG_RTCCTRL;
 		break;
+	case S2MPS19:
+		s2mps11_reg = S2MPS19_PMIC_RTCBUF;
+		/* Keep boot-enabled 32 kHz PMIC buffers active across init */
+		for (i = 0; i < S2MPS11_CLKS_NUM; i++)
+			clks_init[i].flags |= CLK_IGNORE_UNUSED;
+		break;
 	case S5M8767X:
 		s2mps11_reg = S5M8767_REG_CTRL1;
 		break;
@@ -162,7 +175,7 @@ static int s2mps11_clk_probe(struct platform_device *pdev)
 	}
 
 	/* Store clocks of_node in first element of s2mps11_clks array */
-	s2mps11_clks->clk_np = s2mps11_clk_parse_dt(pdev, s2mps11_clks_init);
+	s2mps11_clks->clk_np = s2mps11_clk_parse_dt(pdev, clks_init);
 	if (IS_ERR(s2mps11_clks->clk_np))
 		return PTR_ERR(s2mps11_clks->clk_np);
 
@@ -170,7 +183,7 @@ static int s2mps11_clk_probe(struct platform_device *pdev)
 		if (i == S2MPS11_CLK_CP && hwid == S2MPS14X)
 			continue; /* Skip clocks not present in some devices */
 		s2mps11_clks[i].iodev = iodev;
-		s2mps11_clks[i].hw.init = &s2mps11_clks_init[i];
+		s2mps11_clks[i].hw.init = &clks_init[i];
 		s2mps11_clks[i].mask = 1 << i;
 		s2mps11_clks[i].reg = s2mps11_reg;
 
@@ -178,13 +191,13 @@ static int s2mps11_clk_probe(struct platform_device *pdev)
 							&s2mps11_clks[i].hw);
 		if (IS_ERR(s2mps11_clks[i].clk)) {
 			dev_err(&pdev->dev, "Fail to register : %s\n",
-						s2mps11_clks_init[i].name);
+						clks_init[i].name);
 			ret = PTR_ERR(s2mps11_clks[i].clk);
 			goto err_reg;
 		}
 
 		s2mps11_clks[i].lookup = clkdev_hw_create(&s2mps11_clks[i].hw,
-					s2mps11_clks_init[i].name, NULL);
+					clks_init[i].name, NULL);
 		if (!s2mps11_clks[i].lookup) {
 			ret = -ENOMEM;
 			goto err_reg;
@@ -229,6 +242,7 @@ static const struct platform_device_id s2mps11_clk_id[] = {
 	{ "s2mps11-clk", S2MPS11X},
 	{ "s2mps13-clk", S2MPS13X},
 	{ "s2mps14-clk", S2MPS14X},
+	{ "s2mps19-clk", S2MPS19},
 	{ "s5m8767-clk", S5M8767X},
 	{ },
 };
@@ -257,6 +271,9 @@ static const struct of_device_id s2mps11_dt_match[] __used = {
 	}, {
 		.compatible = "samsung,s2mps14-clk",
 		.data = (void *)S2MPS14X,
+	}, {
+		.compatible = "samsung,s2mps19-clk",
+		.data = (void *)S2MPS19,
 	}, {
 		.compatible = "samsung,s5m8767-clk",
 		.data = (void *)S5M8767X,
