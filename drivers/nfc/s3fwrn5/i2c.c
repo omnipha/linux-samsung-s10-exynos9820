@@ -51,8 +51,8 @@ static int s3fwrn5_i2c_write(void *phy_id, struct sk_buff *skb)
 	phy->irq_skip = false;
 
 	ret = i2c_master_send(phy->i2c_dev, skb->data, skb->len);
-	if (ret == -EREMOTEIO) {
-		/* Retry, chip was in standby */
+	if (ret == -EREMOTEIO || ret == -ENXIO) {
+		/* Retry, chip was in standby (Exynos HSI2C reports -ENXIO on NACK) */
 		usleep_range(110000, 120000);
 		ret  = i2c_master_send(phy->i2c_dev, skb->data, skb->len);
 	}

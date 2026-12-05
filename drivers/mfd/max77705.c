@@ -15,10 +15,9 @@
 #include <linux/regmap.h>
 #include <linux/of.h>
 
-static struct mfd_cell max77705_devs[] = {
-	MFD_CELL_OF("max77705-rgb", NULL, NULL, 0, 0, "maxim,max77705-rgb"),
-	MFD_CELL_OF("max77705-charger", NULL, NULL, 0, 0, "maxim,max77705-charger"),
+static const struct mfd_cell max77705_devs[] = {
 	MFD_CELL_OF("max77705-haptic", NULL, NULL, 0, 0, "maxim,max77705-haptic"),
+	MFD_CELL_OF("max77705-rgb", NULL, NULL, 0, 0, "maxim,max77705-rgb"),
 };
 
 static const struct regmap_range max77705_readable_ranges[] = {
@@ -81,11 +80,13 @@ static const struct regmap_irq_chip max77705_irq_chip = {
 static int max77705_i2c_probe(struct i2c_client *i2c)
 {
 	struct device *dev = &i2c->dev;
+	struct device_node *rgb_np;
 	struct max77693_dev *max77705;
 	struct regmap_irq_chip_data *irq_data;
 	struct irq_domain *domain;
 	enum max77705_hw_rev pmic_rev;
 	unsigned int pmic_rev_value;
+	int n_devs = 1;
 	int ret;
 
 	max77705 = devm_kzalloc(dev, sizeof(*max77705), GFP_KERNEL);
@@ -121,8 +122,18 @@ static int max77705_i2c_probe(struct i2c_client *i2c)
 
 	domain = regmap_irq_get_domain(irq_data);
 
+	/*
+	 * Register the RGB LED cell only when present in DT (boards like
+	 * beyond2lte omit it). max77705-charger is an I2C client at 0x69.
+	 */
+	rgb_np = of_get_compatible_child(dev->of_node, "maxim,max77705-rgb");
+	if (rgb_np) {
+		n_devs = ARRAY_SIZE(max77705_devs);
+		of_node_put(rgb_np);
+	}
+
 	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE,
-				   max77705_devs, ARRAY_SIZE(max77705_devs),
+				   max77705_devs, n_devs,
 				   NULL, 0, domain);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to register child devices\n");

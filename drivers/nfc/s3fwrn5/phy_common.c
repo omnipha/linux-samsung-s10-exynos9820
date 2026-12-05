@@ -40,7 +40,8 @@ bool s3fwrn5_phy_power_ctrl(struct phy_common *phy, enum s3fwrn5_mode mode)
 	if (mode != S3FWRN5_MODE_COLD) {
 		msleep(S3FWRN5_EN_WAIT_TIME);
 		gpiod_set_value(phy->gpio_en, 0);
-		msleep(S3FWRN5_EN_WAIT_TIME);
+		/* Allow cold NFCC boot/OSC settle before the first NCI reset */
+		msleep(100);
 	}
 
 	return true;
