@@ -7,5 +7,6 @@ obj-$(CONFIG_VIDEO_EXYNOS9820_CSIS) += exynos9820-csis.o
 obj-$(CONFIG_VIDEO_S5K_CIS) += s5k-cis.o
 obj-$(CONFIG_VIDEO_AK7374) += ak7374.o
 obj-$(CONFIG_NVMEM_S10_CAM_EEPROM) += s10-cam-eeprom.o
+obj-$(CONFIG_VIDEO_S10_OIS_MCU) += s10-ois-mcu.o
 obj-$(CONFIG_REGULATOR_S10_S2MPB03) += s10-s2mpb03.o
 obj-$(CONFIG_REGULATOR_S10_S2MPB02) += s10-s2mpb02.o

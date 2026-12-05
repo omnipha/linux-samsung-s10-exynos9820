@@ -969,6 +969,42 @@
 			};
 		};
 
+		usi_ois: usi@109900c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x109900c0 0x20>;
+			ranges;
+
+			clock-names = "pclk",
+				      "ipclk";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI17_USI_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_USI17_USI_IPCLK>;
+
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			samsung,sysreg = <&sysreg_peric1 0x104c>;
+			status = "disabled";
+
+			hsi2c37: i2c@10990000 {
+				compatible = "samsung,exynos9820-hsi2c";
+				reg = <0x10990000 0xc0>;
+
+				clock-names = "hsi2c",
+					      "hsi2c_pclk";
+				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI17_USI_IPCLK>,
+					 <&cmu_peric1 CLK_GOUT_PERIC1_USI17_USI_PCLK>;
+
+				interrupts = <GIC_SPI 427 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-0 = <&hsi2c37_bus>;
+				pinctrl-names = "default";
+
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				status = "disabled";
+			};
+		};
+
 		usi17: usi@109a00c0 {
 			compatible = "samsung,exynos850-usi";
 			reg = <0x109a00c0 0x20>;

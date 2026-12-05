@@ -598,6 +598,19 @@
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
 	};
 
+	s10_ois_i2c_idle: s10-ois-i2c-idle {
+		samsung,pins = "gph0-4", "gph0-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	s10_ois_i2c_active: s10-ois-i2c-active {
+		samsung,pins = "gph0-4", "gph0-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
 	nfc_en: nfc-en-pins {
 		samsung,pins = "gpp6-2";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
@@ -903,6 +916,12 @@
 						regulator-max-microvolt = <1800000>;
 					};
 
+					s2mpb02_ldo10: s2mpb02-ldo10 {
+						regulator-name = "VDDD_1.8V_OIS";
+						regulator-min-microvolt = <1800000>;
+						regulator-max-microvolt = <1800000>;
+					};
+
 					s2mpb02_ldo11: s2mpb02-ldo11 {
 						regulator-name = "VDDA_2.8V_SUB";
 						regulator-min-microvolt = <2800000>;
@@ -1078,6 +1097,12 @@
 
 				s2mpb03_ldo6: s2mpb03-ldo6 {
 					regulator-name = "VDDA_2.8V_CAM";
+					regulator-min-microvolt = <2800000>;
+					regulator-max-microvolt = <2800000>;
+				};
+
+				s2mpb03_ldo7: s2mpb03-ldo7 {
+					regulator-name = "VDD_VM_2.8V_OIS";
 					regulator-min-microvolt = <2800000>;
 					regulator-max-microvolt = <2800000>;
 				};
@@ -1383,6 +1408,32 @@
 			label = "front-cam-eeprom";
 			size = <0x4000>;
 			vddio-supply = <&s2mpb02_ldo6>;
+		};
+	};
+};
+
+&usi_ois {
+	samsung,mode = <USI_MODE_I2C>;
+	samsung,clkreq-on;
+	status = "okay";
+
+	hsi2c37: i2c@10990000 {
+		pinctrl-names = "default", "camera-on";
+		pinctrl-0 = <&s10_ois_i2c_idle>;
+		pinctrl-1 = <&s10_ois_i2c_active>;
+		clock-frequency = <400000>;
+		samsung,reset-before-trans;
+		status = "okay";
+
+		ois_mcu: mcu@51 {
+			compatible = "samsung,s10-ois-mcu";
+			reg = <0x51>;
+			reset-gpios = <&gpg0 6 GPIO_ACTIVE_HIGH>;
+			boot0-gpios = <&gpm29 0 GPIO_ACTIVE_HIGH>;
+			vddd-supply = <&s2mpb02_ldo10>;
+			vm-supply = <&s2mpb03_ldo7>;
+			vddio-supply = <&s2mpb03_ldo3>;
+			vddaf-supply = <&s2mpb02_ldo14>;
 		};
 	};
 };
