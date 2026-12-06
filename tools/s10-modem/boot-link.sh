@@ -23,7 +23,7 @@ if grep -q '^s10_cp_boot' /proc/modules && [ "$(cut -d' ' -f3 /sys/kernel/debug/
   $R magic 2 >/dev/null 2>&1
   $R "irq 0xc2" 2 >/dev/null 2>&1
   echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
-  grep -q '^s10_modem_tty' /proc/modules || insmod tty/s10-modem-tty.ko
+  grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
   udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
   exec python3 -I s10modemd.py
 fi
@@ -41,6 +41,6 @@ $R magic 2 >/dev/null 2>&1
 $R "irq 0xc2" 2 >/dev/null 2>&1
 echo link up
 echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
-insmod tty/s10-modem-tty.ko
+grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
 udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
 exec python3 -I s10modemd.py

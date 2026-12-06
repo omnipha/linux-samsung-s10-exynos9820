@@ -49,8 +49,8 @@ dd if=/dev/zero of=/sys/kernel/debug/s10cp/shm bs=1 seek=$((0xb200008)) count=$(
 $R magic 2 >/dev/null 2>&1
 $R "irq 0xc2" 2 >/dev/null 2>&1
 echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
-grep -q '^s10_modem_tty' /proc/modules || insmod tty/s10-modem-tty.ko
-echo "    insmod s10-modem-tty rc=$?"
+grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
+echo "    load s10-modem-tty rc=$?"
 udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
 ls -l /dev/ttyCP* 2>&1
 
