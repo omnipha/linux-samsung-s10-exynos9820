@@ -496,15 +496,15 @@ static int s6sy761_probe(struct i2c_client *client)
 
 	touchscreen_parse_properties(sdata->input, true, &sdata->prop);
 
-	if (!input_abs_get_max(sdata->input, ABS_X) ||
-	    !input_abs_get_max(sdata->input, ABS_Y)) {
-		dev_warn(&client->dev, "the axis have not been set\n");
-	}
-
 	err = input_mt_init_slots(sdata->input, sdata->tx_channel,
 				  INPUT_MT_DIRECT);
 	if (err)
 		return err;
+
+	if (!input_abs_get_max(sdata->input, ABS_X) ||
+	    !input_abs_get_max(sdata->input, ABS_Y)) {
+		dev_warn(&client->dev, "the axis have not been set\n");
+	}
 
 	input_set_drvdata(sdata->input, sdata);
 
