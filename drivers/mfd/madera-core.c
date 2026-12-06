@@ -18,6 +18,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
 #include <linux/regulator/of_regulator.h>
 
@@ -451,6 +452,112 @@ static void madera_set_micbias_info(struct madera *madera)
 	}
 }
 
+#define MADERA_MICB_RATE		BIT(3)
+#define MADERA_MICB_DISCH		BIT(2)
+#define MADERA_MICB_BYPASS		BIT(1)
+#define MADERA_MICB_CHILD_DISCH_BASE	BIT(1)
+
+static void madera_configure_micbias(struct madera *madera)
+{
+	struct device_node *parent = madera->dev->of_node;
+	struct device_node *np;
+	struct regulator_desc desc = { };
+	struct regulator_init_data *init_data;
+	char name[12];
+	unsigned int val, mask, reg;
+	u32 disch;
+	int i, child, ret;
+
+	if (!parent)
+		return;
+
+	for (i = 0; i < madera->num_micbias; ++i) {
+		val = 0;
+		mask = 0;
+
+		for (child = 0; child < madera->num_childbias[i]; ++child) {
+			snprintf(name, sizeof(name), "MICBIAS%d%c",
+				 i + 1, 'A' + child);
+			np = of_get_child_by_name(parent, name);
+			if (!np)
+				continue;
+
+			disch = 0;
+			if (of_property_read_u32(np, "regulator-active-discharge",
+						 &disch))
+				disch = of_property_read_bool(np,
+						"regulator-active-discharge");
+
+			mask |= MADERA_MICB_CHILD_DISCH_BASE << (child * 4);
+			if (disch)
+				val |= MADERA_MICB_CHILD_DISCH_BASE << (child * 4);
+
+			of_node_put(np);
+		}
+
+		if (mask) {
+			reg = MADERA_MIC_BIAS_CTRL_5 + (i * 2);
+			ret = regmap_update_bits(madera->regmap, reg, mask, val);
+			if (ret)
+				dev_warn(madera->dev,
+					 "Failed to write 0x%x (%d)\n",
+					 reg, ret);
+		}
+
+		snprintf(name, sizeof(name), "MICBIAS%d", i + 1);
+		np = of_get_child_by_name(parent, name);
+		if (!np)
+			continue;
+
+		desc.name = name;
+		init_data = of_get_regulator_init_data(madera->dev, np, &desc);
+		if (init_data) {
+			u32 max_uv = init_data->constraints.max_uV;
+
+			if (!max_uv)
+				max_uv = 2800000;
+			max_uv = clamp_t(u32, max_uv, 1500000, 3000000);
+
+			mask = MADERA_MICB1_LVL_MASK | MADERA_MICB1_EXT_CAP |
+			       MADERA_MICB_RATE | MADERA_MICB_BYPASS;
+			val = ((max_uv - 1500000) / 100000) <<
+			      MADERA_MICB1_LVL_SHIFT;
+
+			if (of_property_read_bool(np, "cirrus,ext-cap"))
+				val |= MADERA_MICB1_EXT_CAP;
+
+			if (madera->num_childbias[i] == 0) {
+				disch = 0;
+				if (of_property_read_u32(np,
+						"regulator-active-discharge",
+						&disch))
+					disch = of_property_read_bool(np,
+						"regulator-active-discharge");
+				mask |= MADERA_MICB_DISCH;
+				if (disch)
+					val |= MADERA_MICB_DISCH;
+			}
+
+			if (init_data->constraints.soft_start)
+				val |= MADERA_MICB_RATE;
+
+			if (init_data->constraints.valid_ops_mask &
+			    REGULATOR_CHANGE_BYPASS)
+				val |= MADERA_MICB_BYPASS;
+
+			reg = MADERA_MIC_BIAS_CTRL_1 + i;
+			ret = regmap_update_bits(madera->regmap, reg,
+						 mask, val);
+			if (ret)
+				dev_warn(madera->dev,
+					 "Failed to write 0x%x (%d)\n",
+					 reg, ret);
+		}
+
+		of_node_put(np);
+	}
+}
+
 int madera_dev_init(struct madera *madera)
 {
 	struct device *dev = madera->dev;
@@ -712,6 +819,8 @@ int madera_dev_init(struct madera *madera)
 			goto err_reset;
 		}
 	}
+
+	madera_configure_micbias(madera);
 
 	/* Init 32k clock sourced from MCLK2 */
 	ret = clk_prepare_enable(madera->mclk[MADERA_MCLK2].clk);
