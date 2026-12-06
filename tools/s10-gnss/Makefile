@@ -4,8 +4,9 @@ PREFIX ?= /usr/local
 SBINDIR ?= $(PREFIX)/sbin
 BINDIR ?= $(PREFIX)/bin
 SYSTEMD_DROPIN_DIR ?= /etc/systemd/system/s10-gnss-measure.service.d
+SYSTEMD_UNIT_DIR ?= /etc/systemd/system
 
-.PHONY: all test check pty-test install
+.PHONY: all test check pty-test install install-sensorhub
 
 all: test
 
@@ -21,6 +22,7 @@ check: test
 	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe
 	sh -n s10-bbd-probe.sh
 	sh -n s10-gnss-measure.sh
+	sh -n s10-sensorhub.sh
 
 install:
 	install -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(SBINDIR)" "$(DESTDIR)$(SYSTEMD_DROPIN_DIR)"
@@ -38,3 +40,8 @@ install:
 	install -m 0755 s10-bbd-probe.py "$(DESTDIR)$(BINDIR)/s10-bbd-probe"
 	install -m 0755 s10-bbd-probe.sh "$(DESTDIR)$(SBINDIR)/s10-bbd-probe.sh"
 	install -m 0644 10-bbd-probe.conf "$(DESTDIR)$(SYSTEMD_DROPIN_DIR)/10-bbd-probe.conf"
+
+install-sensorhub:
+	install -d "$(DESTDIR)$(SBINDIR)" "$(DESTDIR)$(SYSTEMD_UNIT_DIR)"
+	install -m 0755 s10-sensorhub.sh "$(DESTDIR)$(SBINDIR)/s10-sensorhub"
+	install -m 0644 s10-sensorhub.service "$(DESTDIR)$(SYSTEMD_UNIT_DIR)/s10-sensorhub.service"

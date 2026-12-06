@@ -1,0 +1,18 @@
+[Unit]
+Description=BCM47752 Sensor Hub daemon (SSP IIO 6-sensor bridge)
+ConditionPathExists=/opt/android-root/vendor/lhd
+ConditionPathExists=/lib/firmware/bcm_sensorhub_a1.patch
+ConditionPathExists=/sys/bus/spi/devices/spi17.0/of_node
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/s10-sensorhub
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

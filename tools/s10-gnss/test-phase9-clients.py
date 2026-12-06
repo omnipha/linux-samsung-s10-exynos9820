@@ -4,6 +4,8 @@
 import importlib.util
 import os
 import struct
+import subprocess
+import tempfile
 import unittest
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -107,6 +109,31 @@ class TestSspSensorCodec(unittest.TestCase):
         self.assertEqual(samples[0]["raw"], (-1, -60, -4129))
         self.assertEqual(samples[1]["sensor"], "gyroscope")
         self.assertEqual(samples[1]["raw_mdps"], (-575, 555, -640))
+
+
+class TestSensorhubLauncher(unittest.TestCase):
+    def test_write_config_only_generates_expected_lhd_conf(self):
+        script = os.path.join(THIS_DIR, "s10-sensorhub.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = os.path.join(tmp, "run")
+            nv_dir = os.path.join(tmp, "nv")
+            os.makedirs(nv_dir)
+            env = dict(
+                os.environ,
+                S10_SENSORHUB_RUN=run_dir,
+                S10_NV_DIR=nv_dir,
+                S10_BBD_SPI="/sys/bus/spi/devices/spi17.0",
+            )
+            subprocess.run(["sh", script, "--write-config-only"], env=env, check=True)
+            conf_path = os.path.join(run_dir, "lhd.conf")
+            self.assertTrue(os.path.exists(conf_path))
+            conf = open(conf_path, "r", encoding="utf-8").read()
+            self.assertIn("LhePatch=/dev/bbd_patch\n", conf)
+            self.assertIn("LheBbdPacket=/dev/ttyBCM\n", conf)
+            self.assertIn("LheBbdSensor=/dev/bbd_sensor\n", conf)
+            self.assertIn("LheSensorIpc=true\n", conf)
+            self.assertIn(f"NvStorageDir={nv_dir}/\n", conf)
+            self.assertIn("Log=JAVA\n", conf)
 
 
 if __name__ == "__main__":
