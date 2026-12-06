@@ -365,6 +365,7 @@
 		interrupt-parent = <&gpa2>;
 		interrupts = <3 IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "host-wakeup";
+		max-speed = <2000000>;
 		/* Filled by bootloader or device-only overlay; never hardcode */
 		local-bd-address = [00 00 00 00 00 00];
 	};
