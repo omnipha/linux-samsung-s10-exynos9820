@@ -15,6 +15,7 @@
 #include <linux/mfd/samsung/s2mps11.h>
 #include <linux/mfd/samsung/s2mps14.h>
 #include <linux/mfd/samsung/s2mps19.h>
+#include <linux/mfd/samsung/s2mps20.h>
 #include <linux/mfd/samsung/s2mpu02.h>
 #include <linux/mfd/samsung/s2mpu05.h>
 #include <linux/mfd/samsung/s2mu005.h>
@@ -250,6 +251,30 @@ static const struct regmap_irq s2mps19_pmic_irqs[] = {
 	REGMAP_IRQ_REG(S2MPS19_IRQ_OC7, 6, S2MPS19_IRQ_OC7_MASK),
 };
 
+static const struct regmap_irq s2mps20_irqs[] = {
+	REGMAP_IRQ_REG(S2MPS20_COMMON_IRQ_PMIC, 0, S2MPS20_COMMON_INT_SRC_PMIC),
+	REGMAP_IRQ_REG(S2MPS20_COMMON_IRQ_UNUSED, 0, GENMASK(7, 1)),
+};
+
+static const struct regmap_irq s2mps20_pmic_irqs[] = {
+	REGMAP_IRQ_REG(S2MPS20_IRQ_PWRONF, 0, S2MPS20_IRQ_PWRONF_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_PWRONR, 0, S2MPS20_IRQ_PWRONR_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OC0, 0, S2MPS20_IRQ_OC0_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OC1, 0, S2MPS20_IRQ_OC1_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OC2, 0, S2MPS20_IRQ_OC2_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_WTSR, 0, S2MPS20_IRQ_WTSR_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_ADCDONE, 0, S2MPS20_IRQ_ADCDONE_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_WRSTB, 0, S2MPS20_IRQ_WRSTB_MASK),
+
+	REGMAP_IRQ_REG(S2MPS20_IRQ_120C, 1, S2MPS20_IRQ_120C_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_140C, 1, S2MPS20_IRQ_140C_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_TSD, 1, S2MPS20_IRQ_TSD_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OVP, 1, S2MPS20_IRQ_OVP_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OCP_B1S, 1, S2MPS20_IRQ_OCP_B1S_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OCP_B2S, 1, S2MPS20_IRQ_OCP_B2S_MASK),
+	REGMAP_IRQ_REG(S2MPS20_IRQ_OCP_B3S, 1, S2MPS20_IRQ_OCP_B3S_MASK),
+};
+
 static const struct regmap_irq s2mpu02_irqs[] = {
 	REGMAP_IRQ_REG(S2MPU02_IRQ_PWRONF, 0, S2MPS11_IRQ_PWRONF_MASK),
 	REGMAP_IRQ_REG(S2MPU02_IRQ_PWRONR, 0, S2MPS11_IRQ_PWRONR_MASK),
@@ -464,6 +489,25 @@ static const struct regmap_irq_chip s2mps19_irq_chip_pmic = {
 	.num_irqs = ARRAY_SIZE(s2mps19_pmic_irqs),
 };
 
+static const struct regmap_irq_chip s2mps20_irq_chip = {
+	.name = "s2mps20",
+	.status_base = S2MPS20_COMMON_INT,
+	.mask_base = S2MPS20_COMMON_INT_MASK,
+	.num_regs = 1,
+	.irqs = s2mps20_irqs,
+	.num_irqs = ARRAY_SIZE(s2mps20_irqs),
+};
+
+static const struct regmap_irq_chip s2mps20_irq_chip_pmic = {
+	.name = "s2mps20-pmic",
+	.domain_suffix = "pmic",
+	.status_base = S2MPS20_PMIC_INT1,
+	.mask_base = S2MPS20_PMIC_INT1M,
+	.num_regs = 2,
+	.irqs = s2mps20_pmic_irqs,
+	.num_irqs = ARRAY_SIZE(s2mps20_pmic_irqs),
+};
+
 static const struct regmap_irq_chip s2mpu02_irq_chip = {
 	.name = "s2mpu02",
 	.irqs = s2mpu02_irqs,
@@ -549,6 +593,11 @@ static struct regmap_irq_chip_data *sec_irq_init_s2mpg1x(struct sec_pmic_dev *se
 		chained_irq_chip = &s2mps19_irq_chip_pmic;
 		chained_pirq = S2MPS19_COMMON_IRQ_PMIC;
 		break;
+	case S2MPS20:
+		irq_chip = &s2mps20_irq_chip;
+		chained_irq_chip = &s2mps20_irq_chip_pmic;
+		chained_pirq = S2MPS20_COMMON_IRQ_PMIC;
+		break;
 	default:
 		return dev_err_ptr_probe(sec_pmic->dev, -EINVAL, "Unsupported device type %d\n",
 					 sec_pmic->device_type);
@@ -586,6 +635,7 @@ struct regmap_irq_chip_data *sec_irq_init(struct sec_pmic_dev *sec_pmic)
 	case S2MPG10:
 	case S2MPG11:
 	case S2MPS19:
+	case S2MPS20:
 		return sec_irq_init_s2mpg1x(sec_pmic);
 	case S2MPS11X:
 		sec_irq_chip = &s2mps11_irq_chip;
