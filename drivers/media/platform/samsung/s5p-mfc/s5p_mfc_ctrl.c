@@ -42,9 +42,9 @@ int s5p_mfc_alloc_firmware(struct s5p_mfc_dev *dev)
 }
 
 /* Load firmware */
-int s5p_mfc_load_firmware(struct s5p_mfc_dev *dev)
+static int __s5p_mfc_load_firmware(struct s5p_mfc_dev *dev, bool quiet)
 {
-	struct firmware *fw_blob;
+	const struct firmware *fw_blob;
 	int i, err = -EINVAL;
 
 	/* Firmware has to be present as a separate file or compiled
@@ -63,8 +63,14 @@ int s5p_mfc_load_firmware(struct s5p_mfc_dev *dev)
 	for (i = MFC_FW_MAX_VERSIONS - 1; i >= 0; i--) {
 		if (!dev->variant->fw_name[i])
 			continue;
-		err = request_firmware((const struct firmware **)&fw_blob,
-				dev->variant->fw_name[i], &dev->plat_dev->dev);
+		if (quiet)
+			err = firmware_request_nowarn(&fw_blob,
+					dev->variant->fw_name[i],
+					&dev->plat_dev->dev);
+		else
+			err = request_firmware(&fw_blob,
+					dev->variant->fw_name[i],
+					&dev->plat_dev->dev);
 		if (!err) {
 			dev->fw_ver = (enum s5p_mfc_fw_ver) i;
 			break;
@@ -72,7 +78,10 @@ int s5p_mfc_load_firmware(struct s5p_mfc_dev *dev)
 	}
 
 	if (err != 0) {
-		mfc_err("Firmware is not present in the /lib/firmware directory nor compiled in kernel\n");
+		if (quiet)
+			mfc_debug(2, "Firmware not available during probe; deferring load\n");
+		else
+			mfc_err("Firmware is not present in the /lib/firmware directory nor compiled in kernel\n");
 		return -EINVAL;
 	}
 	if (fw_blob->size > dev->fw_buf.size) {
@@ -86,6 +95,16 @@ int s5p_mfc_load_firmware(struct s5p_mfc_dev *dev)
 	release_firmware(fw_blob);
 	mfc_debug_leave();
 	return 0;
+}
+
+int s5p_mfc_load_firmware(struct s5p_mfc_dev *dev)
+{
+	return __s5p_mfc_load_firmware(dev, false);
+}
+
+int s5p_mfc_try_load_firmware(struct s5p_mfc_dev *dev)
+{
+	return __s5p_mfc_load_firmware(dev, true);
 }
 
 /* Release firmware memory */
