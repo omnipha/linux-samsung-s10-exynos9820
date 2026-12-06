@@ -92,6 +92,7 @@ DEFAULT_APPLY_ATTEMPTS = 3
 DEFAULT_FALLBACK_APPLY_ATTEMPTS = 2
 DEFAULT_ATTEMPT_TIMEOUT = 45.0
 DEFAULT_POLL_INTERVAL = 0.25
+DEFAULT_HCI_WAIT_TIMEOUT = 10.0
 # Keep total setup runtime strictly below beyond2lte-bt-setup.service
 # TimeoutStartSec=600 (60 s safety headroom).
 DEFAULT_SETUP_BUDGET = 540.0
@@ -205,6 +206,34 @@ def find_hci(serdev: str, sysfs_root: str = "/sys") -> str:
         if name.startswith("hci") and name[3:].isdigit():
             return name
     return ""
+
+
+def ensure_bt_driver_loaded(sysfs_root: str = "/sys") -> None:
+    """Load modular hci_uart on live systems if not already registered."""
+    if sysfs_root != "/sys":
+        return
+    drv_dir = os.path.join(sysfs_root, "bus", "serial", "drivers", BT_DRIVER_NAME)
+    if os.path.isdir(drv_dir):
+        return
+    subprocess.run(["modprobe", "-q", "hci_uart"], capture_output=True, check=False)
+
+
+def wait_for_hci(
+    serdev: str,
+    sysfs_root: str = "/sys",
+    timeout: float = DEFAULT_HCI_WAIT_TIMEOUT,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
+) -> str:
+    """Wait briefly for a bound serdev driver to finish registering hci<N>."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        hci = find_hci(serdev, sysfs_root)
+        if hci:
+            return hci
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return ""
+        time.sleep(min(poll_interval, rem))
 
 
 def hci_index_from_name(hci_name: str) -> int:
@@ -698,6 +727,9 @@ def main(argv=None) -> int:
             err(str(exc))
             return 1
 
+    if not args.status:
+        ensure_bt_driver_loaded(args.sysfs_root)
+
     serdev = find_serdev(args.sysfs_root, args.serdev)
     fw_path = find_firmware(args.fw_dirs)
     hci = find_hci(serdev, args.sysfs_root) if serdev else ""
@@ -862,6 +894,15 @@ def _run_setup(args, serdev, fw_path, hci, rev, target_le, bdaddr_file_state) ->
 
     # Refresh state after acquiring lock (a prior run may have finished patching).
     hci = find_hci(serdev, args.sysfs_root)
+    if not hci and os.path.exists(
+        os.path.join(args.sysfs_root, "bus", "serial", "drivers", BT_DRIVER_NAME, serdev)
+    ):
+        hci = wait_for_hci(
+            serdev,
+            args.sysfs_root,
+            timeout=min(float(args.timeout), DEFAULT_HCI_WAIT_TIMEOUT),
+            poll_interval=DEFAULT_POLL_INTERVAL,
+        )
     rev = read_hci_revision(hci, args.debugfs_root) if hci else None
     if hci and rev is None:
         rev = wait_for_hci_revision(hci, args.debugfs_root, timeout=min(args.timeout, 30))
