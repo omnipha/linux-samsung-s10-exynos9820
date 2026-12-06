@@ -59,6 +59,14 @@ class TestNfcTrigger(unittest.TestCase):
         self.assertEqual(idx_val, 0)
         self.assertEqual(proto_val, 0xde)
 
+    def test_stop_poll_already_idle(self):
+        client = object.__new__(trigger_mod.NfcNetlinkClient)
+        client.send_cmd = lambda cmd, attrs, ack=True: -22
+        self.assertEqual(client.stop_poll(0), 0)
+
+        client.send_cmd = lambda cmd, attrs, ack=True: -5
+        self.assertEqual(client.stop_poll(0), -5)
+
 
 if __name__ == "__main__":
     unittest.main()

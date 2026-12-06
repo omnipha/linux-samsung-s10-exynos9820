@@ -11,6 +11,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/regulator/consumer.h>
 
 #include <net/nfc/nfc.h>
 
@@ -52,15 +53,26 @@ static int s3fwrn5_i2c_write(void *phy_id, struct sk_buff *skb)
 
 	ret = i2c_master_send(phy->i2c_dev, skb->data, skb->len);
 	if (ret == -EREMOTEIO || ret == -ENXIO) {
-		/* Retry, chip was in standby (Exynos HSI2C reports -ENXIO on NACK) */
-		usleep_range(110000, 120000);
-		ret  = i2c_master_send(phy->i2c_dev, skb->data, skb->len);
+		/*
+		 * Retry after standby wakeup; try a short delay first for
+		 * controllers with a brief active window (e.g. S3NRN82) before
+		 * falling back to the legacy S3FWRN5 wakeup delay.
+		 */
+		usleep_range(10000, 15000);
+		ret = i2c_master_send(phy->i2c_dev, skb->data, skb->len);
+		if (ret == -EREMOTEIO || ret == -ENXIO) {
+			usleep_range(100000, 110000);
+			ret = i2c_master_send(phy->i2c_dev, skb->data, skb->len);
+		}
 	}
 
 	mutex_unlock(&phy->common.mutex);
 
-	if (ret < 0)
+	if (ret < 0) {
+		dev_warn_ratelimited(&phy->i2c_dev->dev,
+				     "i2c write failed: %d\n", ret);
 		return ret;
+	}
 
 	if (ret != skb->len)
 		return -EREMOTEIO;
@@ -178,6 +190,11 @@ static int s3fwrn5_i2c_probe(struct i2c_client *client)
 	if (IS_ERR(phy->clk))
 		return dev_err_probe(&client->dev, PTR_ERR(phy->clk),
 				     "failed to get clock\n");
+
+	ret = devm_regulator_get_enable_optional(&client->dev, "vdd");
+	if (ret < 0 && ret != -ENODEV)
+		return dev_err_probe(&client->dev, ret,
+				     "failed to enable vdd supply\n");
 
 	ret = s3fwrn5_probe(&phy->common.ndev, phy, &phy->i2c_dev->dev,
 			    &i2c_phy_ops);
