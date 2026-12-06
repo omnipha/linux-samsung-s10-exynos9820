@@ -4,7 +4,7 @@ Description=Load BCM4375 Bluetooth patch firmware and public BD_ADDR on beyond2l
 After=local-fs.target sys-kernel-debug.mount
 Wants=sys-kernel-debug.mount
 Before=bluetooth.service bluetooth.target
-ConditionPathExists=/sys/bus/serial/drivers/hci_uart_bcm
+ConditionPathExists=/sys/bus/serial/devices/serial0-0
 ConditionPathExistsGlob=/lib/firmware/brcm/BCM*.hcd
 ConditionPathExists=/etc/bluetooth/beyond2lte-bdaddr
 
