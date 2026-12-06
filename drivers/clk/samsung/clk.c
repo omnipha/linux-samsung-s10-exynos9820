@@ -497,7 +497,7 @@ void samsung_en_dyn_root_clk_gating(struct device_node *np,
 				    const struct samsung_cmu_info *cmu,
 				    bool cmu_has_pm)
 {
-	if (!ctx->auto_clock_gate)
+	if (!ctx->auto_clock_gate || (!ctx->drcg_offset && !ctx->memclk_offset))
 		return;
 
 	ctx->sysreg = syscon_regmap_lookup_by_phandle(np, "samsung,sysreg");
@@ -506,7 +506,8 @@ void samsung_en_dyn_root_clk_gating(struct device_node *np,
 		ctx->sysreg = NULL;
 	} else {
 		/* Enable DRCG for all bus components */
-		regmap_write(ctx->sysreg, ctx->drcg_offset, DRCG_EN_MSK);
+		if (ctx->drcg_offset)
+			regmap_write(ctx->sysreg, ctx->drcg_offset, DRCG_EN_MSK);
 		/* Enable memclk gate (not present on all sysreg) */
 		if (ctx->memclk_offset)
 			regmap_write_bits(ctx->sysreg, ctx->memclk_offset,
