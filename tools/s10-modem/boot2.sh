@@ -3,7 +3,7 @@
 # root, on FRESH phone boot: full CP boot + BL handshake. Output -> boot2.out
 cd /home/user/s10-modem
 R=./run.sh
-insmod boot/s10-cp-boot.ko $(cat /home/user/s10-modem/boot.params 2>/dev/null)
+grep -q '^s10_cp_boot' /proc/modules || modprobe s10-cp-boot $(cat /home/user/s10-modem/boot.params 2>/dev/null) || insmod boot/s10-cp-boot.ko $(cat /home/user/s10-modem/boot.params 2>/dev/null)
 python3 -I load-radio.py >/dev/null 2>&1
 $R mbox 3 >/dev/null 2>&1
 $R zero 3 >/dev/null 2>&1
