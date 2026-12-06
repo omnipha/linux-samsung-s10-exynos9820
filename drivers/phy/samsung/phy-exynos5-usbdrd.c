@@ -1936,12 +1936,14 @@ static int exynos9820_usbdrd_phy_init(struct phy *phy)
 	int ret;
 
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
-		ret = regulator_bulk_enable(phy_drd->drv_data->n_regulators,
-					    phy_drd->regulators);
-		if (ret) {
-			dev_err(phy_drd->dev,
-				"Failed to enable PHY regulator(s)\n");
-			return ret;
+		if (phy_drd->drv_data->n_regulators > 0) {
+			ret = regulator_bulk_enable(phy_drd->drv_data->n_regulators,
+						    phy_drd->regulators);
+			if (ret) {
+				dev_err(phy_drd->dev,
+					"Failed to enable PHY regulator(s)\n");
+				return ret;
+			}
 		}
 		/*
 		 * Release PIPE3 PMU isolation before UTMI init touches
@@ -1971,8 +1973,9 @@ err_isol:
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
 		if (!phy_drd->pipe3_inited)
 			exynos5_usbdrd_phy_isol(pipe3_inst, true);
-		regulator_bulk_disable(phy_drd->drv_data->n_regulators,
-				       phy_drd->regulators);
+		if (phy_drd->drv_data->n_regulators > 0)
+			regulator_bulk_disable(phy_drd->drv_data->n_regulators,
+					       phy_drd->regulators);
 	}
 	return ret;
 }
@@ -2008,8 +2011,10 @@ static int exynos9820_usbdrd_phy_exit(struct phy *phy)
 		exynos5_usbdrd_phy_isol(inst, true);
 		if (!phy_drd->pipe3_inited)
 			exynos5_usbdrd_phy_isol(pipe3_inst, true);
-		return regulator_bulk_disable(phy_drd->drv_data->n_regulators,
-					      phy_drd->regulators);
+		if (phy_drd->drv_data->n_regulators > 0)
+			return regulator_bulk_disable(phy_drd->drv_data->n_regulators,
+						      phy_drd->regulators);
+		return 0;
 	}
 
 	scoped_guard(mutex, &phy_drd->phy_mutex)
@@ -2598,8 +2603,9 @@ static const struct exynos5_usbdrd_phy_drvdata exynos9820_usbdrd_phy = {
 	.n_clks				= ARRAY_SIZE(exynos9820_clk_names),
 	.core_clk_names			= exynos9820_core_clk_names,
 	.n_core_clks			= ARRAY_SIZE(exynos9820_core_clk_names),
-	.regulator_names		= exynos5_regulator_names,
-	.n_regulators			= ARRAY_SIZE(exynos5_regulator_names),
+	/* Exynos 9820 PHY rails (vdd10/vdd33) live on dwc3-exynos; OTG VBUS is Type-C */
+	.regulator_names		= NULL,
+	.n_regulators			= 0,
 };
 
 static const struct exynos5_usbdrd_phy_drvdata exynos990_usbdrd_phy = {
@@ -3514,19 +3520,22 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 		dev_dbg(dev, "Not a multi-controller usbdrd phy\n");
 
 	/* Get regulators */
-	phy_drd->regulators = devm_kcalloc(dev,
-					   drv_data->n_regulators,
-					   sizeof(*phy_drd->regulators),
-					   GFP_KERNEL);
-	if (!phy_drd->regulators)
-		return -ENOMEM;
-	regulator_bulk_set_supply_names(phy_drd->regulators,
-					drv_data->regulator_names,
-					drv_data->n_regulators);
-	ret = devm_regulator_bulk_get(dev, drv_data->n_regulators,
-				      phy_drd->regulators);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to get regulators\n");
+	if (drv_data->n_regulators > 0) {
+		phy_drd->regulators = devm_kcalloc(dev,
+						   drv_data->n_regulators,
+						   sizeof(*phy_drd->regulators),
+						   GFP_KERNEL);
+		if (!phy_drd->regulators)
+			return -ENOMEM;
+		regulator_bulk_set_supply_names(phy_drd->regulators,
+						drv_data->regulator_names,
+						drv_data->n_regulators);
+		ret = devm_regulator_bulk_get(dev, drv_data->n_regulators,
+					      phy_drd->regulators);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to get regulators\n");
+	}
 
 	ret = exynos5_usbdrd_setup_notifiers(phy_drd);
 	if (ret)
