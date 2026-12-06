@@ -35,6 +35,7 @@ class Modem:
         self.asu = 99
         self.imei = None
         self.version = None
+        self.model = self.detect_model()
         self.last_mb = 0
         self.net = os.open('/dev/s10modem-net0', os.O_RDWR | os.O_NONBLOCK) if os.path.exists('/dev/s10modem-net0') else None
         self.ps_up = self.ps_down = 0
@@ -59,6 +60,25 @@ class Modem:
 
     # The CP only *notifies* signal strength (the GET is rejected), so keep the last value across daemon restarts.
     STATE = RUN + '/state.json'
+    DT_COMPATIBLE = '/sys/firmware/devicetree/base/compatible'
+    MODEL_MAP = (
+        ('samsung,beyond2lte', 'SM-G975F'),
+        ('samsung,beyond1lte', 'SM-G973F'),
+        ('samsung,beyond0lte', 'SM-G970F'),
+    )
+
+    @classmethod
+    def detect_model(cls, compat_path=DT_COMPATIBLE):
+        try:
+            with open(compat_path, 'rb') as f:
+                raw = f.read().decode('ascii', 'ignore')
+        except OSError:
+            return 'SM-G973F'
+        tokens = [t for t in raw.split('\x00') if t]
+        for compat, model in cls.MODEL_MAP:
+            if compat in tokens:
+                return model
+        return 'SM-G973F'
 
     def _load_state(self):
         try:
@@ -553,9 +573,11 @@ class AT:
                 return self.ok()
             if c == 'E0': self.echo = False; return self.ok()
             if c in ('I', 'I0', 'I1'):
-                return self.lines(['Manufacturer: Samsung', 'Model: SM-G973F', 'Revision: %s' % (m.version or '?'), 'IMEI: %s' % (m.imei or '')])
+                model = getattr(m, 'model', None) or Modem.detect_model()
+                return self.lines(['Manufacturer: Samsung', 'Model: %s' % model, 'Revision: %s' % (m.version or '?'), 'IMEI: %s' % (m.imei or '')])
             if c in ('+CGMI', '+GMI'): return self.lines(['Samsung'])
-            if c in ('+CGMM', '+GMM'): return self.lines(['SM-G973F'])
+            if c in ('+CGMM', '+GMM'):
+                return self.lines([getattr(m, 'model', None) or Modem.detect_model()])
             if c in ('+CGMR', '+GMR'): return self.lines([m.version or 'unknown'])
             if c in ('+CGSN', '+GSN'): return self.lines([m.imei or ''])
             if c == '+GCAP': return self.lines(['+GCAP: +CGSM,+DS'])

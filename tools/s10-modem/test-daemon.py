@@ -135,5 +135,27 @@ class Tests(unittest.TestCase):
             finally:
                 ns['log'] = old
 
+    def test_detect_model_from_dt_compatible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for compat, expected in (
+                (b'samsung,beyond2lte\x00samsung,exynos9820\x00', 'SM-G975F'),
+                (b'samsung,beyond1lte\x00samsung,exynos9820\x00', 'SM-G973F'),
+                (b'samsung,beyond0lte\x00samsung,exynos9820\x00', 'SM-G970F'),
+                (b'samsung,unknown\x00', 'SM-G973F'),
+            ):
+                p = Path(directory) / 'compatible'
+                p.write_bytes(compat)
+                self.assertEqual(Modem.detect_model(str(p)), expected)
+            self.assertEqual(Modem.detect_model(str(Path(directory) / 'missing')), 'SM-G973F')
+
+    def test_at_model_uses_detected_model(self):
+        self.m.model = 'SM-G975F'
+        self.m.version = 'G975FXXSGHWC2'
+        self.m.imei = ''
+        self.at.handle('AT+CGMM')
+        self.at.lines.assert_called_with(['SM-G975F'])
+        self.at.handle('ATI')
+        self.assertIn('Model: SM-G975F', self.at.lines.call_args.args[0])
+
 
 unittest.main()
