@@ -321,6 +321,9 @@ class NfcNetlinkClient:
         if rc == 0:
             log(f"NFC_CMD_STOP_POLL succeeded on nfc{dev_idx}")
             return 0
+        elif rc == -errno.EINVAL:
+            log(f"nfc{dev_idx} is already not polling")
+            return 0
         else:
             log(f"NFC_CMD_STOP_POLL returned error {rc}")
             return rc
