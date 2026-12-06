@@ -589,6 +589,49 @@ class TestS10BtSetup(unittest.TestCase):
         self.assertIn("matches_target=yes", stdout_b)
         self.assertLess(elapsed_b, 325.0)
 
+    def test_waits_for_async_hci_registration_without_rebind(self):
+        """When modular hci_uart_bcm is bound and registering hci0, wait instead of rebinding."""
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs, dbgfs, fwdir, bdfile, lockfile = self._make_mock_env(tmp, hci_revision=173)
+            hci_dir = os.path.join(sysfs, "bus", "serial", "devices", "serial0-0", "bluetooth", "hci0")
+            os.rmdir(hci_dir)
+            bound_link = os.path.join(sysfs, "bus", "serial", "drivers", "hci_uart_bcm", "serial0-0")
+            os.makedirs(bound_link)
+
+            def appear():
+                time.sleep(0.03)
+                os.makedirs(hci_dir, exist_ok=True)
+
+            t = threading.Thread(target=appear, daemon=True)
+            t.start()
+            rebind_calls = []
+            mgmt = FakeMgmt(self.BCM4375_DEF_LE, powered=False)
+            orig_wait = mod.DEFAULT_HCI_WAIT_TIMEOUT
+            mod.DEFAULT_HCI_WAIT_TIMEOUT = 1.0
+            try:
+                rc, stdout, stderr = self._run_main_patched(
+                    [
+                        "--sysfs-root", sysfs,
+                        "--debugfs-root", dbgfs,
+                        "--fw-dirs", fwdir,
+                        "--bdaddr-file", bdfile,
+                    ],
+                    mgmt_factory=lambda: mgmt,
+                    rebind_fn=lambda *a, **kw: rebind_calls.append(a) or ("hci0", 173),
+                    lockfile=lockfile,
+                )
+            finally:
+                mod.DEFAULT_HCI_WAIT_TIMEOUT = orig_wait
+                t.join(timeout=1.0)
+
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(rebind_calls, [])
+        self.assertIn("already patched (hci_revision=173); skipping rebind", stdout)
+        self.assertIn("matches_target=yes", stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
