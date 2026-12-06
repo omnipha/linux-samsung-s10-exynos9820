@@ -185,6 +185,7 @@ struct csis {
 	unsigned int lanes, nr_sensors;
 	struct clk_bulk_data clks[C_NUM];
 	unsigned long old_bus_rate;
+	unsigned long req_bus_hz;
 	bool rate_set;
 	int irq_csis, irq_dma;
 
@@ -253,17 +254,18 @@ static const struct csis_format *csis_find_fourcc(u32 fourcc)
 static int csis_runtime_resume(struct device *dev)
 {
 	struct csis *c = dev_get_drvdata(dev);
+	unsigned long target_bus_hz = c->req_bus_hz ?: bus_hz;
 	int ret, i;
 
 	ret = clk_prepare_enable(c->clks[C_BUS].clk);
 	if (ret)
 		return ret;
 	c->old_bus_rate = clk_get_rate(c->clks[C_BUS].clk);
-	if (bus_hz && bus_hz != c->old_bus_rate) {
-		ret = clk_set_rate(c->clks[C_BUS].clk, bus_hz);
+	if (target_bus_hz && target_bus_hz != c->old_bus_rate) {
+		ret = clk_set_rate(c->clks[C_BUS].clk, target_bus_hz);
 		if (ret)
 			dev_warn(dev, "cannot set the bus clock to %lu Hz: %d\n",
-				 bus_hz, ret);
+				 target_bus_hz, ret);
 		else
 			c->rate_set = true;
 	}
@@ -682,6 +684,21 @@ static int csis_enable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_state 
 	if (link_freq <= 0)
 		return dev_err_probe(c->dev, link_freq ? link_freq : -EINVAL,
 				     "the sensor does not report its link frequency\n");
+
+	/*
+	 * Active RAW10 pixel rate is (link_freq * 2 * lanes) / 10.
+	 * At 400 MHz dual-pixel (800 Mpix/s), 4608-px lines at 1027 MHz
+	 * (821.6 Mpix/s) overflow the CSIS line FIFO; step up to 533 MHz.
+	 */
+	if (bus_hz) {
+		u64 pix_rate = div_u64((u64)link_freq * c->lanes, 5);
+		unsigned long min_bus = DIV_ROUND_UP_ULL(pix_rate,
+							 1U << min(vc0_pixel_mode, 2U));
+
+		c->req_bus_hz = min_bus > bus_hz ? max(bus_hz, 533000000UL) : bus_hz;
+	} else {
+		c->req_bus_hz = 0;
+	}
 
 	ret = pm_runtime_resume_and_get(c->dev);
 	if (ret < 0)
