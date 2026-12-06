@@ -22,6 +22,7 @@
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
+#include <linux/workqueue.h>
 
 #define PPC_PMNC		0x0004
 #define PPC_CNTENS		0x0008
@@ -45,19 +46,17 @@ struct exynos9820_mif {
 	struct devfreq *gpu_devfreq;
 	struct devfreq_dev_profile profile;
 	struct devfreq_simple_ondemand_data ondemand;
-	struct dev_pm_qos_request cpu_qos_req;
-	struct dev_pm_qos_request gpu_qos_req;
+	struct dev_pm_qos_request floor_qos_req;
+	struct work_struct update_work;
 	struct notifier_block cpufreq_policy_nb;
 	struct notifier_block cpufreq_trans_nb;
 	struct notifier_block gpu_trans_nb;
 	struct mutex lock;
-	struct mutex qos_lock;
 	u32 cl1_freq_khz;
 	u32 cl2_freq_khz;
-	u32 cpu_qos_khz;
-	u32 gpu_qos_khz;
-	bool cpu_qos_active;
-	bool gpu_qos_active;
+	unsigned long gpu_freq_hz;
+	u32 floor_khz;
+	bool floor_qos_active;
 	bool constraints_registered;
 	bool inactive;
 	unsigned long init_rate;
@@ -101,38 +100,74 @@ static u32 exynos9820_gpu_min_mif_khz(unsigned long gpu_hz)
 	return 0;
 }
 
-static void exynos9820_mif_update_cpu_qos(struct exynos9820_mif *mif)
+static u32 exynos9820_mif_compute_floor_khz(const struct exynos9820_mif *mif)
 {
-	u32 req_khz;
+	u32 cpu_khz = max(exynos9820_cl1_min_mif_khz(mif->cl1_freq_khz),
+			  exynos9820_cl2_min_mif_khz(mif->cl2_freq_khz));
+	u32 gpu_khz = exynos9820_gpu_min_mif_khz(mif->gpu_freq_hz);
 
-	lockdep_assert_held(&mif->qos_lock);
-
-	if (!mif->cpu_qos_active)
-		return;
-
-	req_khz = max(exynos9820_cl1_min_mif_khz(mif->cl1_freq_khz),
-		      exynos9820_cl2_min_mif_khz(mif->cl2_freq_khz));
-	if (req_khz == mif->cpu_qos_khz)
-		return;
-
-	if (!dev_pm_qos_update_request(&mif->cpu_qos_req, req_khz))
-		mif->cpu_qos_khz = req_khz;
+	return max(cpu_khz, gpu_khz);
 }
 
-static void exynos9820_mif_update_gpu_qos(struct exynos9820_mif *mif,
-					  unsigned long gpu_hz)
+/*
+ * Enforce MIF floor raises synchronously under mif->lock so CPU/GPU never
+ * run above a safe MIF rate, while deferring dev_pm_qos_update_request() to
+ * update_work. Calling dev_pm_qos_update_request() inside GPU's
+ * DEVFREQ_TRANSITION_NOTIFIER self-deadlocks on dev_pm_qos_mtx when the GPU
+ * transition was initiated via devfreq_cooling or min/max_freq sysfs.
+ */
+static bool exynos9820_mif_apply_floor_locked(struct exynos9820_mif *mif)
 {
-	u32 req_khz = exynos9820_gpu_min_mif_khz(gpu_hz);
+	u32 new_floor_khz;
+	u32 old_floor_khz;
+	unsigned long floor_hz;
 
-	if (!mif->gpu_qos_active)
-		return;
+	lockdep_assert_held(&mif->lock);
 
-	mutex_lock(&mif->qos_lock);
-	if (req_khz != mif->gpu_qos_khz) {
-		if (!dev_pm_qos_update_request(&mif->gpu_qos_req, req_khz))
-			mif->gpu_qos_khz = req_khz;
+	old_floor_khz = mif->floor_khz;
+	new_floor_khz = exynos9820_mif_compute_floor_khz(mif);
+	mif->floor_khz = new_floor_khz;
+	floor_hz = (unsigned long)new_floor_khz * 1000UL;
+
+	if (!mif->inactive && floor_hz > READ_ONCE(mif->curr_freq)) {
+		unsigned long target_freq = floor_hz;
+		struct dev_pm_opp *opp;
+
+		opp = devfreq_recommended_opp(mif->dev, &target_freq, 0);
+		if (!IS_ERR(opp)) {
+			target_freq = dev_pm_opp_get_freq(opp);
+			dev_pm_opp_put(opp);
+			if (target_freq > mif->curr_freq &&
+			    !clk_set_rate(mif->clk, target_freq))
+				WRITE_ONCE(mif->curr_freq, target_freq);
+		}
 	}
-	mutex_unlock(&mif->qos_lock);
+
+	return mif->floor_qos_active && (new_floor_khz != old_floor_khz);
+}
+
+static void exynos9820_mif_qos_work(struct work_struct *work)
+{
+	struct exynos9820_mif *mif = container_of(work, struct exynos9820_mif,
+						  update_work);
+	u32 floor_khz;
+	int ret;
+
+	mutex_lock(&mif->lock);
+	if (mif->inactive || !mif->floor_qos_active) {
+		mutex_unlock(&mif->lock);
+		return;
+	}
+	floor_khz = mif->floor_khz;
+	mutex_unlock(&mif->lock);
+
+	ret = dev_pm_qos_update_request(&mif->floor_qos_req, floor_khz);
+	if (ret == 0 && mif->devfreq &&
+	    READ_ONCE(mif->curr_freq) > (unsigned long)floor_khz * 1000UL) {
+		mutex_lock(&mif->devfreq->lock);
+		update_devfreq(mif->devfreq);
+		mutex_unlock(&mif->devfreq->lock);
+	}
 }
 
 static int exynos9820_mif_cpufreq_policy_cb(struct notifier_block *nb,
@@ -141,6 +176,7 @@ static int exynos9820_mif_cpufreq_policy_cb(struct notifier_block *nb,
 	struct exynos9820_mif *mif = container_of(nb, struct exynos9820_mif,
 						  cpufreq_policy_nb);
 	struct cpufreq_policy *policy = data;
+	bool schedule_sync;
 	u32 freq = 0;
 
 	if (val != CPUFREQ_CREATE_POLICY && val != CPUFREQ_REMOVE_POLICY)
@@ -149,13 +185,16 @@ static int exynos9820_mif_cpufreq_policy_cb(struct notifier_block *nb,
 	if (val == CPUFREQ_CREATE_POLICY)
 		freq = policy->cur;
 
-	mutex_lock(&mif->qos_lock);
+	mutex_lock(&mif->lock);
 	if (cpumask_test_cpu(4, policy->cpus))
 		mif->cl1_freq_khz = freq;
 	else if (cpumask_test_cpu(6, policy->cpus))
 		mif->cl2_freq_khz = freq;
-	exynos9820_mif_update_cpu_qos(mif);
-	mutex_unlock(&mif->qos_lock);
+	schedule_sync = exynos9820_mif_apply_floor_locked(mif);
+	mutex_unlock(&mif->lock);
+
+	if (schedule_sync)
+		schedule_work(&mif->update_work);
 
 	return NOTIFY_OK;
 }
@@ -167,6 +206,7 @@ static int exynos9820_mif_cpufreq_trans_cb(struct notifier_block *nb,
 						  cpufreq_trans_nb);
 	struct cpufreq_freqs *freqs = data;
 	struct cpufreq_policy *policy = freqs->policy;
+	bool schedule_sync;
 	u32 target_khz;
 
 	if (val == CPUFREQ_PRECHANGE)
@@ -180,13 +220,16 @@ static int exynos9820_mif_cpufreq_trans_cb(struct notifier_block *nb,
 	    !cpumask_test_cpu(6, policy->cpus))
 		return NOTIFY_OK;
 
-	mutex_lock(&mif->qos_lock);
+	mutex_lock(&mif->lock);
 	if (cpumask_test_cpu(4, policy->cpus))
 		mif->cl1_freq_khz = target_khz;
 	else
 		mif->cl2_freq_khz = target_khz;
-	exynos9820_mif_update_cpu_qos(mif);
-	mutex_unlock(&mif->qos_lock);
+	schedule_sync = exynos9820_mif_apply_floor_locked(mif);
+	mutex_unlock(&mif->lock);
+
+	if (schedule_sync)
+		schedule_work(&mif->update_work);
 
 	return NOTIFY_OK;
 }
@@ -197,11 +240,23 @@ static int exynos9820_mif_gpu_trans_cb(struct notifier_block *nb,
 	struct exynos9820_mif *mif = container_of(nb, struct exynos9820_mif,
 						  gpu_trans_nb);
 	struct devfreq_freqs *freqs = data;
+	unsigned long gpu_hz;
+	bool schedule_sync;
 
 	if (val == DEVFREQ_PRECHANGE)
-		exynos9820_mif_update_gpu_qos(mif, max(freqs->old, freqs->new));
+		gpu_hz = max(freqs->old, freqs->new);
 	else if (val == DEVFREQ_POSTCHANGE)
-		exynos9820_mif_update_gpu_qos(mif, freqs->new);
+		gpu_hz = freqs->new;
+	else
+		return NOTIFY_OK;
+
+	mutex_lock(&mif->lock);
+	mif->gpu_freq_hz = gpu_hz;
+	schedule_sync = exynos9820_mif_apply_floor_locked(mif);
+	mutex_unlock(&mif->lock);
+
+	if (schedule_sync)
+		schedule_work(&mif->update_work);
 
 	return NOTIFY_OK;
 }
@@ -230,23 +285,40 @@ static void exynos9820_ppc_clear(void __iomem *base)
 	writel_relaxed(PPC_BIT_CHVALUE, base + PPC_CNTENC);
 }
 
+static int exynos9820_mif_get_cur_freq(struct device *dev, unsigned long *freq)
+{
+	struct exynos9820_mif *mif = dev_get_drvdata(dev);
+
+	*freq = READ_ONCE(mif->curr_freq);
+	return 0;
+}
+
 static int exynos9820_mif_target(struct device *dev, unsigned long *freq,
 				 u32 flags)
 {
 	struct exynos9820_mif *mif = dev_get_drvdata(dev);
 	struct dev_pm_opp *opp;
+	unsigned long floor_hz;
 	unsigned long target_freq;
 	int ret;
 
+	mutex_lock(&mif->lock);
+	floor_hz = (unsigned long)mif->floor_khz * 1000UL;
+	if (*freq < floor_hz) {
+		*freq = floor_hz;
+		flags &= ~DEVFREQ_FLAG_LEAST_UPPER_BOUND;
+	}
+
 	opp = devfreq_recommended_opp(dev, freq, flags);
-	if (IS_ERR(opp))
+	if (IS_ERR(opp)) {
+		mutex_unlock(&mif->lock);
 		return PTR_ERR(opp);
+	}
 
 	target_freq = dev_pm_opp_get_freq(opp);
 	dev_pm_opp_put(opp);
 	*freq = target_freq;
 
-	mutex_lock(&mif->lock);
 	if (mif->inactive || mif->curr_freq == target_freq) {
 		mutex_unlock(&mif->lock);
 		return 0;
@@ -254,7 +326,7 @@ static int exynos9820_mif_target(struct device *dev, unsigned long *freq,
 
 	ret = clk_set_rate(mif->clk, target_freq);
 	if (!ret)
-		mif->curr_freq = target_freq;
+		WRITE_ONCE(mif->curr_freq, target_freq);
 	mutex_unlock(&mif->lock);
 
 	return ret;
@@ -310,6 +382,7 @@ static int exynos9820_mif_get_dev_status(struct device *dev,
 static void exynos9820_mif_constraints_exit(void *data)
 {
 	struct exynos9820_mif *mif = data;
+	bool remove_qos;
 
 	if (!mif->constraints_registered)
 		return;
@@ -327,39 +400,32 @@ static void exynos9820_mif_constraints_exit(void *data)
 	cpufreq_unregister_notifier(&mif->cpufreq_policy_nb,
 				    CPUFREQ_POLICY_NOTIFIER);
 
-	mutex_lock(&mif->qos_lock);
-	if (mif->gpu_qos_active) {
-		dev_pm_qos_remove_request(&mif->gpu_qos_req);
-		mif->gpu_qos_active = false;
-	}
-	if (mif->cpu_qos_active) {
-		dev_pm_qos_remove_request(&mif->cpu_qos_req);
-		mif->cpu_qos_active = false;
-	}
-	mutex_unlock(&mif->qos_lock);
+	mutex_lock(&mif->lock);
+	remove_qos = mif->floor_qos_active;
+	mif->floor_qos_active = false;
+	mutex_unlock(&mif->lock);
+
+	cancel_work_sync(&mif->update_work);
+
+	if (remove_qos)
+		dev_pm_qos_remove_request(&mif->floor_qos_req);
 }
 
 static int exynos9820_mif_constraints_init(struct exynos9820_mif *mif,
 					   struct devfreq *gpu_df)
 {
 	struct cpufreq_policy *pol;
-	unsigned long gpu_hz = 0;
+	u32 init_floor_khz;
 	int ret;
 
-	ret = dev_pm_qos_add_request(mif->dev, &mif->cpu_qos_req,
+	INIT_WORK(&mif->update_work, exynos9820_mif_qos_work);
+
+	ret = dev_pm_qos_add_request(mif->dev, &mif->floor_qos_req,
 				     DEV_PM_QOS_MIN_FREQUENCY, 0);
 	if (ret < 0)
 		return ret;
-	mif->cpu_qos_active = true;
-
-	if (gpu_df) {
-		ret = dev_pm_qos_add_request(mif->dev, &mif->gpu_qos_req,
-					     DEV_PM_QOS_MIN_FREQUENCY, 0);
-		if (ret < 0)
-			goto err_rm_cpu_qos;
-		mif->gpu_qos_active = true;
-		mif->gpu_devfreq = gpu_df;
-	}
+	mif->floor_qos_active = true;
+	mif->gpu_devfreq = gpu_df;
 
 	mif->cpufreq_policy_nb.notifier_call = exynos9820_mif_cpufreq_policy_cb;
 	mif->cpufreq_trans_nb.notifier_call = exynos9820_mif_cpufreq_trans_cb;
@@ -368,7 +434,7 @@ static int exynos9820_mif_constraints_init(struct exynos9820_mif *mif,
 	ret = cpufreq_register_notifier(&mif->cpufreq_policy_nb,
 					CPUFREQ_POLICY_NOTIFIER);
 	if (ret)
-		goto err_rm_gpu_qos;
+		goto err_rm_qos;
 
 	ret = cpufreq_register_notifier(&mif->cpufreq_trans_nb,
 					CPUFREQ_TRANSITION_NOTIFIER);
@@ -385,7 +451,7 @@ static int exynos9820_mif_constraints_init(struct exynos9820_mif *mif,
 
 	mif->constraints_registered = true;
 
-	mutex_lock(&mif->qos_lock);
+	mutex_lock(&mif->lock);
 	pol = cpufreq_cpu_get(4);
 	if (pol) {
 		mif->cl1_freq_khz = pol->cur;
@@ -396,14 +462,14 @@ static int exynos9820_mif_constraints_init(struct exynos9820_mif *mif,
 		mif->cl2_freq_khz = pol->cur;
 		cpufreq_cpu_put(pol);
 	}
-	exynos9820_mif_update_cpu_qos(mif);
-	mutex_unlock(&mif->qos_lock);
+	if (mif->gpu_devfreq &&
+	    !pm_runtime_suspended(mif->gpu_devfreq->dev.parent))
+		mif->gpu_freq_hz = mif->gpu_devfreq->previous_freq;
+	exynos9820_mif_apply_floor_locked(mif);
+	init_floor_khz = mif->floor_khz;
+	mutex_unlock(&mif->lock);
 
-	if (mif->gpu_devfreq) {
-		if (!pm_runtime_suspended(mif->gpu_devfreq->dev.parent))
-			gpu_hz = mif->gpu_devfreq->previous_freq;
-		exynos9820_mif_update_gpu_qos(mif, gpu_hz);
-	}
+	dev_pm_qos_update_request(&mif->floor_qos_req, init_floor_khz);
 
 	return devm_add_action_or_reset(mif->dev,
 					exynos9820_mif_constraints_exit, mif);
@@ -414,16 +480,11 @@ err_unreg_trans:
 err_unreg_policy:
 	cpufreq_unregister_notifier(&mif->cpufreq_policy_nb,
 				    CPUFREQ_POLICY_NOTIFIER);
-err_rm_gpu_qos:
-	if (mif->gpu_qos_active) {
-		dev_pm_qos_remove_request(&mif->gpu_qos_req);
-		mif->gpu_qos_active = false;
-	}
+err_rm_qos:
 	mif->gpu_devfreq = NULL;
-err_rm_cpu_qos:
-	if (mif->cpu_qos_active) {
-		dev_pm_qos_remove_request(&mif->cpu_qos_req);
-		mif->cpu_qos_active = false;
+	if (mif->floor_qos_active) {
+		dev_pm_qos_remove_request(&mif->floor_qos_req);
+		mif->floor_qos_active = false;
 	}
 	return ret;
 }
@@ -494,7 +555,6 @@ static int exynos9820_mif_probe(struct platform_device *pdev)
 	mif->dev = dev;
 	mif->num_ppcs = num_ppcs;
 	mutex_init(&mif->lock);
-	mutex_init(&mif->qos_lock);
 	platform_set_drvdata(pdev, mif);
 
 	for (i = 0; i < num_ppcs; i++) {
@@ -537,6 +597,7 @@ static int exynos9820_mif_probe(struct platform_device *pdev)
 	mif->profile.polling_ms = EXYNOS9820_MIF_POLL_MS;
 	mif->profile.target = exynos9820_mif_target;
 	mif->profile.get_dev_status = exynos9820_mif_get_dev_status;
+	mif->profile.get_cur_freq = exynos9820_mif_get_cur_freq;
 
 	mif->ondemand.upthreshold = EXYNOS9820_MIF_UPTHRESHOLD;
 	mif->ondemand.downdifferential = EXYNOS9820_MIF_DOWNDIFF;
