@@ -122,6 +122,10 @@ static int max77705_i2c_probe(struct i2c_client *i2c)
 
 	domain = regmap_irq_get_domain(irq_data);
 
+	/* MFD child platform devices inherit parent->dma_mask (see sec-common). */
+	dev->coherent_dma_mask = 0;
+	dev->dma_mask = &dev->coherent_dma_mask;
+
 	/*
 	 * Register the RGB LED cell only when present in DT (boards like
 	 * beyond2lte omit it). max77705-charger is an I2C client at 0x69.

@@ -90,6 +90,7 @@ struct bcm_device_data {
  * @txco_clk: external reference frequency clock used by Bluetooth device
  * @lpo_clk: external LPO clock used by Bluetooth device
  * @supplies: VBAT and VDDIO supplies used by Bluetooth device
+ * @num_supplies: number of populated entries in @supplies
  * @res_enabled: whether clocks and supplies are prepared and enabled
  * @init_speed: default baudrate of Bluetooth device;
  *	the host UART is initially set to this baudrate so that
@@ -131,6 +132,7 @@ struct bcm_device {
 	struct clk		*txco_clk;
 	struct clk		*lpo_clk;
 	struct regulator_bulk_data supplies[BCM_NUM_SUPPLIES];
+	int			num_supplies;
 	bool			res_enabled;
 
 	u32			init_speed;
@@ -251,11 +253,11 @@ static int bcm_gpio_set_power(struct bcm_device *dev, bool powered)
 	int err;
 
 	if (powered && !dev->res_enabled) {
-		/* Intel Macs use bcm_apple_get_resources() and don't
-		 * have regulator supplies configured.
+		/* Intel Macs use bcm_apple_get_resources() and ACPI/DT boards
+		 * with always-on rails may have no regulator supplies.
 		 */
-		if (dev->supplies[0].supply) {
-			err = regulator_bulk_enable(BCM_NUM_SUPPLIES,
+		if (dev->num_supplies) {
+			err = regulator_bulk_enable(dev->num_supplies,
 						    dev->supplies);
 			if (err)
 				return err;
@@ -289,11 +291,11 @@ static int bcm_gpio_set_power(struct bcm_device *dev, bool powered)
 		clk_disable_unprepare(dev->txco_clk);
 		clk_disable_unprepare(dev->lpo_clk);
 
-		/* Intel Macs use bcm_apple_get_resources() and don't
-		 * have regulator supplies configured.
+		/* Intel Macs use bcm_apple_get_resources() and ACPI/DT boards
+		 * with always-on rails may have no regulator supplies.
 		 */
-		if (dev->supplies[0].supply)
-			regulator_bulk_disable(BCM_NUM_SUPPLIES,
+		if (dev->num_supplies)
+			regulator_bulk_disable(dev->num_supplies,
 					       dev->supplies);
 	}
 
@@ -313,8 +315,8 @@ err_lpo_clk_disable:
 	if (powered && !dev->res_enabled)
 		clk_disable_unprepare(dev->lpo_clk);
 err_regulator_disable:
-	if (powered && !dev->res_enabled)
-		regulator_bulk_disable(BCM_NUM_SUPPLIES, dev->supplies);
+	if (powered && !dev->res_enabled && dev->num_supplies)
+		regulator_bulk_disable(dev->num_supplies, dev->supplies);
 	return err;
 }
 
@@ -1091,9 +1093,13 @@ static struct clk *bcm_get_txco(struct device *dev)
 
 static int bcm_get_resources(struct bcm_device *dev)
 {
+	static const char * const supply_names[BCM_NUM_SUPPLIES] = {
+		"vbat",
+		"vddio",
+	};
 	const struct dmi_system_id *broken_irq_dmi_id;
 	const char *irq_con_id = "host-wakeup";
-	int err;
+	int i;
 
 	dev->name = dev_name(dev->dev);
 
@@ -1132,12 +1138,19 @@ static int bcm_get_resources(struct bcm_device *dev)
 	dev->set_device_wakeup = bcm_gpio_set_device_wakeup;
 	dev->set_shutdown = bcm_gpio_set_shutdown;
 
-	dev->supplies[0].supply = "vbat";
-	dev->supplies[1].supply = "vddio";
-	err = devm_regulator_bulk_get(dev->dev, BCM_NUM_SUPPLIES,
-				      dev->supplies);
-	if (err)
-		return err;
+	for (i = 0; i < BCM_NUM_SUPPLIES; i++) {
+		struct regulator *reg;
+
+		reg = devm_regulator_get_optional(dev->dev, supply_names[i]);
+		if (IS_ERR(reg)) {
+			if (PTR_ERR(reg) == -ENODEV)
+				continue;
+			return PTR_ERR(reg);
+		}
+		dev->supplies[dev->num_supplies].supply = supply_names[i];
+		dev->supplies[dev->num_supplies].consumer = reg;
+		dev->num_supplies++;
+	}
 
 	broken_irq_dmi_id = dmi_first_match(bcm_broken_irq_dmi_table);
 	if (broken_irq_dmi_id && broken_irq_dmi_id->driver_data) {
