@@ -137,6 +137,8 @@ static const char * const s5k4ha_supplies[] = {
 
 static const struct s5k_mode s5k3p9_modes[] = {
 	/* 26 MHz / 6 * 226 * 4 / 7 from the PLL registers of the mode table */
+	MODE(4608, 3456, 5088, 3666, 559619048, 1027000000,
+	     0, 0, 4608, 3456),
 	MODE(2304, 1728, 5088, 1832, 559619048, 1027000000,
 	     0, 0, 4608, 3456),
 };
