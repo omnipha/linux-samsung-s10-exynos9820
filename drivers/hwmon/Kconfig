@@ -1981,6 +1981,16 @@ config SENSORS_RASPBERRYPI_HWMON
 	  This driver can also be built as a module. If so, the module
 	  will be called raspberrypi-hwmon.
 
+config SENSORS_S2MPS20
+	tristate "Samsung S2MPS20 PMIC power/current monitor"
+	depends on MFD_SEC_ACPM
+	help
+	  If you say yes here you get support for the internal power and current
+	  ADC monitor on the Samsung S2MPS20 slave PMIC.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called s2mps20-hwmon.
+
 config SENSORS_SL28CPLD
 	tristate "Kontron sl28cpld hardware monitoring driver"
 	depends on MFD_SL28CPLD || COMPILE_TEST
