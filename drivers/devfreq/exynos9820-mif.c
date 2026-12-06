@@ -39,6 +39,10 @@
 #define EXYNOS9820_MIF_UPTHRESHOLD	60
 #define EXYNOS9820_MIF_DOWNDIFF		10
 
+static unsigned int min_floor_khz = 1352000;
+module_param(min_floor_khz, uint, 0644);
+MODULE_PARM_DESC(min_floor_khz, "Minimum MIF floor frequency in kHz (diagnostic)");
+
 struct exynos9820_mif {
 	struct device *dev;
 	struct clk *clk;
@@ -106,7 +110,7 @@ static u32 exynos9820_mif_compute_floor_khz(const struct exynos9820_mif *mif)
 			  exynos9820_cl2_min_mif_khz(mif->cl2_freq_khz));
 	u32 gpu_khz = exynos9820_gpu_min_mif_khz(mif->gpu_freq_hz);
 
-	return max(cpu_khz, gpu_khz);
+	return max3(cpu_khz, gpu_khz, min_floor_khz);
 }
 
 /*
