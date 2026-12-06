@@ -1378,10 +1378,10 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * Load fails if fs isn't mounted. Try loading anyway.
-	 * _open() will load it, it fails now. Ignore failure.
+	 * Load fails if fs isn't mounted. Try loading anyway without
+	 * emitting probe-time firmware errors; _open() will load it later.
 	 */
-	s5p_mfc_load_firmware(dev);
+	s5p_mfc_try_load_firmware(dev);
 
 	mutex_init(&dev->mfc_mutex);
 	init_waitqueue_head(&dev->queue);
