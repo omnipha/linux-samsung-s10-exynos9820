@@ -312,6 +312,14 @@ static int max17042_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 
+		/*
+		 * MAX17042/47/50/55 (and MAX77705) report Cycles (0x17) in
+		 * 1%-of-cycle units (0..65535% = 0..655.35 cycles); sysfs
+		 * cycle_count expects integer full cycles.
+		 */
+		if (chip->chip_type != MAXIM_DEVICE_TYPE_MAX77759)
+			data /= 100;
+
 		val->intval = data;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
