@@ -31,12 +31,12 @@
 			stride = <(1440 * 4)>;
 			format = "a8r8g8b8";
 			panel = <&panel>;
+		};
 
-			/* Dummy panel for simple-framebuffer dimension info */
-			panel: dummy-panel {
-				width-mm = <66>;
-				height-mm = <140>;
-			};
+		/* Dummy panel for simple-framebuffer dimension info */
+		panel: dummy-panel {
+			width-mm = <66>;
+			height-mm = <140>;
 		};
 	};
 

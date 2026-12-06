@@ -29,7 +29,11 @@ static int s3fwrn5_firmware_init(struct s3fwrn5_info *info)
 
 	/* Get firmware data */
 	ret = s3fwrn5_fw_request_firmware(fw_info);
-	if (ret < 0)
+	if (ret == -ENOENT)
+		dev_dbg(&fw_info->ndev->nfc_dev->dev,
+			"No fw file (%s), using chip firmware\n",
+			fw_info->fw_name);
+	else if (ret < 0)
 		dev_err(&fw_info->ndev->nfc_dev->dev,
 			"Failed to get fw file, ret=%02x\n", ret);
 	return ret;
