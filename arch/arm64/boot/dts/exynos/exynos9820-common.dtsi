@@ -230,6 +230,28 @@
 		};
 
 		regulators {
+			ldo10m: ldo10m {
+				regulator-name = "vdd10_usb";
+				regulator-min-microvolt = <700000>;
+				regulator-max-microvolt = <1100000>;
+				regulator-boot-on;
+			};
+
+			ldo11m: ldo11m {
+				regulator-name = "vdd18_usb";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo12m: ldo12m {
+				regulator-name = "vdd33_usb";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3350000>;
+				regulator-boot-on;
+			};
+
 			ldo19m: ldo19m {
 				regulator-name = "tsp_io";
 				regulator-min-microvolt = <1800000>;
@@ -416,8 +438,8 @@
 
 &usbdrd {
 	status = "okay";
-	vdd10-supply = <&reg_dummy>;
-	vdd33-supply = <&reg_dummy>;
+	vdd10-supply = <&ldo10m>;
+	vdd33-supply = <&ldo12m>;
 };
 
 &usi3 {

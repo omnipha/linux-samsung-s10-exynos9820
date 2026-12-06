@@ -1891,7 +1891,7 @@
 		sysreg_mfc: syscon@18810000 {
 			compatible = "samsung,exynos9820-mfc-sysreg", "syscon";
 			reg = <0x18810000 0x10000>;
-			clocks = <&cmu_mfc CLK_GOUT_MFC_SYSREG_MFC_PCLK>;
+			/* Clock omitted so syscon does not pin cmu_mfc and pd_mfc active */
 		};
 
 		sysmmu_mfc0: sysmmu@18890000 {
