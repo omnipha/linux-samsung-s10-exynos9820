@@ -51,6 +51,10 @@ static bool ppc_two_loop;
 module_param(ppc_two_loop, bool, 0644);
 MODULE_PARM_DESC(ppc_two_loop, "Separate reset/start loops when restarting PPCs");
 
+static bool ppc_dump;
+module_param(ppc_dump, bool, 0644);
+MODULE_PARM_DESC(ppc_dump, "Log one sample of per-PPC PMCNT/CCNT and auto-clear");
+
 struct exynos9820_mif {
 	struct device *dev;
 	struct clk *clk;
@@ -368,6 +372,7 @@ static int exynos9820_mif_get_dev_status(struct device *dev,
 	u32 best_pmcnt = 0;
 	u32 best_ccnt = 0;
 	unsigned int i;
+	bool do_dump = READ_ONCE(ppc_dump);
 
 	u32 mask = READ_ONCE(ppc_mask);
 
@@ -394,11 +399,18 @@ static int exynos9820_mif_get_dev_status(struct device *dev,
 		ccnt = readl_relaxed(mif->ppcs[i] + PPC_CCNT);
 		pmcnt = readl_relaxed(mif->ppcs[i] + PPC_PMCNT);
 
+		if (do_dump)
+			dev_info(dev, "ppc[%u]: pmcnt=%u ccnt=%u freq=%lu\n",
+				 i, pmcnt, ccnt, mif->curr_freq);
+
 		if (pmcnt > best_pmcnt || (!best_ccnt && ccnt)) {
 			best_pmcnt = pmcnt;
 			best_ccnt = ccnt;
 		}
 	}
+
+	if (do_dump)
+		WRITE_ONCE(ppc_dump, false);
 
 	if (READ_ONCE(ppc_two_loop)) {
 		for (i = 0; i < mif->num_ppcs; i++) {
