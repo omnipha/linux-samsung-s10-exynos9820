@@ -430,6 +430,7 @@ static const struct power_supply_desc s10_mfc_psy_desc = {
 	.properties	= s10_mfc_props,
 	.num_properties	= ARRAY_SIZE(s10_mfc_props),
 	.get_property	= s10_mfc_get_property,
+	.no_thermal	= true,
 };
 
 static irqreturn_t s10_mfc_det_irq(int irq, void *data)
