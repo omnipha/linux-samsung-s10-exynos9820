@@ -223,6 +223,7 @@ struct madera_extcon {
 	struct completion manual_mic_completion;
 
 	struct delayed_work micd_detect_work;
+	int hpdet_irq;
 
 	bool have_mic;
 	bool detecting;
