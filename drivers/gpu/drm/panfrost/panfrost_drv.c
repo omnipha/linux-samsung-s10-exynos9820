@@ -1083,8 +1083,8 @@ static const struct panfrost_compatible default_data = {
  * Match the AArch64 stage-1 format used by Samsung's kbase.
  */
 static const struct panfrost_compatible exynos9820_data = {
-	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
-	.supply_names = default_supplies,
+	.num_supplies = 0,
+	.supply_names = NULL,
 	.num_pm_domains = 1, /* optional */
 	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
 	.needs_pmu_power_check = true,

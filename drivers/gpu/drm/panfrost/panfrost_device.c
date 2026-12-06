@@ -135,6 +135,9 @@ static int panfrost_regulator_init(struct panfrost_device *pfdev)
 {
 	int ret, i;
 
+	if (!pfdev->comp->num_supplies)
+		return 0;
+
 	pfdev->regulators = devm_kcalloc(pfdev->base.dev, pfdev->comp->num_supplies,
 					 sizeof(*pfdev->regulators),
 					 GFP_KERNEL);
@@ -166,7 +169,7 @@ static int panfrost_regulator_init(struct panfrost_device *pfdev)
 
 static void panfrost_regulator_fini(struct panfrost_device *pfdev)
 {
-	if (!pfdev->regulators)
+	if (!pfdev->regulators || !pfdev->comp->num_supplies)
 		return;
 
 	regulator_bulk_disable(pfdev->comp->num_supplies, pfdev->regulators);
