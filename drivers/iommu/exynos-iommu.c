@@ -1528,4 +1528,8 @@ err_zero_lv2:
 	kmem_cache_destroy(lv2table_kmem_cache);
 	return ret;
 }
-core_initcall(exynos_iommu_init);
+/*
+ * Probe after iommu_subsys_init() (subsys_initcall) so iommu_def_domain_type
+ * is initialized before SYSMMU devices attach their master groups.
+ */
+subsys_initcall_sync(exynos_iommu_init);
