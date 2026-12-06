@@ -669,6 +669,42 @@
 		};
 	};
 
+	mif_opp_table: opp-table-mif {
+		compatible = "operating-points-v2";
+
+		/*
+		 * Rates from the stock Exynos9820 devfreq_mif table (421..2093 MHz).
+		 * ACPM programs vdd_mif alongside the clock rate.
+		 */
+		opp-421000000 {
+			opp-hz = /bits/ 64 <421000000>;
+		};
+
+		opp-676000000 {
+			opp-hz = /bits/ 64 <676000000>;
+		};
+
+		opp-845000000 {
+			opp-hz = /bits/ 64 <845000000>;
+		};
+
+		opp-1014000000 {
+			opp-hz = /bits/ 64 <1014000000>;
+		};
+
+		opp-1352000000 {
+			opp-hz = /bits/ 64 <1352000000>;
+		};
+
+		opp-1794000000 {
+			opp-hz = /bits/ 64 <1794000000>;
+		};
+
+		opp-2093000000 {
+			opp-hz = /bits/ 64 <2093000000>;
+		};
+	};
+
 	firmware {
 		acpm_ipc: power-management {
 			compatible = "samsung,exynos9820-acpm-ipc";
@@ -1986,6 +2022,19 @@
 			clocks = <&oscclk>,
 				 <&cmu_top CLK_DOUT_CMU_CORE_BUS>;
 			samsung,sysreg = <&sysreg_core>;
+		};
+
+		mif_devfreq: memory-controller@1a100000 {
+			compatible = "samsung,exynos9820-mif-devfreq";
+			reg = <0x1a100000 0x1000>, <0x1a110000 0x1000>,
+			      <0x1a1c0000 0x1000>, <0x1a1d0000 0x1000>,
+			      <0x1a120000 0x1000>, <0x1a130000 0x1000>,
+			      <0x1a140000 0x1000>, <0x1a150000 0x1000>,
+			      <0x1a160000 0x1000>, <0x1a170000 0x1000>;
+			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_MIF>;
+			clock-names = "mif";
+			operating-points-v2 = <&mif_opp_table>;
+			status = "disabled";
 		};
 
 		cmu_busc: clock-controller@1a200000 {

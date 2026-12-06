@@ -2073,3 +2073,7 @@
 &pdma0 {
 	status = "okay";
 };
+
+&mif_devfreq {
+	status = "okay";
+};
