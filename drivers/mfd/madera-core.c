@@ -287,14 +287,34 @@ static void madera_disable_hard_reset(struct madera *madera)
 	usleep_range(MADERA_RESET_MIN_US, MADERA_RESET_MAX_US);
 }
 
+static bool madera_keep_aod_on_resume(const struct madera *madera)
+{
+	return madera->type == CS47L93;
+}
+
+static int madera_dcvdd_notify(struct notifier_block *nb,
+			       unsigned long action, void *data)
+{
+	struct madera *madera = container_of(nb, struct madera, dcvdd_notifier);
+
+	dev_dbg(madera->dev, "DCVDD notify %lx\n", action);
+
+	/* Ensure DCVDD decays below POR before an immediate runtime resume */
+	if (action & REGULATOR_EVENT_DISABLE)
+		msleep(20);
+
+	return NOTIFY_DONE;
+}
+
 static int __maybe_unused madera_runtime_resume(struct device *dev)
 {
 	struct madera *madera = dev_get_drvdata(dev);
+	bool keep_aod = madera_keep_aod_on_resume(madera);
 	int ret;
 
 	dev_dbg(dev, "Leaving sleep mode\n");
 
-	if (!madera->reset_errata)
+	if (!madera->reset_errata && !keep_aod)
 		madera_enable_hard_reset(madera);
 
 	ret = regulator_enable(madera->dcvdd);
@@ -306,20 +326,22 @@ static int __maybe_unused madera_runtime_resume(struct device *dev)
 	regcache_cache_only(madera->regmap, false);
 	regcache_cache_only(madera->regmap_32bit, false);
 
-	if (madera->reset_errata)
-		usleep_range(ERRATA_DCVDD_MIN_US, ERRATA_DCVDD_MAX_US);
-	else
-		madera_disable_hard_reset(madera);
+	if (!keep_aod) {
+		if (madera->reset_errata)
+			usleep_range(ERRATA_DCVDD_MIN_US, ERRATA_DCVDD_MAX_US);
+		else
+			madera_disable_hard_reset(madera);
 
-	if (!madera->pdata.reset || madera->reset_errata) {
-		ret = madera_wait_for_boot(madera);
-		if (ret)
-			goto err;
+		if (!madera->pdata.reset || madera->reset_errata) {
+			ret = madera_wait_for_boot(madera);
+			if (ret)
+				goto err;
 
-		ret = madera_soft_reset(madera);
-		if (ret) {
-			dev_err(dev, "Failed to reset: %d\n", ret);
-			goto err;
+			ret = madera_soft_reset(madera);
+			if (ret) {
+				dev_err(dev, "Failed to reset: %d\n", ret);
+				goto err;
+			}
 		}
 	}
 
@@ -661,11 +683,22 @@ int madera_dev_init(struct madera *madera)
 		goto err_devs;
 	}
 
+	if (madera_keep_aod_on_resume(madera)) {
+		madera->dcvdd_notifier.notifier_call = madera_dcvdd_notify;
+		ret = regulator_register_notifier(madera->dcvdd,
+						  &madera->dcvdd_notifier);
+		if (ret) {
+			dev_err(dev, "Failed to register DCVDD notifier: %d\n",
+				ret);
+			goto err_dcvdd;
+		}
+	}
+
 	ret = regulator_bulk_enable(madera->num_core_supplies,
 				    madera->core_supplies);
 	if (ret) {
 		dev_err(dev, "Failed to enable core supplies: %d\n", ret);
-		goto err_dcvdd;
+		goto err_notifier;
 	}
 
 	if (madera->reset_errata)
@@ -864,6 +897,10 @@ err_reset:
 err_enable:
 	regulator_bulk_disable(madera->num_core_supplies,
 			       madera->core_supplies);
+err_notifier:
+	if (madera_keep_aod_on_resume(madera))
+		regulator_unregister_notifier(madera->dcvdd,
+					      &madera->dcvdd_notifier);
 err_dcvdd:
 	regulator_put(madera->dcvdd);
 err_devs:
@@ -885,6 +922,9 @@ int madera_dev_exit(struct madera *madera)
 	pm_runtime_disable(madera->dev);
 
 	regulator_disable(madera->dcvdd);
+	if (madera_keep_aod_on_resume(madera))
+		regulator_unregister_notifier(madera->dcvdd,
+					      &madera->dcvdd_notifier);
 	regulator_put(madera->dcvdd);
 
 	mfd_remove_devices_late(madera->dev);

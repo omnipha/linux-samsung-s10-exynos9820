@@ -1719,10 +1719,14 @@ static int madera_hpdet_start(struct madera_extcon *info)
 		break;
 	}
 
+	regmap_write(madera->regmap, MADERA_IRQ1_STATUS_6, MADERA_HPDET_EINT1);
+	enable_irq(info->hpdet_irq);
+
 	ret = regmap_update_bits(madera->regmap, MADERA_HEADPHONE_DETECT_1,
 				 MADERA_HP_POLL, MADERA_HP_POLL);
 	if (ret) {
 		dev_err(info->dev, "Can't start HPDET measurement: %d\n", ret);
+		disable_irq_nosync(info->hpdet_irq);
 		goto err;
 	}
 
@@ -1774,6 +1778,8 @@ static void madera_hpdet_stop(struct madera_extcon *info)
 	 * Ensure that the detect hardware has returned to idle
 	 */
 	madera_hpdet_wait(info);
+
+	disable_irq_nosync(info->hpdet_irq);
 
 	/* Reset back to starting range */
 	madera_hpdet_stop_micd(info);
@@ -3223,8 +3229,16 @@ static int madera_extcon_probe(struct platform_device *pdev)
 		goto err_pm_put;
 	}
 
-	ret = madera_request_irq(madera, MADERA_IRQ_HPDET,
-				 "HPDET", madera_hpdet_handler, info);
+	info->hpdet_irq = madera_get_irq_mapping(madera, MADERA_IRQ_HPDET);
+	if (info->hpdet_irq < 0) {
+		ret = info->hpdet_irq;
+		dev_err(&pdev->dev, "Failed to map HPDET IRQ: %d\n", ret);
+		goto err_micdet;
+	}
+
+	ret = request_threaded_irq(info->hpdet_irq, NULL, madera_hpdet_handler,
+				   IRQF_ONESHOT | IRQF_NO_AUTOEN,
+				   "HPDET", info);
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to get HPDET IRQ: %d\n", ret);
 		goto err_micdet;
@@ -3314,7 +3328,7 @@ err_rise_wake:
 err_rise:
 	madera_free_irq(madera, jack_irq_rise, info);
 err_hpdet:
-	madera_free_irq(madera, MADERA_IRQ_HPDET, info);
+	free_irq(info->hpdet_irq, info);
 err_micdet:
 	madera_free_irq(madera, MADERA_IRQ_MICDET1, info);
 err_pm_put:
@@ -3341,7 +3355,7 @@ static void madera_extcon_remove(struct platform_device *pdev)
 
 	madera_set_irq_wake(madera, jack_irq_rise, 0);
 	madera_set_irq_wake(madera, jack_irq_fall, 0);
-	madera_free_irq(madera, MADERA_IRQ_HPDET, info);
+	free_irq(info->hpdet_irq, info);
 	madera_free_irq(madera, MADERA_IRQ_MICDET1, info);
 	madera_free_irq(madera, jack_irq_rise, info);
 	madera_free_irq(madera, jack_irq_fall, info);
