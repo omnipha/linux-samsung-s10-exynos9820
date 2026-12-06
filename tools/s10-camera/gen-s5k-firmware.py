@@ -70,10 +70,11 @@ MODELS = {
         "revision": 0xA101,
         "input_file": "fimc-is-cis-3p9-setA.h",
         "input_sha256": "59e9e8cb37226cf3b25400e3180f6a0ab8d96ceada3164a0b3fa5a89156afac5",
-        "output_sha256": "23632888525d5cb24cf3a4fdb5cede3065eb7f445e291a9aa3f3bf7dde662a9c",
+        "output_sha256": "f56935e8759196c668a24cefb4fae101b1bfb12ba5b4dfecd48fd32d5da2a969",
         "tables": [
             (TABLE_GLOBAL, ["sensor_3p9_setfile_A_Global"]),
-            (TABLE_MODE_BASE + 0, ["sensor_3p9_setfile_A_2304x1728_60fps"]),
+            (TABLE_MODE_BASE + 0, ["sensor_3p9_setfile_A_4608x3456_30fps"]),
+            (TABLE_MODE_BASE + 1, ["sensor_3p9_setfile_A_2304x1728_60fps"]),
             (TABLE_MASTER, ["sensor_3p9_setfile_A_dualsync_Master"]),
         ],
     },
