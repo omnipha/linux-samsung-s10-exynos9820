@@ -654,9 +654,17 @@ static int ssp_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(ssp_pm_ops, ssp_suspend, ssp_resume);
 
+static const struct spi_device_id ssp_spi_ids[] = {
+	{ "sensorhub-rinato" },
+	{ "sensorhub-thermostat" },
+	{ }
+};
+MODULE_DEVICE_TABLE(spi, ssp_spi_ids);
+
 static struct spi_driver ssp_driver = {
 	.probe = ssp_probe,
 	.remove = ssp_remove,
+	.id_table = ssp_spi_ids,
 	.driver = {
 		.pm = pm_sleep_ptr(&ssp_pm_ops),
 		.of_match_table = ssp_of_match,
