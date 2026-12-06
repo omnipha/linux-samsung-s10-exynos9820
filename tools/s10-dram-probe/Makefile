@@ -3,6 +3,7 @@
 KDIR ?= $(CURDIR)/../../out
 
 obj-m += s10-dram-probe.o
+obj-m += s10-ect-probe.o
 
 .PHONY: all modules clean
 
