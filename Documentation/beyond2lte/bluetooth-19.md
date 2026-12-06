@@ -818,3 +818,66 @@ payloads, mocked `systemctl`, synthetic test addresses):
    (Phase 3 `s10-bt-pairing` tooling exists, no live pairing device / reboot run
    executed yet).
 3. **Bluetooth audio (A2DP/HFP/SCO):** remains out of scope by policy.
+
+## 13. Modular `hci_uart` + 2 Mbps cold-boot patchram (`feature/bt-fast-coldboot`, `7.2.0-rc2-g95db437ec96b`)
+
+### 13.1 Problem & root cause
+
+With `CONFIG_BT_HCIUART=y` built into the kernel image and `&serial1/bluetooth`
+lacking `max-speed`, cold boots on `56d3e88b6` hit two issues:
+
+1. `serial0-0` probed at ~2.9 s inside initramfs before rootfs mounted, failing
+   to load `brcm/BCM4362A2.samsung,beyond2lte.hcd` (`dmesg -l err`:
+   `Patch file not found`), forcing `beyond2lte-bt-setup` to unbind/rebind
+   `serial0-0` after `switch_root`.
+2. Without `max-speed = <2000000>;` in
+   `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`, patchram transferred
+   over UART at 115200 bps (~18 s) instead of 2 Mbps.
+
+### 13.2 Changes
+
+- `arch/arm64/configs/beyond2lte_defconfig`: `CONFIG_BT_HCIUART=m`.
+- `tools/s10-camera/s10-pack-initramfs`: strip `hci_uart.ko*` and `btbcm.ko*`
+  from the initramfs stage and re-run `depmod` so `systemd-udevd` probes
+  `serial0-0` only after `switch_root` mounts `/lib/firmware/brcm/`.
+- `tools/s10-bt/s10-bt-setup.py` + service units + `tools/s10-bt/test-s10-bt-setup.py`:
+  add `ensure_bt_driver_loaded()` and `wait_for_hci()` so setup waits for async
+  `hci0` registration without triggering unnecessary `serdev` rebinds.
+- `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`: add
+  `max-speed = <2000000>;` under `&serial1/bluetooth` (ported from `beyond1lte`
+  commit `9ac0e148362`).
+
+### 13.3 Measured cold-boot verification on `mb007` (`7.2.0-rc2-g95db437ec96b`)
+
+Booted via `pmos-mb007.conf` on `2026-12-06`:
+
+- **`sudo dmesg -l err`**: empty (`0` errors; no `Patch file not found` on
+  `serial0-0`).
+- **Kernel BT timeline (`journalctl -b -k --output=short-monotonic`)**:
+  - `79.392152`: `hci_uart` + Broadcom protocol registered after `switch_root`.
+  - `79.749007`: `hci0: BCM4362A2 'brcm/BCM4362A2.samsung,beyond2lte.hcd' Patch`
+    on first probe (`build 0000`).
+  - `81.676665`: `hci0: BCM4362A2 (000.017.017) build 0173` (~1.93 s patchram at
+    2 Mbps).
+  - `82.192049`: `Bluetooth: MGMT ver 1.23`.
+- **Service timeline**:
+  - `beyond2lte-bt-setup.service`: `80.275955` -> `82.928405` (`2.652 s`),
+    logging `hci0 on serial0-0 already patched (hci_revision=173); skipping rebind`
+    and `read=yes changed=yes before_eq_after=no matches_target=yes class=bcm4375b1-default->valid-unicast-global`.
+  - `bluetooth.service`: started at `89.035979`, before `greetd` (`96.005370`).
+- **Live DT property**:
+  `hexdump -C /sys/firmware/devicetree/base/soc@0/usi@108400c0/serial@10840000/bluetooth/max-speed`
+  = `00 1e 84 80` (`2000000`).
+- **`sudo /usr/local/sbin/s10-bt-health`**: `status=healthy`, `powered=yes`,
+  `power_state=on`, `pairable=yes`, `address_type=public`,
+  `bdaddr_class=valid-unicast-global`, `matches_target=yes`, `powered_flips=0`,
+  `exit_code=0`.
+- **`bluetoothctl --timeout 6 scan on`**: exit `0`, discovered multiple BLE
+  devices.
+- **`make -C tools/s10-bt test`**: `65/65` tests passed (`19` setup, `16`
+  pairing, `9` retry, `21` health).
+- **Companion checks on same boot**: `wlan0` UP with IPv4/IPv6, `s10-g3d-render 3`
+  `207 frames / 68.9 fps`, `s10-sensorhub.service` + `iio-sensor-proxy.service`
+  active (`15` IIO devices including `ssp-bcm477x-*`), `s5k2l4-capture.service`
+  exited `0`, `mmcli -L` reports `[Samsung] SM-G975F`, `/dev/watchdog0` active
+  (`60 s`), `/sys/fs/pstore/` empty, `tainted == 4100`.

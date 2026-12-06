@@ -44,6 +44,17 @@ if [ -d "$MODSRC/$REL" ]; then
     cp -a "$MODSRC/$REL/." "$STAGE/usr/lib/modules/$REL/"
     rm -f "$STAGE/usr/lib/modules/$REL/build" \
           "$STAGE/usr/lib/modules/$REL/source"
+    # Keep hci_uart out of early initramfs so systemd-udevd loads it after
+    # switch_root when /lib/firmware/brcm/BCM*.hcd is mounted (#19).
+    rm -f "$STAGE/usr/lib/modules/$REL/kernel/drivers/bluetooth/hci_uart.ko"* \
+          "$STAGE/usr/lib/modules/$REL/kernel/drivers/bluetooth/btbcm.ko"*
+    if command -v depmod >/dev/null 2>&1; then
+        if [ -d "$STAGE/lib/modules/$REL" ]; then
+            depmod -b "$STAGE" "$REL"
+        else
+            depmod -b "$STAGE/usr" "$REL"
+        fi
+    fi
 fi
 
 # Camera runtime tables (GPL, from this repository).
