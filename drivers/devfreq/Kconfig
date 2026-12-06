@@ -161,6 +161,16 @@ config ARM_SUN8I_A33_MBUS_DEVFREQ
 	  This adds the DEVFREQ driver for the MBUS controller in some
 	  Allwinner sun8i (A33 through H3) and sun50i (A64 and H5) SoCs.
 
+config ARM_EXYNOS9820_MIF_DEVFREQ
+	tristate "Samsung Exynos9820 MIF DEVFREQ Driver"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on COMMON_CLK
+	select DEVFREQ_GOV_SIMPLE_ONDEMAND
+	help
+	  This adds the DEVFREQ driver for the Exynos9820 MIF (Memory Interface)
+	  bus. It reads the hardware UM/PPC counters and scales the MIF ACPM
+	  DVFS clock across its OPP table.
+
 source "drivers/devfreq/event/Kconfig"
 
 endif # PM_DEVFREQ
