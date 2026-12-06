@@ -15,6 +15,7 @@
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/mfd/samsung/s2mpg11.h>
 #include <linux/mfd/samsung/s2mps19.h>
+#include <linux/mfd/samsung/s2mps20.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -501,6 +502,58 @@ static const struct regmap_config s2mps19_regmap_config_rtc = {
 	.cache_type = REGCACHE_FLAT,
 };
 
+static const struct regmap_range s2mps20_pmic_registers[] = {
+	regmap_reg_range(0x00, 0x4c), /* All PMIC & ADC registers */
+};
+
+static const struct regmap_range s2mps20_pmic_ro_registers[] = {
+	regmap_reg_range(0x00, 0x01), /* INT1, INT2 */
+	regmap_reg_range(0x04, 0x04), /* STATUS1 */
+};
+
+static const struct regmap_range s2mps20_pmic_nonvolatile_registers[] = {
+	regmap_reg_range(0x02, 0x03), /* INT1M, INT2M */
+};
+
+static const struct regmap_range s2mps20_pmic_precious_registers[] = {
+	regmap_reg_range(0x00, 0x01), /* INT1, INT2 */
+};
+
+static const struct regmap_access_table s2mps20_pmic_wr_table = {
+	.yes_ranges = s2mps20_pmic_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mps20_pmic_registers),
+	.no_ranges = s2mps20_pmic_ro_registers,
+	.n_no_ranges = ARRAY_SIZE(s2mps20_pmic_ro_registers),
+};
+
+static const struct regmap_access_table s2mps20_pmic_rd_table = {
+	.yes_ranges = s2mps20_pmic_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mps20_pmic_registers),
+};
+
+static const struct regmap_access_table s2mps20_pmic_volatile_table = {
+	.no_ranges = s2mps20_pmic_nonvolatile_registers,
+	.n_no_ranges = ARRAY_SIZE(s2mps20_pmic_nonvolatile_registers),
+};
+
+static const struct regmap_access_table s2mps20_pmic_precious_table = {
+	.yes_ranges = s2mps20_pmic_precious_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mps20_pmic_precious_registers),
+};
+
+static const struct regmap_config s2mps20_regmap_config_pmic = {
+	.name = "pmic",
+	.reg_bits = ACPM_ADDR_BITS,
+	.val_bits = 8,
+	.max_register = S2MPS20_PMIC_ADC_DATA,
+	.wr_table = &s2mps20_pmic_wr_table,
+	.rd_table = &s2mps20_pmic_rd_table,
+	.volatile_table = &s2mps20_pmic_volatile_table,
+	.precious_table = &s2mps20_pmic_precious_table,
+	.num_reg_defaults_raw = S2MPS20_PMIC_ADC_DATA + 1,
+	.cache_type = REGCACHE_FLAT,
+};
+
 struct sec_pmic_acpm_shared_bus_context {
 	struct acpm_handle *acpm;
 	unsigned int acpm_chan_id;
@@ -707,10 +760,19 @@ static const struct sec_pmic_acpm_platform_data s2mps19_data = {
 	.regmap_cfg_rtc = &s2mps19_regmap_config_rtc,
 };
 
+static const struct sec_pmic_acpm_platform_data s2mps20_data = {
+	.device_type = S2MPS20,
+	.acpm_chan_id = 2,
+	.speedy_channel = 1,
+	.regmap_cfg_common = &s2mps19_regmap_config_common,
+	.regmap_cfg_pmic = &s2mps20_regmap_config_pmic,
+};
+
 static const struct of_device_id sec_pmic_acpm_of_match[] = {
 	{ .compatible = "samsung,s2mpg10-pmic", .data = &s2mpg10_data, },
 	{ .compatible = "samsung,s2mpg11-pmic", .data = &s2mpg11_data, },
 	{ .compatible = "samsung,s2mps19-pmic", .data = &s2mps19_data, },
+	{ .compatible = "samsung,s2mps20-pmic", .data = &s2mps20_data, },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, sec_pmic_acpm_of_match);

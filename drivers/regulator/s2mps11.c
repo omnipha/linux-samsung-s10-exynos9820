@@ -24,6 +24,7 @@
 #include <linux/mfd/samsung/s2mps14.h>
 #include <linux/mfd/samsung/s2mps15.h>
 #include <linux/mfd/samsung/s2mps19.h>
+#include <linux/mfd/samsung/s2mps20.h>
 #include <linux/mfd/samsung/s2mpu02.h>
 #include <linux/mfd/samsung/s2mpu05.h>
 
@@ -1886,6 +1887,82 @@ static const struct regulator_desc s2mps19_regulators[] = {
 	},
 };
 
+static int s2mps20_regulator_enable(struct regulator_dev *rdev)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(rdev->regmap, rdev->desc->enable_reg, &val);
+	if (ret)
+		return ret;
+
+	/* Preserve non-zero hardware/PWREN control mode (e.g. 0x40/0x80) */
+	if (val & rdev->desc->enable_mask)
+		return 0;
+
+	return regulator_enable_regmap(rdev);
+}
+
+static const struct regulator_ops s2mps20_reg_ops = {
+	.list_voltage		= regulator_list_voltage_linear,
+	.map_voltage		= regulator_map_voltage_linear,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.enable			= s2mps20_regulator_enable,
+	.disable		= regulator_disable_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
+};
+
+#define regulator_desc_s2mps20_ldo(num, min_uv, step) {	\
+	.name		= "ldo"#num"s",			\
+	.id		= S2MPS20_LDO##num,		\
+	.of_match	= of_match_ptr("ldo"#num"s"),	\
+	.regulators_node = of_match_ptr("regulators"),	\
+	.ops		= &s2mps20_reg_ops,		\
+	.type		= REGULATOR_VOLTAGE,		\
+	.owner		= THIS_MODULE,			\
+	.min_uV		= min_uv,			\
+	.uV_step	= step,				\
+	.n_voltages	= S2MPS20_LDO_N_VOLTAGES,	\
+	.vsel_reg	= S2MPS20_PMIC_L##num##CTRL,	\
+	.vsel_mask	= S2MPS20_LDO_VSEL_MASK,	\
+	.enable_reg	= S2MPS20_PMIC_L##num##CTRL,	\
+	.enable_mask	= S2MPS20_ENABLE_MASK,		\
+	.enable_time	= S2MPS20_ENABLE_TIME_LDO,	\
+}
+
+#define regulator_desc_s2mps20_buck(num, min_uv, step) {	\
+	.name		= "buck"#num"s",			\
+	.id		= S2MPS20_BUCK##num,			\
+	.of_match	= of_match_ptr("buck"#num"s"),		\
+	.regulators_node = of_match_ptr("regulators"),		\
+	.ops		= &s2mps20_reg_ops,			\
+	.type		= REGULATOR_VOLTAGE,			\
+	.owner		= THIS_MODULE,				\
+	.min_uV		= min_uv,				\
+	.uV_step	= step,					\
+	.n_voltages	= S2MPS20_BUCK_N_VOLTAGES,		\
+	.vsel_reg	= S2MPS20_PMIC_B##num##S_OUT,		\
+	.vsel_mask	= S2MPS20_BUCK_VSEL_MASK,		\
+	.enable_reg	= S2MPS20_PMIC_B##num##S_CTRL,		\
+	.enable_mask	= S2MPS20_ENABLE_MASK,			\
+	.enable_time	= S2MPS20_ENABLE_TIME_BUCK,		\
+}
+
+static const struct regulator_desc s2mps20_regulators[] = {
+	regulator_desc_s2mps20_ldo(1, MIN_300_MV, STEP_25_MV),
+	regulator_desc_s2mps20_ldo(2, MIN_700_MV, STEP_25_MV),
+	regulator_desc_s2mps20_ldo(7, MIN_700_MV, STEP_25_MV),
+	regulator_desc_s2mps20_ldo(8, MIN_700_MV, STEP_12_5_MV),
+	regulator_desc_s2mps20_ldo(9, MIN_700_MV, STEP_12_5_MV),
+	regulator_desc_s2mps20_ldo(10, MIN_700_MV, STEP_25_MV),
+	regulator_desc_s2mps20_ldo(11, MIN_700_MV, STEP_25_MV),
+	regulator_desc_s2mps20_ldo(12, MIN_1800_MV, STEP_25_MV),
+	regulator_desc_s2mps20_buck(1, MIN_300_MV, STEP_6_25_MV),
+	regulator_desc_s2mps20_buck(2, MIN_300_MV, STEP_6_25_MV),
+};
+
 static int s2mps14_pmic_enable_ext_control(struct s2mps11_info *s2mps11,
 					   struct regulator_dev *rdev)
 {
@@ -2319,6 +2396,11 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 		regulators = s2mps19_regulators;
 		BUILD_BUG_ON(ARRAY_SIZE(s2mps19_regulators) > S2MPS_REGULATOR_MAX);
 		break;
+	case S2MPS20:
+		rdev_num = ARRAY_SIZE(s2mps20_regulators);
+		regulators = s2mps20_regulators;
+		BUILD_BUG_ON(ARRAY_SIZE(s2mps20_regulators) > S2MPS_REGULATOR_MAX);
+		break;
 	case S2MPU02:
 		rdev_num = ARRAY_SIZE(s2mpu02_regulators);
 		regulators = s2mpu02_regulators;
@@ -2385,6 +2467,7 @@ static const struct platform_device_id s2mps11_pmic_id[] = {
 	{ .name = "s2mps14-regulator", .driver_data = S2MPS14X },
 	{ .name = "s2mps15-regulator", .driver_data = S2MPS15X },
 	{ .name = "s2mps19-regulator", .driver_data = S2MPS19 },
+	{ .name = "s2mps20-regulator", .driver_data = S2MPS20 },
 	{ .name = "s2mpu02-regulator", .driver_data = S2MPU02 },
 	{ .name = "s2mpu05-regulator", .driver_data = S2MPU05 },
 	{ }
