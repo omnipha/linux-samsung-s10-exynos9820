@@ -2033,6 +2033,7 @@
 			      <0x1a160000 0x1000>, <0x1a170000 0x1000>;
 			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_MIF>;
 			clock-names = "mif";
+			devfreq = <&gpu>;
 			operating-points-v2 = <&mif_opp_table>;
 			status = "disabled";
 		};
