@@ -215,11 +215,21 @@ static int exynos_irq_set_affinity(struct irq_data *irqd,
 	struct samsung_pin_bank *bank = irq_data_get_irq_chip_data(irqd);
 	struct samsung_pinctrl_drv_data *d = bank->drvdata;
 	struct irq_data *parent = irq_get_irq_data(d->irq);
+	int ret;
 
-	if (parent)
-		return parent->chip->irq_set_affinity(parent, dest, force);
+	if (!parent || !parent->chip->irq_set_affinity)
+		return -EINVAL;
 
-	return -EINVAL;
+	ret = parent->chip->irq_set_affinity(parent, dest, force);
+	if (ret >= 0) {
+		const struct cpumask *eff =
+			irq_data_get_effective_affinity_mask(parent);
+
+		irq_data_update_effective_affinity(irqd,
+						   !cpumask_empty(eff) ? eff : dest);
+	}
+
+	return ret;
 }
 
 static int exynos_irq_request_resources(struct irq_data *irqd)
