@@ -43,6 +43,14 @@ static unsigned int min_floor_khz = 1352000;
 module_param(min_floor_khz, uint, 0644);
 MODULE_PARM_DESC(min_floor_khz, "Minimum MIF floor frequency in kHz (diagnostic)");
 
+static unsigned int ppc_mask = 0x3ff;
+module_param(ppc_mask, uint, 0644);
+MODULE_PARM_DESC(ppc_mask, "Bitmask of PPC monitors to poll (diagnostic)");
+
+static bool ppc_two_loop;
+module_param(ppc_two_loop, bool, 0644);
+MODULE_PARM_DESC(ppc_two_loop, "Separate reset/start loops when restarting PPCs");
+
 struct exynos9820_mif {
 	struct device *dev;
 	struct clk *clk;
@@ -108,7 +116,14 @@ static u32 exynos9820_mif_compute_floor_khz(const struct exynos9820_mif *mif)
 {
 	u32 cpu_khz = max(exynos9820_cl1_min_mif_khz(mif->cl1_freq_khz),
 			  exynos9820_cl2_min_mif_khz(mif->cl2_freq_khz));
-	u32 gpu_khz = exynos9820_gpu_min_mif_khz(mif->gpu_freq_hz);
+	unsigned long gpu_hz = mif->gpu_freq_hz;
+	u32 gpu_khz;
+
+	if (mif->gpu_devfreq &&
+	    pm_runtime_suspended(mif->gpu_devfreq->dev.parent))
+		gpu_hz = 0;
+
+	gpu_khz = exynos9820_gpu_min_mif_khz(gpu_hz);
 
 	return max3(cpu_khz, gpu_khz, min_floor_khz);
 }
@@ -272,10 +287,20 @@ static void exynos9820_ppc_init(void __iomem *base)
 	writel_relaxed(PPC_BIT_REGVALUE | PPC_BIT_GLBCNTEN, base + PPC_PMNC);
 }
 
-static void exynos9820_ppc_restart(void __iomem *base)
+static void exynos9820_ppc_reset(void __iomem *base)
 {
 	writel_relaxed(PPC_BIT_REGVALUE | PPC_BIT_RESETALL, base + PPC_PMNC);
+}
+
+static void exynos9820_ppc_start(void __iomem *base)
+{
 	writel_relaxed(PPC_BIT_REGVALUE | PPC_BIT_GLBCNTEN, base + PPC_PMNC);
+}
+
+static void exynos9820_ppc_restart(void __iomem *base)
+{
+	exynos9820_ppc_reset(base);
+	exynos9820_ppc_start(base);
 }
 
 static void exynos9820_ppc_stop(void __iomem *base)
@@ -344,6 +369,8 @@ static int exynos9820_mif_get_dev_status(struct device *dev,
 	u32 best_ccnt = 0;
 	unsigned int i;
 
+	u32 mask = READ_ONCE(ppc_mask);
+
 	mutex_lock(&mif->lock);
 	if (mif->inactive) {
 		stat->current_frequency = mif->curr_freq;
@@ -353,12 +380,19 @@ static int exynos9820_mif_get_dev_status(struct device *dev,
 		return 0;
 	}
 
-	for (i = 0; i < mif->num_ppcs; i++)
-		exynos9820_ppc_stop(mif->ppcs[i]);
+	for (i = 0; i < mif->num_ppcs; i++) {
+		if (mask & BIT(i))
+			exynos9820_ppc_stop(mif->ppcs[i]);
+	}
 
 	for (i = 0; i < mif->num_ppcs; i++) {
-		u32 ccnt = readl_relaxed(mif->ppcs[i] + PPC_CCNT);
-		u32 pmcnt = readl_relaxed(mif->ppcs[i] + PPC_PMCNT);
+		u32 ccnt, pmcnt;
+
+		if (!(mask & BIT(i)))
+			continue;
+
+		ccnt = readl_relaxed(mif->ppcs[i] + PPC_CCNT);
+		pmcnt = readl_relaxed(mif->ppcs[i] + PPC_PMCNT);
 
 		if (pmcnt > best_pmcnt || (!best_ccnt && ccnt)) {
 			best_pmcnt = pmcnt;
@@ -366,8 +400,21 @@ static int exynos9820_mif_get_dev_status(struct device *dev,
 		}
 	}
 
-	for (i = 0; i < mif->num_ppcs; i++)
-		exynos9820_ppc_restart(mif->ppcs[i]);
+	if (READ_ONCE(ppc_two_loop)) {
+		for (i = 0; i < mif->num_ppcs; i++) {
+			if (mask & BIT(i))
+				exynos9820_ppc_reset(mif->ppcs[i]);
+		}
+		for (i = 0; i < mif->num_ppcs; i++) {
+			if (mask & BIT(i))
+				exynos9820_ppc_start(mif->ppcs[i]);
+		}
+	} else {
+		for (i = 0; i < mif->num_ppcs; i++) {
+			if (mask & BIT(i))
+				exynos9820_ppc_restart(mif->ppcs[i]);
+		}
+	}
 
 	stat->current_frequency = mif->curr_freq;
 	mutex_unlock(&mif->lock);
@@ -500,8 +547,10 @@ static void exynos9820_mif_cleanup(void *data)
 
 	mutex_lock(&mif->lock);
 	mif->inactive = true;
-	for (i = 0; i < mif->num_ppcs; i++)
-		exynos9820_ppc_clear(mif->ppcs[i]);
+	for (i = 0; i < mif->num_ppcs; i++) {
+		if (ppc_mask & BIT(i))
+			exynos9820_ppc_clear(mif->ppcs[i]);
+	}
 
 	if (mif->init_rate && mif->curr_freq != mif->init_rate) {
 		if (!clk_set_rate(mif->clk, mif->init_rate))
@@ -589,8 +638,10 @@ static int exynos9820_mif_probe(struct platform_device *pdev)
 	}
 	mif->curr_freq = mif->init_rate;
 
-	for (i = 0; i < mif->num_ppcs; i++)
-		exynos9820_ppc_init(mif->ppcs[i]);
+	for (i = 0; i < mif->num_ppcs; i++) {
+		if (ppc_mask & BIT(i))
+			exynos9820_ppc_init(mif->ppcs[i]);
+	}
 
 	/* Register cleanup before devm_devfreq_add_device so polling stops first on remove. */
 	ret = devm_add_action_or_reset(dev, exynos9820_mif_cleanup, mif);
