@@ -685,11 +685,6 @@
 };
 
 &soc {
-	camera_isppre_hold: camera-isppre-hold {
-		compatible = "samsung,exynos9820-isppre-hold-test";
-		power-domains = <&pd_isppre>;
-	};
-
 	camera_clock_isppre: clock-controller@17000000 {
 		compatible = "samsung,exynos9820-isppre-clock-test";
 		reg = <0x17000000 0x8000>;

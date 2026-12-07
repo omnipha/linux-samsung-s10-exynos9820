@@ -12,8 +12,6 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
-extern bool s10_isppre_held;
-
 #define S10_NUM_QCH 6
 
 struct s10_camera_qch {
@@ -60,16 +58,42 @@ static const struct clk_ops s10_qch_ops = {
 	.enable = s10_qch_enable, .disable = s10_qch_disable,
 	.is_enabled = s10_qch_is_enabled,
 };
+static void s10_isppre_bus_unprepare(void *data)
+{
+	clk_unprepare(data);
+}
+
+static int s10_isppre_runtime_resume(struct device *dev)
+{
+	struct s10_isppre *ctx = dev_get_drvdata(dev);
+
+	return clk_enable(ctx->bus);
+}
+
+static int s10_isppre_runtime_suspend(struct device *dev)
+{
+	struct s10_isppre *ctx = dev_get_drvdata(dev);
+
+	clk_disable(ctx->bus);
+	return 0;
+}
+
 static void s10_isppre_cleanup(void *data)
 {
 	struct s10_isppre *ctx = data;
+	bool need_resume = false;
 	int i;
 
-	for (i = S10_NUM_QCH - 1; i >= 0; i--)
-		s10_qch_disable(&ctx->qch[i].hw);
-	pm_runtime_put_sync_suspend(ctx->dev);
+	for (i = 0; i < S10_NUM_QCH; i++)
+		if (ctx->qch[i].active)
+			need_resume = true;
+
+	if (need_resume && pm_runtime_resume_and_get(ctx->dev) == 0) {
+		for (i = S10_NUM_QCH - 1; i >= 0; i--)
+			s10_qch_disable(&ctx->qch[i].hw);
+		pm_runtime_put_sync(ctx->dev);
+	}
 	pm_runtime_disable(ctx->dev);
-	clk_disable_unprepare(ctx->bus);
 }
 static int s10_isppre_probe(struct platform_device *pdev)
 {
@@ -100,41 +124,49 @@ static int s10_isppre_probe(struct platform_device *pdev)
 	if (!ctx || !data)
 		return -ENOMEM;
 	ctx->dev = dev;
+	platform_set_drvdata(pdev, ctx);
 	regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(regs))
 		return PTR_ERR(regs);
 	ctx->bus = devm_clk_get(dev, "bus");
 	if (IS_ERR(ctx->bus))
 		return dev_err_probe(dev, PTR_ERR(ctx->bus), "TOP bus unavailable\n");
-	ret = clk_prepare_enable(ctx->bus);
+	ret = clk_prepare(ctx->bus);
 	if (ret)
 		return ret;
-	dev_info(dev, "TOP bus enabled at %lu Hz; resuming domain\n", clk_get_rate(ctx->bus));
+	ret = devm_add_action_or_reset(dev, s10_isppre_bus_unprepare, ctx->bus);
+	if (ret)
+		return ret;
 	pm_runtime_enable(dev);
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret < 0) {
 		pm_runtime_disable(dev);
-		clk_disable_unprepare(ctx->bus);
 		return ret;
 	}
-	dev_info(dev, "domain active; observing CMU, no gate/reset changes\n");
+	dev_info(dev, "TOP bus enabled at %lu Hz; domain active\n", clk_get_rate(ctx->bus));
 	dev_info(dev, "mux=%#x divider=%#x option=%#x CSIS-gate=%#x QCH=%#x\n",
 		 readl(regs + 0x100), readl(regs + 0x1804), readl(regs + 0x800),
 		 readl(regs + 0x2028), readl(regs + 0x3050));
 	ret = devm_add_action_or_reset(dev, s10_isppre_cleanup, ctx);
-	if (ret)
+	if (ret) {
+		pm_runtime_put_sync(dev);
 		return ret;
+	}
 	data->num = 3 + S10_NUM_QCH;
 	data->hws[0] = ERR_PTR(-ENOENT);
 	hw = devm_clk_hw_register_mux(dev, "s10-isppre-bus", parents, 2,
 		CLK_SET_RATE_NO_REPARENT, regs + 0x100, 4, 1, CLK_MUX_READ_ONLY, NULL);
-	if (IS_ERR(hw))
+	if (IS_ERR(hw)) {
+		pm_runtime_put_sync(dev);
 		return PTR_ERR(hw);
+	}
 	data->hws[1] = hw;
 	hw = devm_clk_hw_register_divider(dev, "s10-isppre-busp", "s10-isppre-bus",
 		0, regs + 0x1804, 0, 3, CLK_DIVIDER_READ_ONLY, NULL);
-	if (IS_ERR(hw))
+	if (IS_ERR(hw)) {
+		pm_runtime_put_sync(dev);
 		return PTR_ERR(hw);
+	}
 	data->hws[2] = hw;
 	for (i = 0; i < ARRAY_SIZE(qchs); i++) {
 		const char *parent = "s10-isppre-bus";
@@ -146,35 +178,35 @@ static int s10_isppre_probe(struct platform_device *pdev)
 		ctx->qch[i].reg = regs + qchs[i].reg;
 		ctx->qch[i].hw.init = &init;
 		ret = devm_clk_hw_register(dev, &ctx->qch[i].hw);
-		if (ret)
+		if (ret) {
+			pm_runtime_put_sync(dev);
 			return ret;
+		}
 		data->hws[i + 3] = &ctx->qch[i].hw;
 	}
-	dev_info(dev, "QCH-only provider registered; internal clock gates untouched\n");
-	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
+	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, data);
+	pm_runtime_put_sync(dev);
+	if (ret)
+		return ret;
+	dev_info(dev, "QCH-only provider registered; runtime PM active\n");
+	return 0;
 }
+static const struct dev_pm_ops s10_isppre_pm_ops = {
+	SET_RUNTIME_PM_OPS(s10_isppre_runtime_suspend,
+			   s10_isppre_runtime_resume, NULL)
+};
 static const struct of_device_id s10_isppre_match[] = {
 	{ .compatible = "samsung,exynos9820-isppre-clock-test" }, { }
 };
 MODULE_DEVICE_TABLE(of, s10_isppre_match);
 static struct platform_driver s10_isppre_driver = {
 	.probe = s10_isppre_probe,
-	.driver = { .name = "s10-isppre-clock", .of_match_table = s10_isppre_match },
+	.driver = {
+		.name = "s10-isppre-clock",
+		.of_match_table = s10_isppre_match,
+		.pm = &s10_isppre_pm_ops,
+	},
 };
-static int __init s10_isppre_init(void)
-{
-	if (!smp_load_acquire(&s10_isppre_held))
-		return -EAGAIN;
-
-	return platform_driver_register(&s10_isppre_driver);
-}
-module_init(s10_isppre_init);
-
-static void __exit s10_isppre_exit(void)
-{
-	platform_driver_unregister(&s10_isppre_driver);
-}
-module_exit(s10_isppre_exit);
-MODULE_SOFTDEP("pre: s10-isppre-hold");
+module_platform_driver(s10_isppre_driver);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("S10 camera Q-channel clock diagnostics");
