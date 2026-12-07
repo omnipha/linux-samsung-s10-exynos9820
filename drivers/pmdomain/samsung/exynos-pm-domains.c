@@ -322,6 +322,11 @@ static bool exynos_pd_should_keep_on(struct device_node *np)
 	    res.start == 0x15861900)
 		return true;
 
+	/* Diagnostic bisect (#331): hold pd_g2d always-on while cmu_g2d/smfc run. */
+	if (of_machine_is_compatible("samsung,beyond2lte") &&
+	    res.start == 0x15862300)
+		return true;
+
 	/*
 	 * Legacy fallback when running an older DTB without
 	 * samsung,exynos9820-isppre-pd CMU save/restore support.
