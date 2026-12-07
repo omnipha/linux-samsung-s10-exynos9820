@@ -1645,9 +1645,15 @@
 		};
 
 		pd_isppre: power-domain@15862500 {
-			compatible = "samsung,exynos9820-pd";
-			reg = <0x15862500 0x20>;
+			compatible = "samsung,exynos9820-isppre-pd";
+			reg = <0x15862500 0x20>,
+			      <0x17000000 0x8000>,
+			      <0x17020000 0x1000>;
+			reg-names = "pmu", "cmu", "sysreg";
+			clocks = <&cmu_top CLK_DOUT_CMU_ISPPRE_BUS>;
+			clock-names = "bus";
 			#power-domain-cells = <0>;
+			samsung,tzpc-addr = <0x17010204>;
 			/* power-domains = <&pd_dpu>; */
 			label = "ISPPRE";
 		};

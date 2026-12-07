@@ -22,16 +22,23 @@ properties:
       - samsung,exynos4210-pd
       - samsung,exynos5433-pd
       - samsung,exynos9820-pd
+      - samsung,exynos9820-isppre-pd
 
   reg:
-    maxItems: 1
+    minItems: 1
+    maxItems: 3
+
+  reg-names:
+    items:
+      - const: pmu
+      - const: cmu
+      - const: sysreg
 
   clocks:
     deprecated: true
     maxItems: 1
 
   clock-names:
-    deprecated: true
     maxItems: 1
 
   label:

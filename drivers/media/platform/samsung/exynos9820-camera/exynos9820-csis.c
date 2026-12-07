@@ -16,10 +16,6 @@
  * and re-armed with the next queued buffer (or a scratch buffer when userspace
  * is too slow, in which case the frame is dropped and the sequence number
  * skips).
- *
- * The ISPPRE power domain must never be powered off: once off, its CMU is
- * unreachable until reboot. s10-isppre-hold.ko keeps it on and must be
- * loaded first.
  */
 #include <linux/bitfield.h>
 #include <linux/clk.h>
@@ -46,8 +42,6 @@
 #include <media/videobuf2-v4l2.h>
 
 #include "exynos9820-csis-settle.h"
-
-extern bool s10_isppre_held;
 
 #define DRV_NAME "exynos9820-csis"
 
@@ -802,7 +796,7 @@ static int csis_disable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_state
 
 	dma_free_coherent(c->dev, c->scratch_size, c->scratch, c->scratch_dma);
 	c->scratch = NULL;
-	pm_runtime_put(c->dev);
+	pm_runtime_put_sync(c->dev);
 	return 0;
 }
 
@@ -1347,7 +1341,7 @@ static int csis_probe(struct platform_device *pdev)
 		v4l2_async_nf_cleanup(&c->notifier);
 		goto err_reg_video;
 	}
-	dev_info(dev, "waiting for the sensor (needs s10-isppre-hold.ko to keep the ISPPRE domain on)\n");
+	dev_info(dev, "waiting for the sensor\n");
 	return 0;
 
 err_reg_video:
@@ -1402,21 +1396,8 @@ static struct platform_driver csis_driver = {
 		.pm = &csis_pm_ops,
 	},
 };
-static int __init csis_init(void)
-{
-	if (!smp_load_acquire(&s10_isppre_held))
-		return -EAGAIN;
-
-	return platform_driver_register(&csis_driver);
-}
-module_init(csis_init);
-
-static void __exit csis_exit(void)
-{
-	platform_driver_unregister(&csis_driver);
-}
-module_exit(csis_exit);
-MODULE_SOFTDEP("pre: s10-isppre-hold s10-isppre-clock");
+module_platform_driver(csis_driver);
+MODULE_SOFTDEP("pre: s10-isppre-clock");
 
 MODULE_DESCRIPTION("Exynos 9820 MIPI CSI-2 receiver and write DMA");
 MODULE_LICENSE("GPL");
