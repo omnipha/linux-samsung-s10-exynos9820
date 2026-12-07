@@ -42,8 +42,11 @@ observed on `mb007`) or **in-tree** (verified in repository source).
   - Added `CONFIG_S3C2410_WATCHDOG_ATBOOT` (depends on `S3C2410_WATCHDOG=y`).
 - **`arch/arm64/configs/beyond2lte_defconfig`**:
   - Enabled `CONFIG_S3C2410_WATCHDOG_ATBOOT=y` (`timeout-sec = 20` in DT) and
-    `CONFIG_WATCHDOG_OPEN_TIMEOUT=90` so the kernel watchdog worker feeds the
-    hardware watchdog for at most `90 s` until userspace opens `/dev/watchdog0`.
+    `CONFIG_WATCHDOG_OPEN_TIMEOUT=180` (bumped from `90` after `pmOS-rd` boot
+    times reached `~80..89.3 s` before `systemd[1]` opened `/dev/watchdog0`,
+    which left `< 1 s` margin and caused `7.2.0-rc2-g19b599268797` to hit the
+    90 s open-timeout reset) so the kernel watchdog worker feeds the hardware
+    watchdog for at most `180 s` until userspace opens `/dev/watchdog0`.
 
 ---
 
