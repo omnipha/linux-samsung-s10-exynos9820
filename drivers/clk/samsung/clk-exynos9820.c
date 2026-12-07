@@ -6,9 +6,12 @@
  * Common Clock Framework support for Exynos9820.
  */
 
+#include <linux/bits.h>
 #include <linux/clk-provider.h>
+#include <linux/io.h>
 #include <linux/mod_devicetable.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
@@ -2851,7 +2854,14 @@ static const struct samsung_cmu_info core_cmu_info __initconst = {
 	.clk_name		= "bus",
 	.auto_clock_gate	= true,
 	.gate_dbg_offset	= EXYNOS9820_GATE_DBG_OFFSET,
-	.option_offset		= CORE_CMU_CORE_CONTROLLER_OPTION,
+	/*
+	 * Do not set option_offset to CORE_CMU_CORE_CONTROLLER_OPTION: global
+	 * HWACG override gates the CPUCL0/CPUCL2/G3D PPC monitors in CMU_CORE
+	 * during deep cluster idle (C2) and causes a bus-hang reset when
+	 * exynos9820-mif polls all 10 PPCs. LineageOS pmucal_lpm_init likewise
+	 * leaves CORE_CMU_CORE_CONTROLLER_OPTION un-overridden and keeps the
+	 * PPC Q-channels non-gated.
+	 */
 	.drcg_offset		= EXYNOS9820_DRCG_EN_OFFSET,
 	.memclk_offset		= EXYNOS9820_MEMCLK_OFFSET,
 };
@@ -4291,6 +4301,20 @@ static int __init exynos9820_cmu_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 
 	info = of_device_get_match_data(dev);
+	if (info == &core_cmu_info) {
+		void __iomem *base = of_iomap(dev->of_node, 0);
+
+		if (base) {
+			u32 opt = readl(base + CORE_CMU_CORE_CONTROLLER_OPTION);
+
+			dev_info(dev, "CMU_CORE boot option=0x%08x\n", opt);
+			if (opt & GENMASK(30, 24)) {
+				writel(opt & ~GENMASK(30, 24),
+				       base + CORE_CMU_CORE_CONTROLLER_OPTION);
+			}
+			iounmap(base);
+		}
+	}
 	exynos_arm64_register_cmu(dev, dev->of_node, info);
 
 	return 0;
