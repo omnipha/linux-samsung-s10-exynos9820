@@ -12,9 +12,12 @@
  *   ldo7   VDD_VM_2.8V_OIS   OIS MCU
  *
  * Unlike s10-s2mpb02 the boot values of this PMIC are not yet characterised,
- * so the driver snapshots every register it may touch at probe and writes the
- * snapshot back on unload and shutdown. Probe refuses to touch an LDO whose
- * enable bit is already set. LDO1/2/4 use the vendor 12.5 mV step (other rails use 25 mV).
+ * so the driver snapshots every inactive register it may touch at probe and
+ * writes the snapshot back on unload and shutdown. Rails already active at
+ * boot (for instance after an unclean reset) still register so consumers can
+ * bind and power-cycle them, without forcing them back on at teardown unless
+ * preserve_cold_active_ldo4 is used. LDO1/2/4 use the vendor 12.5 mV step
+ * (other rails use 25 mV).
  */
 #include <linux/i2c.h>
 #include <linux/module.h>
@@ -53,6 +56,7 @@ static const unsigned int pb03_ldos[] = { 1, 2, 3, 4, 5, 6, 7 };
 struct pb03_boot_reg {
 	unsigned int reg;
 	unsigned int value;
+	bool restore;
 };
 
 static bool pb03_writable(struct device *dev, unsigned int reg)
@@ -187,7 +191,8 @@ static void pb03_restore(void *data)
 	int i;
 
 	for (i = ARRAY_SIZE(pb03_ldos) - 1; i >= 0; i--)
-		if (!(pb03->preserve_ldo3 && pb03->saved[i].reg == PB03_LCTRL(3)))
+		if (pb03->saved[i].restore &&
+		    !(pb03->preserve_ldo3 && pb03->saved[i].reg == PB03_LCTRL(3)))
 			regmap_write(pb03->map, pb03->saved[i].reg,
 				     pb03->saved[i].value);
 }
@@ -207,7 +212,7 @@ static int pb03_probe(struct i2c_client *client)
 	struct pb03 *pb03;
 	unsigned int id, status;
 	int ret, i;
-	bool active_ldo3 = false, active_ldo4 = false, unexpected_enabled = false;
+	bool active_ldo3 = false, active_ldo4 = false;
 
 	if (client->addr != 0x56 ||
 	    (!of_machine_is_compatible("samsung,beyond1lte") &&
@@ -236,23 +241,25 @@ static int pb03_probe(struct i2c_client *client)
 		if (ret)
 			return dev_err_probe(&client->dev, ret, "LDO register read failed\n");
 		pb03->saved[i].reg = PB03_LCTRL(pb03_ldos[i]);
+		pb03->saved[i].restore = true;
 		if (pb03->saved[i].value & PB03_LDO_EN) {
 			if (regulators && preserve_active_ldo3 && pb03_ldos[i] == 3 &&
 			    (pb03->saved[i].value & 0x3f) == 0x2c) {
 				active_ldo3 = true;
+				pb03->saved[i].restore = false;
 			} else if (regulators && preserve_cold_active_ldo4 &&
 				   pb03_ldos[i] == 4 && pb03->saved[i].value == 0x80) {
 				active_ldo4 = true;
 			} else if (regulators) {
-				unexpected_enabled = true;
+				dev_warn(&client->dev,
+					 "LDO%u already active at boot (%#x); registering anyway\n",
+					 pb03_ldos[i], pb03->saved[i].value);
+				pb03->saved[i].restore = false;
 			}
 		}
 		dev_info(&client->dev, "LDO%u initial=%#x\n",
 			 pb03_ldos[i], pb03->saved[i].value);
 	}
-	if (regulators && unexpected_enabled)
-		return dev_err_probe(&client->dev, -EBUSY,
-			"an unapproved LDO is already enabled; no rails registered\n");
 	pb03->preserve_ldo3 = active_ldo3;
 	pb03->cold_active_ldo4 = active_ldo4;
 	pb03_preserve_ldo3 = active_ldo3;
