@@ -6,10 +6,22 @@ and enabled for `beyond2lte` via `mif_devfreq` (`memory-controller@1a100000`) in
 `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`.
 
 Every claim below was directly measured on `mb007` (`SM-G975F`, `beyond2lte`)
-running `7.2.0-rc2-g6e77be41f40a` on **2026-12-06**.
+running `7.2.0-rc2-g6e77be41f40a` on **2026-12-06** and `7.2.0-rc2-g997eaa158c70`
+on **2026-12-07**.
 
 ## Design & Provenance
 
+- **CMU_CORE HWACG fix (`clk-exynos9820.c`)**: `core_cmu_info` previously set
+  `.option_offset = CORE_CMU_CORE_CONTROLLER_OPTION`, causing
+  `exynos_arm64_init_clocks()` to enable `CMU_OPT_GLOBAL_EN_AUTO_GATING`
+  (`0xf0000000`). That globally overrode the non-gated `QCH_CON_PPC_*`
+  registers (`0x30b4..0x30d8 = 0x003f0002`), gating the CPUCL0/CPUCL2/G3D PPC
+  monitors during all-CPU C2 idle so `exynos9820_mif_get_dev_status()` hit a
+  bus-hang reset at `421..1352 MHz`. Removing `.option_offset` from
+  `core_cmu_info` and clearing `GENMASK(30, 24)` in
+  `CORE_CMU_CORE_CONTROLLER_OPTION` at probe (matching LineageOS
+  `pmucal_lpm_init[]`) restores full `421..2093 MHz` MIF scaling (`min_floor_khz=0`)
+  with all 10 PPCs active during C2 idle.
 - **PPC utilization sampling**: Reads the 10 hardware UM/PPC memory-bus
   monitors (`0x1a100000..0x1a1d0000`) on a 50 ms `simple_ondemand` polling loop
   (`upthreshold=60`, `downdifferential=10`). Register layout and sampling
@@ -82,3 +94,48 @@ with `slab_debug=FZPU,buffer_head`:
 | Thermal peaks / 6 s cooldown | Peaks `cpucl2` `94.0 °C`, `cpucl1` `90.0 °C`, `cpucl0` `89.0 °C`, `g3d` `80.0 °C`, `isp` `78.0 °C`, `battery` `29.5 °C`; cooled to `63.0..65.0 °C` in `6 s` | **PASS** |
 | `dmesg` / `pstore` / Signals | `119` new lines, `0` Oops/BUG/WARNING/SError/lockup/errors; `tainted=4100`; `/sys/fs/pstore` empty; `0` fatal signals | **PASS** |
 | Watchdog / WLAN / BT / Sensorhub / Charger | `/dev/watchdog0` `active` (`60 s`); `wlan0` gateway ping `0%` loss (`3.500 ms` avg); `s10-bt-health` `healthy`; `s10-sensorhub` `active`; `max77705-charger` `Good` / `Full` (`99%`) | **PASS** |
+
+---
+
+## Measurements (`7.2.0-rc2-g997eaa158c70`, `CMU_CORE` HWACG fix, `min_floor_khz=0`)
+
+Measured on **2026-12-07** on `mb007` (`pmos-s10-prod-997eaa158.conf`,
+`3d22c99a1` / `997eaa158`, all 10 PPC monitors `ppc_mask=0x3ff`, C2 idle on all
+8 CPUs, `421..2093 MHz`):
+
+1. **Cold Boot (`CMU_CORE`)**:
+   - `dmesg`: `exynos9820-cmu 1a030000.clock-controller: CMU_CORE boot option=0xf0000000`
+     (cleared `GENMASK(30, 24)` at probe) and `exynos9820-mif-devfreq` ready
+     with 10 PPC monitors and `min_floor_khz=0`.
+2. **300 s Pure Idle (`00:50:46Z -> 00:55:47Z`)**:
+   - `boot_id` unchanged; `mif_cur=421000000`, `mif_min=421000000` post-idle.
+   - `+4,137` MIF transitions (`1,557 -> 5,694`): `+83,796 ms` at `421 MHz`,
+     `+12,972 ms` at `676 MHz`, `+22,424 ms` at `845 MHz`, `+47,324 ms` at
+     `1014 MHz`, `+67,360 ms` at `1352 MHz`, `+3,788 ms` at `1794 MHz`,
+     `+62,412 ms` at `2093 MHz`.
+   - All 8 CPUs entered C2 (`cpu0..cpu7`: `+15,161`, `+7,564`, `+17,223`,
+     `+8,209`, `+12,539`, `+18,084`, `+1,184`, `+3,021` entries; `58.09..296.62 s`
+     residency on `cpu0..cpu7`).
+   - `dmesg` added `40` `s10cp` heartbeat lines only; `0` errors.
+3. **Combined Load + C2-Burst Soak (`500.8 s`, `00:56:48Z -> 01:05:22Z`)**:
+   - `300 s` sustained + `10x` C2-burst (`15 s` active / `5 s` idle) across
+     `8` CPU+`4 GiB` RAM workers (`1,323,041` iterations, `0` errors), `2`
+     storage workers (`6,379` `ext4` + `6,379` `tmpfs` cycles, `0` errors,
+     `/dev/sda` `+192,207` writes / `+51,587.39 MiB` / `+190,632 ms` `io_ticks` /
+     `+10,748` flushes), Panfrost GPU (`47` `s10-g3d-render 10` runs, `92.5..103.2 fps`,
+     `98.6 fps` avg, post-soak `105.3 fps`, `0` errors), MFCv13 (`131`
+     `s10-mfc-test` runs = `786` encode/decode pipelines, `0` errors),
+     `s5k3p9-capture` (`34` `4608x3456` `BA10` captures, `0` errors; `s5k2l4` was
+     unprobed on this boot because `s10-s2mpb03` saw warm-boot LDO1..5
+     `0x9c..0x98` pre-enabled), `68` `/dev/hwrng` + `68` `ssp-bcm477x-accel`
+     reads (`0` errors).
+   - `+205` MIF transitions (`+8,536 ms` at `421 MHz` during C2-idle burst gaps,
+     scaling `421..2093 MHz`), C2 deltas `+924..+5,745` across all 8 cores.
+   - Thermal peaks: `cpucl2` `95.0 °C`, `cpucl1` `93.0 °C`, `cpucl0` `92.0 °C`,
+     `g3d` `85.0 °C`, `isp` `83.0 °C`, `ap` `75.53 °C`, `battery` `29.5 °C`
+     (`max_cdevs=[12, 11, 13, 0]`); cooled to `67.0..69.0 °C` (`[0, 0, 0, 0]`)
+     in `6 s`.
+   - `103` new `dmesg` lines (`0` errors), `tainted=4100->4100`, `/sys/fs/pstore`
+     empty, `0` crit journal entries, `/dev/watchdog0` `active (60 s)`, `wlan0`
+     gateway ping `rc=0`, `s10-bt-health` `rc=0`, `s10-sensorhub` `active`,
+     `max77705-charger` `Good`, `max170xx_battery` `Full (98%)`.
