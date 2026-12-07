@@ -177,6 +177,11 @@ static inline struct smfc_ctx *v4l2_fh_to_smfc_ctx(struct v4l2_fh *fh)
 	return container_of(fh, struct smfc_ctx, fh);
 }
 
+static inline struct smfc_ctx *smfc_file_to_ctx(struct file *filp)
+{
+	return v4l2_fh_to_smfc_ctx(file_to_v4l2_fh(filp));
+}
+
 static inline u32 smfc_config_ctxflag(struct smfc_ctx *ctx, u32 flag, bool set)
 {
 	u32 prevflags = ctx->flags;
