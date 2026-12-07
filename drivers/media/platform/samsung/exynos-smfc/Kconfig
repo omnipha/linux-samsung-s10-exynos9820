@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_EXYNOS_SMFC
+	tristate "Samsung Exynos Still MFC (JPEG) V4L2 M2M driver"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
+	help
+	  This is a V4L2 mem2mem driver for the Samsung Exynos Still MFC (SMFC)
+	  hardware JPEG encoder and decoder found on Exynos 8890 / 9820 SoCs.
