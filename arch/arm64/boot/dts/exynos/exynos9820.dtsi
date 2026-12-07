@@ -2023,7 +2023,6 @@
 			clock-names = "gate";
 			iommus = <&sysmmu_g2d2>;
 			power-domains = <&pd_g2d>;
-			dma-coherent;
 			status = "disabled";
 		};
 
