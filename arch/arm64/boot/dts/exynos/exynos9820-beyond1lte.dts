@@ -50,11 +50,6 @@
 		pinctrl-0 = <&wlan_en>;
 	};
 
-	camera_isppre_hold: camera-isppre-hold {
-		compatible = "samsung,exynos9820-isppre-hold-test";
-		power-domains = <&pd_isppre>;
-	};
-
 	camera_subcam_mux: camera-subcam-mux {
 		compatible = "gpio-mux";
 		#mux-control-cells = <0>;
