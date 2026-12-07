@@ -441,7 +441,7 @@ static int smfc_v4l2_enum_fmt(struct file *filp, void *fh,
 static int smfc_v4l2_g_fmt_mplane(struct file *filp, void *fh,
 				  struct v4l2_format *f)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(filp);
 	unsigned int i;
 
 	f->fmt.pix_mp.width = ctx->width;
@@ -471,7 +471,7 @@ static int smfc_v4l2_g_fmt_mplane(struct file *filp, void *fh,
 
 static int smfc_v4l2_g_fmt(struct file *filp, void *fh, struct v4l2_format *f)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(filp);
 
 	if (ctx->img_fmt->num_buffers > 1) {
 		dev_err(ctx->smfc->dev,
@@ -650,7 +650,7 @@ static bool smfc_v4l2_init_fmt_mplane(const struct smfc_ctx *ctx,
 static int smfc_v4l2_try_fmt_mplane(struct file *filp, void *fh,
 				    struct v4l2_format *f)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(filp);
 	const struct smfc_image_format *smfc_fmt =
 		smfc_find_format(ctx->smfc, f->fmt.pix_mp.pixelformat);
 
@@ -727,7 +727,7 @@ static void smfc_apply_image_dims(struct smfc_ctx *ctx,
 static int smfc_v4l2_s_fmt_mplane(struct file *filp, void *fh,
 				  struct v4l2_format *f)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(filp);
 	const struct smfc_image_format *smfc_fmt =
 		smfc_find_format(ctx->smfc, f->fmt.pix_mp.pixelformat);
 	int ret;
@@ -803,7 +803,7 @@ static bool smfc_v4l2_init_fmt(const struct smfc_ctx *ctx,
 
 static int smfc_v4l2_try_fmt(struct file *filp, void *fh, struct v4l2_format *f)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(filp);
 	const struct smfc_image_format *smfc_fmt =
 		smfc_find_format(ctx->smfc, f->fmt.pix.pixelformat);
 
@@ -813,7 +813,7 @@ static int smfc_v4l2_try_fmt(struct file *filp, void *fh, struct v4l2_format *f)
 
 static int smfc_v4l2_s_fmt(struct file *filp, void *fh, struct v4l2_format *f)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(filp);
 	const struct smfc_image_format *smfc_fmt =
 		smfc_find_format(ctx->smfc, f->fmt.pix.pixelformat);
 	int ret;
@@ -836,7 +836,7 @@ static int smfc_v4l2_s_fmt(struct file *filp, void *fh, struct v4l2_format *f)
 static int smfc_v4l2_g_selection(struct file *file, void *fh,
 				 struct v4l2_selection *s)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(file);
 
 	if (!V4L2_TYPE_IS_OUTPUT(s->type))
 		return -EINVAL;
@@ -863,7 +863,7 @@ static int smfc_v4l2_g_selection(struct file *file, void *fh,
 static int smfc_v4l2_s_selection(struct file *file, void *fh,
 				 struct v4l2_selection *s)
 {
-	struct smfc_ctx *ctx = v4l2_fh_to_smfc_ctx(fh);
+	struct smfc_ctx *ctx = smfc_file_to_ctx(file);
 	unsigned int i;
 
 	if (!V4L2_TYPE_IS_OUTPUT(s->type) || s->target != V4L2_SEL_TGT_CROP)
