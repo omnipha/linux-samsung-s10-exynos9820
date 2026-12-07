@@ -39,7 +39,7 @@
 #define EXYNOS9820_MIF_UPTHRESHOLD	60
 #define EXYNOS9820_MIF_DOWNDIFF		10
 
-static unsigned int min_floor_khz = 1352000;
+static unsigned int min_floor_khz;
 module_param(min_floor_khz, uint, 0644);
 MODULE_PARM_DESC(min_floor_khz, "Minimum MIF floor frequency in kHz (diagnostic)");
 
