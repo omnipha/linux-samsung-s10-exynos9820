@@ -3529,7 +3529,7 @@ static const struct samsung_gate_clock busc_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D1_G2D_I_CLK, "gout_busc_lhm_acel_d1_g2d_i_clk", "mout_busc_bus_user",
 	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D1_G2D_IPCLKPORT_I_CLK, 21, 0, 0),
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D2_G2D_I_CLK, "gout_busc_lhm_acel_d2_g2d_i_clk", "mout_busc_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D2_G2D_IPCLKPORT_I_CLK, 21, CLK_IS_CRITICAL, 0),
+	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D2_G2D_IPCLKPORT_I_CLK, 21, 0, 0),
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D_FSYS0_I_CLK, "gout_busc_lhm_acel_d_fsys0_i_clk", "mout_busc_bus_user",
 	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D_FSYS0_IPCLKPORT_I_CLK, 21, 0, 0),
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D_FSYS1_I_CLK, "gout_busc_lhm_acel_d_fsys1_i_clk", "mout_busc_bus_user",
