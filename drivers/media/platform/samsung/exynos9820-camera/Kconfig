@@ -139,9 +139,10 @@ config REGULATOR_S10_S2MPB03
 	select REGMAP_I2C
 	help
 	  I2C regulator driver for the Galaxy S10 S2MPB03 camera PMIC.
-	  It registers the camera supplies by default and refuses to
-	  touch the chip if an unapproved LDO is already enabled. Load it
-	  with regulators=0 to only identify the chip.
+	  It registers the camera supplies by default, restoring inactive
+	  boot registers on unload and shutdown while allowing rails left
+	  active across an unclean reset to register. Load it with
+	  regulators=0 to only identify the chip.
 
 	  This driver is a module named s10-s2mpb03.
 
