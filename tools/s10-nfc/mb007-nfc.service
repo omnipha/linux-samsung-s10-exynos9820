@@ -6,7 +6,7 @@ ConditionPathExists=/sys/class/nfc/nfc0
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /home/user/github_repos/linux-samsung-s10-exynos9820/tools/s10-nfc/s10-nfc-trigger.py
+ExecStart=/usr/local/bin/s10-nfc-trigger
 Restart=no
 StandardOutput=journal
 StandardError=journal
