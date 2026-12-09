@@ -2974,7 +2974,6 @@ static const unsigned long g2d_clk_regs[] __initconst = {
 
 static const unsigned long g2d_sysreg_clk_regs[] __initconst = {
 	EXYNOS9820_DRCG_EN_OFFSET,
-	EXYNOS9820_MEMCLK_OFFSET,
 };
 
 static const struct samsung_clk_reg_dump g2d_suspend_regs[] = {
@@ -3249,7 +3248,6 @@ static const struct samsung_cmu_info g2d_cmu_info __initconst = {
 	.gate_dbg_offset	= EXYNOS9820_GATE_DBG_OFFSET,
 	.option_offset		= G2D_CMU_G2D_CONTROLLER_OPTION,
 	.drcg_offset		= EXYNOS9820_DRCG_EN_OFFSET,
-	.memclk_offset		= EXYNOS9820_MEMCLK_OFFSET,
 };
 
 /*
@@ -3529,7 +3527,7 @@ static const struct samsung_gate_clock busc_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D1_G2D_I_CLK, "gout_busc_lhm_acel_d1_g2d_i_clk", "mout_busc_bus_user",
 	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D1_G2D_IPCLKPORT_I_CLK, 21, 0, 0),
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D2_G2D_I_CLK, "gout_busc_lhm_acel_d2_g2d_i_clk", "mout_busc_bus_user",
-	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D2_G2D_IPCLKPORT_I_CLK, 21, 0, 0),
+	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D2_G2D_IPCLKPORT_I_CLK, 21, CLK_IS_CRITICAL, 0),
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D_FSYS0_I_CLK, "gout_busc_lhm_acel_d_fsys0_i_clk", "mout_busc_bus_user",
 	     CLK_CON_GAT_GOUT_BLK_BUSC_UID_LHM_ACEL_D_FSYS0_IPCLKPORT_I_CLK, 21, 0, 0),
 	GATE(CLK_GOUT_BUSC_LHM_ACEL_D_FSYS1_I_CLK, "gout_busc_lhm_acel_d_fsys1_i_clk", "mout_busc_bus_user",
@@ -4791,7 +4789,11 @@ static struct platform_driver exynos9820_cmu_driver __refdata = {
 
 static int __init exynos9820_cmu_pm_probe(struct platform_device *pdev)
 {
-	return exynos_arm64_register_cmu_pm(pdev, true);
+	int ret = exynos_arm64_register_cmu_pm(pdev, true);
+
+	if (!ret)
+		dev_info(&pdev->dev, "registered PM CMU\n");
+	return ret;
 }
 
 static const struct of_device_id exynos9820_cmu_pm_of_match[] = {
