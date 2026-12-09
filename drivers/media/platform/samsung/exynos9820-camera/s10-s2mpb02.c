@@ -21,6 +21,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
+#include <linux/led-class-flash.h>
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -46,8 +47,14 @@
 #define PB02_FLED_TORCH_ON	0xc0
 #define PB02_FLED_FLASH_ON	0x80
 #define PB02_FLED_LV_MASK	0x08
-#define PB02_FLED_FLASH_CUR	0x0c	/* 1250 mA */
-#define PB02_FLED_FLASH_TIME	0x07	/* 500 ms */
+#define PB02_FLED_FLASH_CUR_MIN_UA	50000
+#define PB02_FLED_FLASH_CUR_STEP_UA	100000
+#define PB02_FLED_FLASH_CUR_MAX_UA	1250000
+#define PB02_FLED_FLASH_CUR_DEF_UA	1250000
+#define PB02_FLED_FLASH_TIME_MIN_US	62500
+#define PB02_FLED_FLASH_TIME_STEP_US	62500
+#define PB02_FLED_FLASH_TIME_MAX_US	1000000
+#define PB02_FLED_FLASH_TIME_DEF_US	500000
 #define PB02_FLED_TORCH_TIME	0x0f	/* 16 s */
 
 #define PB02_BUCK1_MIN_UV	400000
@@ -165,7 +172,9 @@ struct pb02 {
 	struct regmap *map;
 	struct mutex fled_lock;
 	struct led_classdev torch;
-	struct led_classdev strobe;
+	struct led_classdev_flash strobe;
+	u8 flash_cur_sel;
+	u8 flash_time_sel;
 	unsigned int fled_ctrl1_init;
 	unsigned int fled_cur1_init;
 	unsigned int fled_time1_init;
@@ -269,24 +278,41 @@ static int pb02_torch_set(struct led_classdev *led, enum led_brightness value)
 	return ret;
 }
 
-static int pb02_strobe_set(struct led_classdev *led, enum led_brightness value)
+static u8 pb02_flash_cur_to_sel(u32 ua)
 {
-	struct pb02 *pb02 = container_of(led, struct pb02, strobe);
+	u32 clamped = clamp_t(u32, ua, PB02_FLED_FLASH_CUR_MIN_UA,
+			      PB02_FLED_FLASH_CUR_MAX_UA);
+
+	return (clamped - PB02_FLED_FLASH_CUR_MIN_UA) /
+	       PB02_FLED_FLASH_CUR_STEP_UA;
+}
+
+static u8 pb02_flash_time_to_sel(u32 us)
+{
+	u32 clamped = clamp_t(u32, us, PB02_FLED_FLASH_TIME_MIN_US,
+			      PB02_FLED_FLASH_TIME_MAX_US);
+
+	return (clamped - PB02_FLED_FLASH_TIME_MIN_US) /
+	       PB02_FLED_FLASH_TIME_STEP_US;
+}
+
+static int pb02_fled_set_strobe(struct pb02 *pb02, bool state)
+{
 	int ret;
 
 	mutex_lock(&pb02->fled_lock);
 	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
 				 PB02_FLED_MODE_MASK, 0);
-	if (ret || value == LED_OFF) {
+	if (ret || !state) {
 		mutex_unlock(&pb02->fled_lock);
 		return ret;
 	}
 
 	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CUR1,
-				 0xf0, PB02_FLED_FLASH_CUR << 4);
+				 0xf0, pb02->flash_cur_sel << 4);
 	if (!ret)
 		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_TIME1,
-					 0xf0, PB02_FLED_FLASH_TIME << 4);
+					 0xf0, pb02->flash_time_sel << 4);
 	if (!ret)
 		ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CTRL1,
 					 PB02_FLED_MODE_MASK | PB02_FLED_LV_MASK,
@@ -294,6 +320,75 @@ static int pb02_strobe_set(struct led_classdev *led, enum led_brightness value)
 	mutex_unlock(&pb02->fled_lock);
 	return ret;
 }
+
+static int pb02_strobe_brightness_set(struct led_classdev *led,
+				      enum led_brightness value)
+{
+	struct led_classdev_flash *fled_cdev = lcdev_to_flcdev(led);
+	struct pb02 *pb02 = container_of(fled_cdev, struct pb02, strobe);
+
+	return pb02_fled_set_strobe(pb02, value != LED_OFF);
+}
+
+static int pb02_flash_strobe_set(struct led_classdev_flash *fled_cdev,
+				 bool state)
+{
+	struct pb02 *pb02 = container_of(fled_cdev, struct pb02, strobe);
+
+	return pb02_fled_set_strobe(pb02, state);
+}
+
+static int pb02_flash_strobe_get(struct led_classdev_flash *fled_cdev,
+				 bool *state)
+{
+	struct pb02 *pb02 = container_of(fled_cdev, struct pb02, strobe);
+	unsigned int val;
+	int ret;
+
+	mutex_lock(&pb02->fled_lock);
+	ret = regmap_read(pb02->map, PB02_REG_FLED_CTRL1, &val);
+	mutex_unlock(&pb02->fled_lock);
+	if (ret)
+		return ret;
+
+	*state = (val & PB02_FLED_MODE_MASK) == PB02_FLED_FLASH_ON;
+	return 0;
+}
+
+static int pb02_flash_brightness_set(struct led_classdev_flash *fled_cdev,
+				     u32 brightness)
+{
+	struct pb02 *pb02 = container_of(fled_cdev, struct pb02, strobe);
+	u8 sel = pb02_flash_cur_to_sel(brightness);
+	int ret;
+
+	mutex_lock(&pb02->fled_lock);
+	pb02->flash_cur_sel = sel;
+	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_CUR1, 0xf0, sel << 4);
+	mutex_unlock(&pb02->fled_lock);
+	return ret;
+}
+
+static int pb02_flash_timeout_set(struct led_classdev_flash *fled_cdev,
+				   u32 timeout)
+{
+	struct pb02 *pb02 = container_of(fled_cdev, struct pb02, strobe);
+	u8 sel = pb02_flash_time_to_sel(timeout);
+	int ret;
+
+	mutex_lock(&pb02->fled_lock);
+	pb02->flash_time_sel = sel;
+	ret = regmap_update_bits(pb02->map, PB02_REG_FLED_TIME1, 0xf0, sel << 4);
+	mutex_unlock(&pb02->fled_lock);
+	return ret;
+}
+
+static const struct led_flash_ops pb02_flash_ops = {
+	.flash_brightness_set = pb02_flash_brightness_set,
+	.strobe_set = pb02_flash_strobe_set,
+	.strobe_get = pb02_flash_strobe_get,
+	.timeout_set = pb02_flash_timeout_set,
+};
 
 static void pb02_restore_fled(void *data)
 {
@@ -335,16 +430,29 @@ static int pb02_leds_init(struct device *dev, struct pb02 *pb02)
 	pb02->torch.name = "white:torch";
 	pb02->torch.max_brightness = ARRAY_SIZE(pb02_torch_table);
 	pb02->torch.brightness_set_blocking = pb02_torch_set;
-	pb02->strobe.name = "s2mpb02:strobe";
-	pb02->strobe.max_brightness = 1;
-	pb02->strobe.brightness_set_blocking = pb02_strobe_set;
+
+	pb02->flash_cur_sel = pb02_flash_cur_to_sel(PB02_FLED_FLASH_CUR_DEF_UA);
+	pb02->flash_time_sel = pb02_flash_time_to_sel(PB02_FLED_FLASH_TIME_DEF_US);
+	pb02->strobe.led_cdev.name = "s2mpb02:strobe";
+	pb02->strobe.led_cdev.max_brightness = 1;
+	pb02->strobe.led_cdev.flags = LED_DEV_CAP_FLASH;
+	pb02->strobe.led_cdev.brightness_set_blocking = pb02_strobe_brightness_set;
+	pb02->strobe.ops = &pb02_flash_ops;
+	pb02->strobe.brightness.min = PB02_FLED_FLASH_CUR_MIN_UA;
+	pb02->strobe.brightness.max = PB02_FLED_FLASH_CUR_MAX_UA;
+	pb02->strobe.brightness.step = PB02_FLED_FLASH_CUR_STEP_UA;
+	pb02->strobe.brightness.val = PB02_FLED_FLASH_CUR_DEF_UA;
+	pb02->strobe.timeout.min = PB02_FLED_FLASH_TIME_MIN_US;
+	pb02->strobe.timeout.max = PB02_FLED_FLASH_TIME_MAX_US;
+	pb02->strobe.timeout.step = PB02_FLED_FLASH_TIME_STEP_US;
+	pb02->strobe.timeout.val = PB02_FLED_FLASH_TIME_DEF_US;
 
 	ret = devm_led_classdev_register(dev, &pb02->torch);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register torch LED\n");
-	ret = devm_led_classdev_register(dev, &pb02->strobe);
+	ret = devm_led_classdev_flash_register(dev, &pb02->strobe);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to register strobe LED\n");
+		return dev_err_probe(dev, ret, "failed to register strobe flash LED\n");
 
 	dev_info(dev, "FLED initialized (boot ctrl1=%#04x cur1=%#04x time1=%#04x)\n",
 		 pb02->fled_ctrl1_init, pb02->fled_cur1_init, pb02->fled_time1_init);
