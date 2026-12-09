@@ -39,6 +39,7 @@
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
@@ -95,6 +96,24 @@ MODULE_PARM_DESC(disable, "Disable DECON0 takeover and leave simpledrm active");
 #define IDMA_IN_BASE_ADDR_Y		0x0040
 #define IDMA_IN_BASE_ADDR_C		0x0044
 
+/* DPP GF0 and MCD_HDR GF0 registers (LineageOS dpu20 cal_9820/regs-dpp.h, mcd_hdr/hdr_reg.h) */
+#define DPP_ENABLE			0x0000
+#define DPP_HDR_SEL			BIT(11)
+
+#define MCD_CM_CON			0x0000
+#define MCD_CM_CON_ALL			BIT(0)
+#define MCD_CM_CON_GAMUT		BIT(6)
+#define MCD_CM_GM0			0x0184
+#define MCD_CM_GM1			0x0188
+#define MCD_CM_GM2			0x018c
+#define MCD_CM_GM3			0x0190
+#define MCD_CM_GM4			0x0194
+#define MCD_CM_TMS			0x0210
+#define MCD_CM_TMS_BYPASS		0x00000100
+
+#define MCD_CM_GM_UNITY			0x4000
+#define S10_GAMMA_LUT_SIZE		256
+
 /* DSIM0 registers (stock cal_9820/regs-dsim.h, confirmed in the stock binary) */
 #define DSIM_PKTHDR			0x0058
 #define DSIM_PKTHDR_DATA		GENMASK(24, 0)
@@ -126,6 +145,8 @@ struct s10_decon {
 	void __iomem *decon;
 	void __iomem *dma;
 	void __iomem *dsim;
+	void __iomem *dpp;
+	void __iomem *mcd;
 	bool panel_on;
 	bool backlight_blanked;
 	int brightness;
@@ -156,6 +177,14 @@ static bool s10_decon_update_pending(struct s10_decon *priv)
 	       (SHADOW_REG_UPDATE_REQ_WIN(DECON_WIN) | SHADOW_REG_UPDATE_REQ_GLOBAL);
 }
 
+static void s10_decon_request_shadow_update(struct s10_decon *priv)
+{
+	writel(readl(priv->decon + SHADOW_REG_UPDATE_REQ) |
+	       SHADOW_REG_UPDATE_REQ_WIN(DECON_WIN) |
+	       SHADOW_REG_UPDATE_REQ_GLOBAL,
+	       priv->decon + SHADOW_REG_UPDATE_REQ);
+}
+
 static void s10_decon_scanout(struct s10_decon *priv, u32 addr, u32 pitch,
 			      u32 fb_height, u32 x, u32 y, u32 w, u32 h)
 {
@@ -166,9 +195,7 @@ static void s10_decon_scanout(struct s10_decon *priv, u32 addr, u32 pitch,
 	writel(addr, priv->dma + IDMA_IN_BASE_ADDR_Y);
 	writel(addr, priv->dma + IDMA_IN_BASE_ADDR_C);
 
-	writel(readl(priv->decon + SHADOW_REG_UPDATE_REQ) |
-	       SHADOW_REG_UPDATE_REQ_WIN(DECON_WIN) | SHADOW_REG_UPDATE_REQ_GLOBAL,
-	       priv->decon + SHADOW_REG_UPDATE_REQ);
+	s10_decon_request_shadow_update(priv);
 }
 
 static int s10_decon_wait_update(struct s10_decon *priv)
@@ -179,6 +206,52 @@ static int s10_decon_wait_update(struct s10_decon *priv)
 				  !(val & (SHADOW_REG_UPDATE_REQ_WIN(DECON_WIN) |
 					   SHADOW_REG_UPDATE_REQ_GLOBAL)),
 				  200, UPDATE_TIMEOUT_US);
+}
+
+static void s10_decon_apply_gamma(struct s10_decon *priv,
+				  const struct drm_color_lut *lut)
+{
+	u32 r = MCD_CM_GM_UNITY, g = MCD_CM_GM_UNITY, b = MCD_CM_GM_UNITY;
+	u32 val;
+
+	if (!priv->dpp || !priv->mcd)
+		return;
+
+	if (lut) {
+		/*
+		 * Exynos9820 DECON0 has no per-channel 1D gamma SRAM; map the
+		 * DRM GAMMA_LUT white-point endpoint (R, G, B at index 255)
+		 * onto the DPP_GF0 MCD_HDR 3x3 Q2.14 gamut matrix diagonal so
+		 * Night Light and white-balance adjustments take effect in
+		 * hardware.
+		 */
+		r = DIV_ROUND_CLOSEST((u32)lut[S10_GAMMA_LUT_SIZE - 1].red *
+				      MCD_CM_GM_UNITY, 0xffff);
+		g = DIV_ROUND_CLOSEST((u32)lut[S10_GAMMA_LUT_SIZE - 1].green *
+				      MCD_CM_GM_UNITY, 0xffff);
+		b = DIV_ROUND_CLOSEST((u32)lut[S10_GAMMA_LUT_SIZE - 1].blue *
+				      MCD_CM_GM_UNITY, 0xffff);
+	}
+
+	if (!lut || (r == MCD_CM_GM_UNITY && g == MCD_CM_GM_UNITY &&
+		     b == MCD_CM_GM_UNITY)) {
+		writel(0, priv->mcd + MCD_CM_CON);
+		writel(MCD_CM_TMS_BYPASS, priv->mcd + MCD_CM_TMS);
+		val = readl(priv->dpp + DPP_ENABLE);
+		writel(val & ~DPP_HDR_SEL, priv->dpp + DPP_ENABLE);
+		return;
+	}
+
+	val = readl(priv->dpp + DPP_ENABLE);
+	writel(val | DPP_HDR_SEL, priv->dpp + DPP_ENABLE);
+
+	writel(r & 0xffff, priv->mcd + MCD_CM_GM0);
+	writel(0, priv->mcd + MCD_CM_GM1);
+	writel(g & 0xffff, priv->mcd + MCD_CM_GM2);
+	writel(0, priv->mcd + MCD_CM_GM3);
+	writel(b & 0xffff, priv->mcd + MCD_CM_GM4);
+	writel(MCD_CM_TMS_BYPASS, priv->mcd + MCD_CM_TMS);
+	writel(MCD_CM_CON_ALL | MCD_CM_CON_GAMUT, priv->mcd + MCD_CM_CON);
 }
 
 static int s10_dsim_wait_ph_empty(struct s10_decon *priv)
@@ -560,8 +633,15 @@ static int s10_decon_check(struct drm_simple_display_pipe *pipe,
 			   struct drm_plane_state *plane_state,
 			   struct drm_crtc_state *crtc_state)
 {
+	struct s10_decon *priv = to_s10_decon(pipe->crtc.dev);
 	struct drm_framebuffer *fb = plane_state->fb;
 	int ret;
+
+	if (crtc_state->color_mgmt_changed && crtc_state->gamma_lut &&
+	    (!priv->dpp || !priv->mcd ||
+	     crtc_state->gamma_lut->length !=
+	     S10_GAMMA_LUT_SIZE * sizeof(struct drm_color_lut)))
+		return -EINVAL;
 
 	ret = drm_atomic_helper_check_plane_state(plane_state, crtc_state,
 						  DRM_PLANE_NO_SCALING,
@@ -597,6 +677,13 @@ static void s10_decon_update(struct drm_simple_display_pipe *pipe,
 	priv->update_ns = ktime_get_ns();
 	priv->fb_id = fb ? fb->base.id : 0;
 
+	if (crtc->state->color_mgmt_changed) {
+		const struct drm_color_lut *lut = crtc->state->gamma_lut ?
+			crtc->state->gamma_lut->data : NULL;
+
+		s10_decon_apply_gamma(priv, lut);
+	}
+
 	if (fb && state->visible) {
 		dma_addr_t addr = drm_fb_dma_get_gem_obj(fb, 0)->dma_addr + fb->offsets[0];
 
@@ -604,6 +691,8 @@ static void s10_decon_update(struct drm_simple_display_pipe *pipe,
 				  state->src.x1 >> 16, state->src.y1 >> 16,
 				  drm_rect_width(&state->dst),
 				  drm_rect_height(&state->dst));
+	} else if (crtc->state->color_mgmt_changed && priv->dpp && priv->mcd) {
+		s10_decon_request_shadow_update(priv);
 	}
 	trace_s10_decon_frame(0, priv->commit_id, priv->fb_id, 0,
 		readl(priv->decon + SHADOW_REG_UPDATE_REQ), 0);
@@ -633,12 +722,16 @@ static void s10_decon_enable(struct drm_simple_display_pipe *pipe,
 		priv->panel_on = true;
 		mutex_unlock(&priv->panel_lock);
 	}
+	if (crtc_state && crtc_state->gamma_lut)
+		s10_decon_apply_gamma(priv, crtc_state->gamma_lut->data);
 	drm_crtc_vblank_on(&pipe->crtc);
 }
 
 static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 {
 	struct s10_decon *priv = to_s10_decon(pipe->crtc.dev);
+
+	s10_decon_apply_gamma(priv, NULL);
 
 	/*
 	 * Point the DMA back at the reserved boot framebuffer before our
@@ -732,6 +825,7 @@ static int s10_decon_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct device_node *boot_fb_np;
 	struct reserved_mem *boot_fb;
+	struct resource *res;
 	struct s10_decon *priv;
 	struct drm_device *drm;
 	u32 size, width_mm = 0, height_mm = 0;
@@ -757,6 +851,18 @@ static int s10_decon_probe(struct platform_device *pdev)
 	priv->dsim = devm_platform_ioremap_resource_byname(pdev, "dsim");
 	if (IS_ERR(priv->dsim))
 		return PTR_ERR(priv->dsim);
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dpp");
+	if (res) {
+		priv->dpp = devm_ioremap_resource(dev, res);
+		if (IS_ERR(priv->dpp))
+			return PTR_ERR(priv->dpp);
+	}
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mcd");
+	if (res) {
+		priv->mcd = devm_ioremap_resource(dev, res);
+		if (IS_ERR(priv->mcd))
+			return PTR_ERR(priv->mcd);
+	}
 	mutex_init(&priv->panel_lock);
 	priv->brightness = 128; /* Samsung UI_DEF_BRIGHTNESS */
 	/* the bootloader left the panel awake and displaying */
@@ -850,6 +956,16 @@ static int s10_decon_probe(struct platform_device *pdev)
 					   NULL, &priv->connector);
 	if (ret)
 		return ret;
+
+	if (priv->dpp && priv->mcd) {
+		ret = drm_mode_crtc_set_gamma_size(&priv->pipe.crtc,
+						   S10_GAMMA_LUT_SIZE);
+		if (ret)
+			return ret;
+		drm_crtc_enable_color_mgmt(&priv->pipe.crtc, 0, false,
+					   S10_GAMMA_LUT_SIZE);
+		s10_decon_apply_gamma(priv, NULL);
+	}
 
 	ret = drm_vblank_init(drm, 1);
 	if (ret)
