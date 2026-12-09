@@ -36,6 +36,7 @@
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/string.h>
+#include <linux/wait.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic_helper.h>
@@ -158,6 +159,9 @@ struct s10_decon {
 	u64 commit_id;
 	u64 update_ns;
 	u32 fb_id;
+
+	wait_queue_head_t frame_done_wq;
+	atomic_t frame_done_seq;
 };
 
 static struct s10_decon *to_s10_decon(struct drm_device *drm)
@@ -206,6 +210,24 @@ static int s10_decon_wait_update(struct s10_decon *priv)
 				  !(val & (SHADOW_REG_UPDATE_REQ_WIN(DECON_WIN) |
 					   SHADOW_REG_UPDATE_REQ_GLOBAL)),
 				  200, UPDATE_TIMEOUT_US);
+}
+
+/*
+ * Wait for the next FRAME_DONE IRQ so modeset-disable register updates run
+ * during the ~6.7 ms inter-frame blanking window instead of mid-transfer.
+ */
+static void s10_decon_wait_frame_done(struct s10_decon *priv)
+{
+	int seq = atomic_read(&priv->frame_done_seq);
+
+	if (!(readl(priv->decon + INTERRUPT_ENABLE) & DPU_FRAME_DONE_INT_EN))
+		return;
+	if (!(readl(priv->decon + GLOBAL_CONTROL) & GLOBAL_CONTROL_RUN_STATUS))
+		return;
+
+	wait_event_timeout(priv->frame_done_wq,
+			   atomic_read(&priv->frame_done_seq) != seq,
+			   msecs_to_jiffies(50));
 }
 
 static void s10_decon_apply_gamma(struct s10_decon *priv,
@@ -592,6 +614,11 @@ static irqreturn_t s10_decon_irq(int irq, void *arg)
 	}
 	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
 
+	if (pend & DPU_FRAME_DONE_INT_PEND) {
+		atomic_inc(&priv->frame_done_seq);
+		wake_up_all(&priv->frame_done_wq);
+	}
+
 	if (!(pend & (flip_on_start ? DPU_FRAME_START_INT_PEND : DPU_FRAME_DONE_INT_PEND)))
 		return IRQ_HANDLED;
 
@@ -714,6 +741,9 @@ static void s10_decon_enable(struct drm_simple_display_pipe *pipe,
 {
 	struct s10_decon *priv = to_s10_decon(pipe->crtc.dev);
 
+	/* Unblank backlight state before panel_on restores AOR brightness */
+	backlight_enable(priv->backlight);
+
 	/* DECON and DSIM keep running as the bootloader left them */
 	if (!priv->panel_on) {
 		mutex_lock(&priv->panel_lock);
@@ -731,6 +761,9 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 {
 	struct s10_decon *priv = to_s10_decon(pipe->crtc.dev);
 
+	if (priv->panel_on)
+		s10_decon_wait_frame_done(priv);
+
 	s10_decon_apply_gamma(priv, NULL);
 
 	/*
@@ -742,6 +775,8 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 			  priv->mode.hdisplay, priv->mode.vdisplay);
 	if (s10_decon_wait_update(priv))
 		drm_warn(&priv->drm, "boot framebuffer restore did not latch\n");
+	if (priv->panel_on)
+		s10_decon_wait_frame_done(priv);
 	drm_crtc_vblank_off(&pipe->crtc);
 
 	/* after the restore latched: the panel stops sending TE once asleep */
@@ -752,6 +787,7 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 		priv->panel_on = false;
 		mutex_unlock(&priv->panel_lock);
 	}
+	backlight_disable(priv->backlight);
 }
 
 static int s10_decon_enable_vblank(struct drm_simple_display_pipe *pipe)
@@ -864,6 +900,8 @@ static int s10_decon_probe(struct platform_device *pdev)
 			return PTR_ERR(priv->mcd);
 	}
 	mutex_init(&priv->panel_lock);
+	init_waitqueue_head(&priv->frame_done_wq);
+	atomic_set(&priv->frame_done_seq, 0);
 	priv->brightness = 128; /* Samsung UI_DEF_BRIGHTNESS */
 	/* the bootloader left the panel awake and displaying */
 	priv->panel_on = true;
