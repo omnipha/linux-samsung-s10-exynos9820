@@ -16,7 +16,9 @@ from voice import VoiceBridge
 from telephony_policy import TelephonyPolicy
 
 RUN = '/run/s10modem'
-LOG = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 's10modemd.log'), 'a', buffering=1)
+LOG_DIR = os.environ.get('S10_MODEM_LOG_DIR') or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG = open(os.path.join(LOG_DIR, 's10modemd.log'), 'a', buffering=1)
 
 
 def log(*a):
@@ -48,7 +50,7 @@ class Modem:
         self.trace = []
         self.cfun = 1
         self.attach_sent = False
-        self.telephony = TelephonyPolicy(os.path.dirname(os.path.abspath(__file__)), log)
+        self.telephony = TelephonyPolicy(self._state_dir(), log)
         self.sms = None
         self.ims_link = ImsLink()
         self.voice = VoiceBridge(self.ims_link)
@@ -66,6 +68,15 @@ class Modem:
         ('samsung,beyond1lte', 'SM-G973F'),
         ('samsung,beyond0lte', 'SM-G970F'),
     )
+
+    @staticmethod
+    def _state_dir():
+        return os.environ.get('S10_MODEM_STATE_DIR') or os.path.dirname(os.path.abspath(__file__))
+
+    @classmethod
+    def _flag_exists(cls, name):
+        return (os.path.exists(os.path.join(cls._state_dir(), name)) or
+                os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)))
 
     @classmethod
     def detect_model(cls, compat_path=DT_COMPATIBLE):
@@ -126,7 +137,7 @@ class Modem:
     PDN_CH0 = 0x0a                 # rmnet0 <-> pdp channel 0x0a; cid N uses 0x0a + N - 1
 
     def pump_data(self):
-        if self.net is None or os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'NO_PS_DATA')):
+        if self.net is None or self._flag_exists('NO_PS_DATA'):
             return
         # uplink: rmnet0 and the extra PDN interfaces -> multipdp SBD ring
         for ch, fd in [(self.PDN_CH0, self.net)] + [(c, v[0]) for c, v in self.tuns.items()]:
@@ -501,6 +512,7 @@ class AT:
         self.m = m
         self.echo = True
         self.cmee = 0
+        self.cscs = 'IRA'
         self.creg = {'CREG': 0, 'CGREG': 0, 'CEREG': 0}
         self.cops_fmt = 2
         self.cfun = 1
@@ -707,7 +719,15 @@ class AT:
                 return self.lines(['+CGCONTRDP: %d,0,"%s","%s/%d","%s","%s","%s"' %
                                    (cid, apn, d['ip'], 64 if is_v6 else d.get('prefix', 32),
                                     '' if is_v6 else d.get('gw', ''), dns[0], dns[1])])
-            if c.startswith(('+CSCS=', '+CLIP=', '+CRC=', '+CR=', '+CGATT=', '+CLIR=', '+CMER=')):
+            if c == '+CSCS?':
+                return self.lines(['+CSCS: "%s"' % getattr(self, 'cscs', 'IRA')])
+            if c.startswith('+CSCS='):
+                cs = c[6:].strip().strip('"')
+                if cs in ('IRA', 'GSM', 'UCS2'):
+                    self.cscs = cs
+                    return self.ok()
+                return self.err(4)
+            if c.startswith(('+CLIP=', '+CRC=', '+CR=', '+CGATT=', '+CLIR=', '+CMER=')):
                 return self.ok()
             if c == '+CGSMS?': return self.lines(['+CGSMS: 3'])
             return self.err()
@@ -758,7 +778,7 @@ def ctl_serve(m, srv):
 def main():
     m = Modem()
     log('s10modemd start')
-    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'NO_RADIO_ON')):
+    if m._flag_exists('NO_RADIO_ON'):
         log('NO_RADIO_ON present: not sending radio power on')   # test: leave the CP radio state alone
     else:
         m.set_radio(1)              # the CP boots with the radio off; the Android RIL turns it on as well

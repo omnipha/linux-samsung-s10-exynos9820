@@ -11,7 +11,11 @@
 #include "mm-broadband-bearer.h"
 #include "mm-iface-modem.h"
 #include "mm-base-modem-at.h"
+#if defined(__has_include)
+#if __has_include("mm-bind.h")
 #include "mm-bind.h"
+#endif
+#endif
 #include "s10-ip-config.h"
 
 typedef struct { MMBroadbandBearer parent; } S10Bearer;
@@ -179,7 +183,10 @@ static void create_bearer(MMIfaceModem *self, MMBearerProperties *properties,
     GTask *task = g_task_new(self, NULL, cb, data);
     g_async_initable_new_async(s10_bearer_get_type(), G_PRIORITY_DEFAULT, NULL,
                                (GAsyncReadyCallback)bearer_created, task,
-                               MM_BASE_BEARER_MODEM, self, MM_BIND_TO, G_OBJECT(self),
+                               MM_BASE_BEARER_MODEM, self,
+#ifdef MM_BIND_TO
+                               MM_BIND_TO, G_OBJECT(self),
+#endif
                                MM_BASE_BEARER_CONFIG, properties, NULL);
 }
 static MMBaseBearer *create_bearer_finish(MMIfaceModem *self, GAsyncResult *res, GError **error) {

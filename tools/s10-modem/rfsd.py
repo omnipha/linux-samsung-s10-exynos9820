@@ -8,8 +8,10 @@ import os, struct, sys, time, errno
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from s10cp import Link
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rfs-root')
-LOG = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rfsd.log'), 'a', buffering=1)
+ROOT = os.environ.get('S10_MODEM_RFS_ROOT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rfs-root')
+LOG_DIR = os.environ.get('S10_MODEM_LOG_DIR') or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG = open(os.path.join(LOG_DIR, 'rfsd.log'), 'a', buffering=1)
 fds = {}
 
 

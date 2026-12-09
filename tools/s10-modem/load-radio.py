@@ -26,7 +26,7 @@ for i in range(n):
     print('  -> shm+%#x done' % (addr - BASE))
 # NV data (IMEI, calibration): the stock cbd copies efs/nv_data.bin to the TOC 'NV' region (CP 0x45600000, 1 MiB)
 import os
-nv = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rfs-root', 'nv_data.bin')
+nv = os.path.join(os.environ.get('S10_MODEM_RFS_ROOT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rfs-root'), 'nv_data.bin')
 if os.path.exists(nv):
     data = open(nv, 'rb').read()[:0x100000]
     shm.seek(0x45600000 - BASE); shm.write(data)
