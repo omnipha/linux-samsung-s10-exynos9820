@@ -1,10 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # root, on FRESH phone boot: full CP boot + BL handshake. Output -> boot2.out
-cd /home/user/s10-modem
-R=./run.sh
-grep -q '^s10_cp_boot' /proc/modules || modprobe s10-cp-boot $(cat /home/user/s10-modem/boot.params 2>/dev/null) || insmod boot/s10-cp-boot.ko $(cat /home/user/s10-modem/boot.params 2>/dev/null)
-python3 -I load-radio.py >/dev/null 2>&1
+MODEMDIR=${S10_MODEM_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+STATEDIR=${S10_MODEM_STATE_DIR:-$MODEMDIR}
+cd "$MODEMDIR" || exit 1
+R="${MODEMDIR}/run.sh"
+BOOT_PARAMS=$(cat "$STATEDIR/boot.params" 2>/dev/null || true)
+# shellcheck disable=SC2086
+grep -q '^s10_cp_boot' /proc/modules || modprobe s10-cp-boot $BOOT_PARAMS || insmod boot/s10-cp-boot.ko $BOOT_PARAMS
+python3 -I "${MODEMDIR}/load-radio.py" >/dev/null 2>&1
 $R mbox 3 >/dev/null 2>&1
 $R zero 3 >/dev/null 2>&1
 $R pktproc 3 >/dev/null 2>&1

@@ -1,6 +1,6 @@
 [Unit]
-Description=SIM-free Shannon CP bring-up on the main-based test kernel
-After=systemd-modules-load.service
+Description=Samsung Galaxy S10 Shannon CP bring-up and modem daemon
+After=systemd-modules-load.service local-fs.target
 Wants=systemd-modules-load.service
 ConditionPathExistsGlob=/lib/modules/%v/s10-cp-boot.ko*
 

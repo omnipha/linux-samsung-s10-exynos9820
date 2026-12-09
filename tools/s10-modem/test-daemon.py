@@ -157,5 +157,16 @@ class Tests(unittest.TestCase):
         self.at.handle('ATI')
         self.assertIn('Model: SM-G975F', self.at.lines.call_args.args[0])
 
+    def test_at_cscs_query_and_set(self):
+        self.at.ok = Mock()
+        self.at.handle('AT+CSCS=?')
+        self.at.lines.assert_called_with(['+CSCS: ("IRA","GSM","UCS2")'])
+        self.at.handle('AT+CSCS="UCS2"')
+        self.at.ok.assert_called_once()
+        self.at.handle('AT+CSCS?')
+        self.at.lines.assert_called_with(['+CSCS: "UCS2"'])
+        self.at.handle('AT+CSCS="BAD"')
+        self.at.err.assert_called_with(4)
+
 
 unittest.main()
