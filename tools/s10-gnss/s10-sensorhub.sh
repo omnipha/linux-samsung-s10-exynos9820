@@ -13,7 +13,7 @@ SHIM_SO=${S10_LHD_SHIM:-/usr/local/sbin/lhd-libpropshim.so}
 BBD_SPI=${S10_BBD_SPI:-/sys/bus/spi/devices/spi17.0}
 RUN_DIR=${S10_SENSORHUB_RUN:-/run/s10-sensorhub}
 MOD_PARAM=${S10_SSP_PATCH_PARAM:-/sys/module/ssp_bcm477x/parameters/patch_firmware}
-NV_DIR=${S10_NV_DIR:-/data/vendor/gps}
+NV_DIR=${S10_NV_DIR:-$RUN_DIR/nv}
 
 WRITE_CONFIG_ONLY=0
 if [ "${1:-}" = "--write-config-only" ]; then
