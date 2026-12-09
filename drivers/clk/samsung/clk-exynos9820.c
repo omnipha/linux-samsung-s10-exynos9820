@@ -2974,7 +2974,6 @@ static const unsigned long g2d_clk_regs[] __initconst = {
 
 static const unsigned long g2d_sysreg_clk_regs[] __initconst = {
 	EXYNOS9820_DRCG_EN_OFFSET,
-	EXYNOS9820_MEMCLK_OFFSET,
 };
 
 static const struct samsung_clk_reg_dump g2d_suspend_regs[] = {
@@ -3249,7 +3248,6 @@ static const struct samsung_cmu_info g2d_cmu_info __initconst = {
 	.gate_dbg_offset	= EXYNOS9820_GATE_DBG_OFFSET,
 	.option_offset		= G2D_CMU_G2D_CONTROLLER_OPTION,
 	.drcg_offset		= EXYNOS9820_DRCG_EN_OFFSET,
-	.memclk_offset		= EXYNOS9820_MEMCLK_OFFSET,
 };
 
 /*
@@ -4791,7 +4789,11 @@ static struct platform_driver exynos9820_cmu_driver __refdata = {
 
 static int __init exynos9820_cmu_pm_probe(struct platform_device *pdev)
 {
-	return exynos_arm64_register_cmu_pm(pdev, true);
+	int ret = exynos_arm64_register_cmu_pm(pdev, true);
+
+	if (!ret)
+		dev_info(&pdev->dev, "registered PM CMU\n");
+	return ret;
 }
 
 static const struct of_device_id exynos9820_cmu_pm_of_match[] = {
