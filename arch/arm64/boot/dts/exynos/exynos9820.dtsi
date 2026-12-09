@@ -2006,8 +2006,10 @@
 			compatible = "samsung,exynos9820-decon-takeover";
 			reg = <0x19030000 0x10000>,
 			      <0x19071000 0x1000>,
-			      <0x19080000 0x300>;
-			reg-names = "decon", "dma", "dsim";
+			      <0x19080000 0x300>,
+			      <0x19021000 0x1000>,
+			      <0x191C1000 0x1000>;
+			reg-names = "decon", "dma", "dsim", "dpp", "mcd";
 			interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "frame-done", "frame-start";
