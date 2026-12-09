@@ -78,6 +78,9 @@ MODULE_PARM_DESC(disable, "Disable DECON0 takeover and leave simpledrm active");
 /* DECON registers (stock cal_9820/regs-decon.h) */
 #define GLOBAL_CONTROL			0x0000
 #define GLOBAL_CONTROL_RUN_STATUS	BIT(4)
+#define RESOURCE_OCCUPANCY_INFO_0	0x0010
+#define RESOURCE_OCCUPANCY_INFO_1	0x0014
+#define RESOURCE_OCCUPANCY_INFO_2	0x0018
 #define INTERRUPT_ENABLE		0x0040
 #define DPU_FRAME_START_INT_EN		BIT(12)
 #define DPU_FRAME_DONE_INT_EN		BIT(13)
@@ -91,6 +94,10 @@ MODULE_PARM_DESC(disable, "Disable DECON0 takeover and leave simpledrm active");
 #define SHADOW_REG_UPDATE_REQ		0x0060
 #define SHADOW_REG_UPDATE_REQ_WIN(w)	BIT(w)
 #define SHADOW_REG_UPDATE_REQ_GLOBAL	BIT(31)
+#define HW_SW_TRIG_CONTROL		0x0070
+#define HW_TRIG_MASK_DECON		BIT(4)
+#define HW_TRIG_EN			BIT(0)
+#define HW_TE_CNT			0x0078
 
 /* DPU DMA (IDMA) registers (stock cal_9820/regs-dpp.h) */
 #define IDMA_SRC_SIZE			0x0010
@@ -102,6 +109,7 @@ MODULE_PARM_DESC(disable, "Disable DECON0 takeover and leave simpledrm active");
 /* DPP GF0 and MCD_HDR GF0 registers (LineageOS dpu20 cal_9820/regs-dpp.h, mcd_hdr/hdr_reg.h) */
 #define DPP_ENABLE			0x0000
 #define DPP_HDR_SEL			BIT(11)
+#define DPP_IRQ				0x0004
 
 #define MCD_CM_CON			0x0000
 #define MCD_CM_CON_ALL			BIT(0)
@@ -152,6 +160,7 @@ struct s10_decon {
 	void __iomem *mcd;
 	bool panel_on;
 	bool backlight_blanked;
+	bool hw_trig;
 	int brightness;
 	u32 boot_fb_addr;
 	u32 boot_fb_pitch;
@@ -204,6 +213,32 @@ static void s10_decon_scanout(struct s10_decon *priv, u32 addr, u32 pitch,
 	s10_decon_request_shadow_update(priv);
 }
 
+static bool s10_decon_hw_active(struct s10_decon *priv)
+{
+	return READ_ONCE(priv->panel_on) &&
+	       (readl(priv->decon + GLOBAL_CONTROL) & GLOBAL_CONTROL_RUN_STATUS);
+}
+
+/*
+ * Mask/unmask DECON HW TE trigger around shadow register writes, matching
+ * cal_9820 decon_reg_wait_update_done_and_mask() + decon_reg_start(), so a TE
+ * edge never latches partially updated IDMA/DPP/MCD state.
+ */
+static void s10_decon_set_hw_trig(struct s10_decon *priv, bool enable)
+{
+	u32 val;
+
+	if (!priv->hw_trig)
+		return;
+
+	val = readl(priv->decon + HW_SW_TRIG_CONTROL);
+	if (enable)
+		val = (val & ~HW_TRIG_MASK_DECON) | HW_TRIG_EN;
+	else
+		val = (val & ~HW_TRIG_EN) | HW_TRIG_MASK_DECON;
+	writel(val, priv->decon + HW_SW_TRIG_CONTROL);
+}
+
 static int s10_decon_wait_update(struct s10_decon *priv)
 {
 	u32 val;
@@ -236,7 +271,6 @@ static void s10_decon_apply_gamma(struct s10_decon *priv,
 				  const struct drm_color_lut *lut)
 {
 	u32 r = MCD_CM_GM_UNITY, g = MCD_CM_GM_UNITY, b = MCD_CM_GM_UNITY;
-	u32 val;
 
 	if (!priv->dpp || !priv->mcd)
 		return;
@@ -259,15 +293,13 @@ static void s10_decon_apply_gamma(struct s10_decon *priv,
 
 	if (!lut || (r == MCD_CM_GM_UNITY && g == MCD_CM_GM_UNITY &&
 		     b == MCD_CM_GM_UNITY)) {
-		writel(0, priv->mcd + MCD_CM_CON);
-		writel(MCD_CM_TMS_BYPASS, priv->mcd + MCD_CM_TMS);
-		val = readl(priv->dpp + DPP_ENABLE);
-		writel(val & ~DPP_HDR_SEL, priv->dpp + DPP_ENABLE);
+		if (readl(priv->mcd + MCD_CM_CON) ||
+		    readl(priv->mcd + MCD_CM_TMS) != MCD_CM_TMS_BYPASS) {
+			writel(0, priv->mcd + MCD_CM_CON);
+			writel(MCD_CM_TMS_BYPASS, priv->mcd + MCD_CM_TMS);
+		}
 		return;
 	}
-
-	val = readl(priv->dpp + DPP_ENABLE);
-	writel(val | DPP_HDR_SEL, priv->dpp + DPP_ENABLE);
 
 	writel(r & 0xffff, priv->mcd + MCD_CM_GM0);
 	writel(0, priv->mcd + MCD_CM_GM1);
@@ -599,9 +631,17 @@ static irqreturn_t s10_decon_irq(int irq, void *arg)
 		return IRQ_NONE;
 
 	/* write-one-to-clear, as stock decon_reg_get_interrupt_and_clear() */
-	if (pend & DPU_EXTRA_INT_PEND)
-		writel(readl(priv->decon + EXTRA_INTERRUPT_PENDING),
-		       priv->decon + EXTRA_INTERRUPT_PENDING);
+	if (pend & DPU_EXTRA_INT_PEND) {
+		u32 extra = readl(priv->decon + EXTRA_INTERRUPT_PENDING);
+
+		writel(extra, priv->decon + EXTRA_INTERRUPT_PENDING);
+		dev_warn_ratelimited(priv->dev,
+				     "[drm] DECON extra irq 0x%x (rsc0=0x%x rsc1=0x%x rsc2=0x%x)\n",
+				     extra,
+				     readl(priv->decon + RESOURCE_OCCUPANCY_INFO_0),
+				     readl(priv->decon + RESOURCE_OCCUPANCY_INFO_1),
+				     readl(priv->decon + RESOURCE_OCCUPANCY_INFO_2));
+	}
 	writel(pend & (DPU_FRAME_DONE_INT_PEND | DPU_FRAME_START_INT_PEND |
 		       DPU_EXTRA_INT_PEND), priv->decon + INTERRUPT_PENDING);
 
@@ -702,10 +742,18 @@ static void s10_decon_update(struct drm_simple_display_pipe *pipe,
 	unsigned long flags;
 
 	crtc->state->event = NULL;
+
+	/* Wait for any prior shadow update to latch before reprogramming DMA. */
+	if (s10_decon_hw_active(priv) && s10_decon_wait_update(priv))
+		dev_warn_ratelimited(priv->dev,
+				     "[drm] prior shadow update did not clear before commit\n");
+
 	spin_lock_irqsave(&priv->drm.event_lock, flags);
 	priv->commit_id++;
 	priv->update_ns = ktime_get_ns();
 	priv->fb_id = fb ? fb->base.id : 0;
+
+	s10_decon_set_hw_trig(priv, false);
 
 	if (crtc->state->color_mgmt_changed) {
 		const struct drm_color_lut *lut = crtc->state->gamma_lut ?
@@ -730,6 +778,9 @@ static void s10_decon_update(struct drm_simple_display_pipe *pipe,
 				  priv->mode.vdisplay, 0, 0,
 				  priv->mode.hdisplay, priv->mode.vdisplay);
 	}
+
+	s10_decon_set_hw_trig(priv, true);
+
 	trace_s10_decon_frame(0, priv->commit_id, priv->fb_id, 0,
 		readl(priv->decon + SHADOW_REG_UPDATE_REQ), 0);
 
@@ -742,6 +793,12 @@ static void s10_decon_update(struct drm_simple_display_pipe *pipe,
 		}
 	}
 	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
+
+	/* Ensure boot_fb_addr latched before plane cleanup unmaps the old FB. */
+	if ((!fb || !state->visible) && s10_decon_hw_active(priv) &&
+	    s10_decon_wait_update(priv))
+		dev_warn_ratelimited(priv->dev,
+				     "[drm] boot framebuffer restore on plane disable did not latch\n");
 }
 
 static void s10_decon_enable(struct drm_simple_display_pipe *pipe,
@@ -749,6 +806,7 @@ static void s10_decon_enable(struct drm_simple_display_pipe *pipe,
 			     struct drm_plane_state *plane_state)
 {
 	struct s10_decon *priv = to_s10_decon(pipe->crtc.dev);
+	unsigned long flags;
 
 	/* Unblank backlight state before panel_on restores AOR brightness */
 	backlight_enable(priv->backlight);
@@ -761,9 +819,30 @@ static void s10_decon_enable(struct drm_simple_display_pipe *pipe,
 		priv->panel_on = true;
 		mutex_unlock(&priv->panel_lock);
 	}
+	drm_crtc_vblank_on(&pipe->crtc);
+
+	if (s10_decon_hw_active(priv))
+		s10_decon_wait_update(priv);
+
+	spin_lock_irqsave(&priv->drm.event_lock, flags);
+	s10_decon_set_hw_trig(priv, false);
 	if (crtc_state && crtc_state->gamma_lut)
 		s10_decon_apply_gamma(priv, crtc_state->gamma_lut->data);
-	drm_crtc_vblank_on(&pipe->crtc);
+	if (plane_state && plane_state->fb && plane_state->visible) {
+		struct drm_framebuffer *fb = plane_state->fb;
+		dma_addr_t addr = drm_fb_dma_get_gem_obj(fb, 0)->dma_addr +
+				  fb->offsets[0];
+
+		s10_decon_scanout(priv, addr, fb->pitches[0], fb->height,
+				  plane_state->src.x1 >> 16,
+				  plane_state->src.y1 >> 16,
+				  drm_rect_width(&plane_state->dst),
+				  drm_rect_height(&plane_state->dst));
+	} else if (crtc_state && crtc_state->gamma_lut) {
+		s10_decon_request_shadow_update(priv);
+	}
+	s10_decon_set_hw_trig(priv, true);
+	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
 }
 
 static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
@@ -773,30 +852,34 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 
 	if (priv->panel_on)
 		s10_decon_wait_frame_done(priv);
-
-	s10_decon_apply_gamma(priv, NULL);
+	if (s10_decon_hw_active(priv))
+		s10_decon_wait_update(priv);
 
 	/*
 	 * Point the DMA back at the reserved boot framebuffer before our
 	 * buffers can be freed; the panel keeps refreshing from it.
 	 */
+	spin_lock_irqsave(&priv->drm.event_lock, flags);
+	s10_decon_set_hw_trig(priv, false);
+	s10_decon_apply_gamma(priv, NULL);
 	s10_decon_scanout(priv, priv->boot_fb_addr, priv->boot_fb_pitch,
 			  priv->mode.vdisplay, 0, 0,
 			  priv->mode.hdisplay, priv->mode.vdisplay);
-	if (s10_decon_wait_update(priv))
-		drm_warn(&priv->drm, "boot framebuffer restore did not latch\n");
-	if (priv->panel_on)
-		s10_decon_wait_frame_done(priv);
-	drm_crtc_vblank_off(&pipe->crtc);
+	s10_decon_set_hw_trig(priv, true);
 
 	/* Flush any pending page-flip event so future commits never stall. */
-	spin_lock_irqsave(&priv->drm.event_lock, flags);
 	if (priv->event) {
 		drm_crtc_send_vblank_event(&pipe->crtc, priv->event);
 		drm_crtc_vblank_put(&pipe->crtc);
 		priv->event = NULL;
 	}
 	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
+
+	if (s10_decon_hw_active(priv) && s10_decon_wait_update(priv))
+		drm_warn(&priv->drm, "boot framebuffer restore did not latch\n");
+	if (priv->panel_on)
+		s10_decon_wait_frame_done(priv);
+	drm_crtc_vblank_off(&pipe->crtc);
 
 	/* after the restore latched: the panel stops sending TE once asleep */
 	if (priv->panel_on) {
@@ -807,6 +890,18 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 		mutex_unlock(&priv->panel_lock);
 	}
 	backlight_disable(priv->backlight);
+
+	/*
+	 * With drm_atomic_helper_commit_tail_rpm(), commit_planes() skips
+	 * inactive CRTCs, so s10_decon_update() does not run on DPMS off.
+	 * Complete crtc->state->event here, matching exynos_drm_crtc/mcde.
+	 */
+	spin_lock_irqsave(&priv->drm.event_lock, flags);
+	if (pipe->crtc.state->event && !pipe->crtc.state->active) {
+		drm_crtc_send_vblank_event(&pipe->crtc, pipe->crtc.state->event);
+		pipe->crtc.state->event = NULL;
+	}
+	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
 }
 
 static int s10_decon_enable_vblank(struct drm_simple_display_pipe *pipe)
@@ -853,6 +948,10 @@ static const struct drm_mode_config_funcs s10_decon_mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
+static const struct drm_mode_config_helper_funcs s10_decon_mode_config_helper_funcs = {
+	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+};
+
 DEFINE_DRM_GEM_DMA_FOPS(s10_decon_fops);
 
 /*
@@ -893,10 +992,24 @@ static int s10_decon_regs_show(struct seq_file *m, void *data)
 	seq_printf(m, "global_control:    0x%08x\n", readl(priv->decon + GLOBAL_CONTROL));
 	seq_printf(m, "interrupt_enable:  0x%08x\n", readl(priv->decon + INTERRUPT_ENABLE));
 	seq_printf(m, "interrupt_pending: 0x%08x\n", readl(priv->decon + INTERRUPT_PENDING));
+	seq_printf(m, "extra_int_enable:  0x%08x\n", readl(priv->decon + EXTRA_INTERRUPT_ENABLE));
+	seq_printf(m, "extra_int_pending: 0x%08x\n", readl(priv->decon + EXTRA_INTERRUPT_PENDING));
 	seq_printf(m, "shadow_update_req: 0x%08x\n", readl(priv->decon + SHADOW_REG_UPDATE_REQ));
+	seq_printf(m, "hw_sw_trig_ctrl:   0x%08x\n", readl(priv->decon + HW_SW_TRIG_CONTROL));
+	seq_printf(m, "hw_te_cnt:         0x%08x\n", readl(priv->decon + HW_TE_CNT));
+	seq_printf(m, "rsc_info0:         0x%08x\n", readl(priv->decon + RESOURCE_OCCUPANCY_INFO_0));
+	seq_printf(m, "rsc_info1:         0x%08x\n", readl(priv->decon + RESOURCE_OCCUPANCY_INFO_1));
+	seq_printf(m, "rsc_info2:         0x%08x\n", readl(priv->decon + RESOURCE_OCCUPANCY_INFO_2));
 	seq_printf(m, "idma_base_y:       0x%08x\n", readl(priv->dma + IDMA_IN_BASE_ADDR_Y));
 	seq_printf(m, "boot_fb_addr:      0x%08x\n", priv->boot_fb_addr);
 	seq_printf(m, "dsim_fifoctrl:     0x%08x\n", readl(priv->dsim + DSIM_FIFOCTRL));
+	if (priv->dpp) {
+		seq_printf(m, "dpp_enable:        0x%08x\n", readl(priv->dpp + DPP_ENABLE));
+		seq_printf(m, "dpp_irq:           0x%08x\n", readl(priv->dpp + DPP_IRQ));
+	}
+	if (priv->mcd)
+		seq_printf(m, "mcd_cm_con:        0x%08x\n", readl(priv->mcd + MCD_CM_CON));
+	seq_printf(m, "hw_trig:           %d\n", priv->hw_trig);
 	seq_printf(m, "panel_on:          %d\n", priv->panel_on);
 	seq_printf(m, "backlight_blanked: %d\n", priv->backlight_blanked);
 	seq_printf(m, "brightness:        %d\n", READ_ONCE(priv->brightness));
@@ -984,6 +1097,7 @@ static int s10_decon_probe(struct platform_device *pdev)
 	if (!(readl(priv->decon + GLOBAL_CONTROL) & GLOBAL_CONTROL_RUN_STATUS))
 		return dev_err_probe(dev, -ENODEV,
 				     "DECON0 not running; bootloader display required\n");
+	priv->hw_trig = !!(readl(priv->decon + HW_SW_TRIG_CONTROL) & HW_TRIG_EN);
 
 	/* the bootloader's full-screen image size gives the panel mode */
 	size = readl(priv->dma + IDMA_IMG_SIZE);
@@ -1028,6 +1142,7 @@ static int s10_decon_probe(struct platform_device *pdev)
 	drm->mode_config.max_height = priv->mode.vdisplay;
 	drm->mode_config.preferred_depth = 24;
 	drm->mode_config.funcs = &s10_decon_mode_config_funcs;
+	drm->mode_config.helper_private = &s10_decon_mode_config_helper_funcs;
 
 	ret = drm_connector_init(drm, &priv->connector, &s10_decon_connector_funcs,
 				 DRM_MODE_CONNECTOR_DSI);
@@ -1053,7 +1168,6 @@ static int s10_decon_probe(struct platform_device *pdev)
 			return ret;
 		drm_crtc_enable_color_mgmt(&priv->pipe.crtc, 0, false,
 					   S10_GAMMA_LUT_SIZE);
-		s10_decon_apply_gamma(priv, NULL);
 	}
 
 	ret = drm_vblank_init(drm, 1);
@@ -1077,6 +1191,21 @@ static int s10_decon_probe(struct platform_device *pdev)
 			return ret;
 	}
 	drm_info(drm, "frame IRQs: DONE=%d START=%d\n", irq, irq_start);
+
+	if (priv->dpp && priv->mcd) {
+		/*
+		 * Keep DPP_HDR_SEL permanently on HDR_PATH_MCD (matching
+		 * LineageOS dpp_reg_sel_hdr) and toggle bypass via shadowed
+		 * MCD_CM_CON/TMS only, avoiding mid-frame DPP mux switches.
+		 */
+		s10_decon_wait_frame_done(priv);
+		s10_decon_set_hw_trig(priv, false);
+		writel(readl(priv->dpp + DPP_ENABLE) | DPP_HDR_SEL,
+		       priv->dpp + DPP_ENABLE);
+		s10_decon_apply_gamma(priv, NULL);
+		s10_decon_request_shadow_update(priv);
+		s10_decon_set_hw_trig(priv, true);
+	}
 
 	/*
 	 * Take the boot framebuffer away from simpledrm only once nothing
