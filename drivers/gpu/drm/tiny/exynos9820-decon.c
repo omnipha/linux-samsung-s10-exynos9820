@@ -271,7 +271,6 @@ static void s10_decon_apply_gamma(struct s10_decon *priv,
 				  const struct drm_color_lut *lut)
 {
 	u32 r = MCD_CM_GM_UNITY, g = MCD_CM_GM_UNITY, b = MCD_CM_GM_UNITY;
-	u32 val;
 
 	if (!priv->dpp || !priv->mcd)
 		return;
@@ -294,18 +293,13 @@ static void s10_decon_apply_gamma(struct s10_decon *priv,
 
 	if (!lut || (r == MCD_CM_GM_UNITY && g == MCD_CM_GM_UNITY &&
 		     b == MCD_CM_GM_UNITY)) {
-		val = readl(priv->dpp + DPP_ENABLE);
-		if ((val & DPP_HDR_SEL) || readl(priv->mcd + MCD_CM_CON) ||
+		if (readl(priv->mcd + MCD_CM_CON) ||
 		    readl(priv->mcd + MCD_CM_TMS) != MCD_CM_TMS_BYPASS) {
 			writel(0, priv->mcd + MCD_CM_CON);
 			writel(MCD_CM_TMS_BYPASS, priv->mcd + MCD_CM_TMS);
-			writel(val & ~DPP_HDR_SEL, priv->dpp + DPP_ENABLE);
 		}
 		return;
 	}
-
-	val = readl(priv->dpp + DPP_ENABLE);
-	writel(val | DPP_HDR_SEL, priv->dpp + DPP_ENABLE);
 
 	writel(r & 0xffff, priv->mcd + MCD_CM_GM0);
 	writel(0, priv->mcd + MCD_CM_GM1);
@@ -896,6 +890,18 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 		mutex_unlock(&priv->panel_lock);
 	}
 	backlight_disable(priv->backlight);
+
+	/*
+	 * With drm_atomic_helper_commit_tail_rpm(), commit_planes() skips
+	 * inactive CRTCs, so s10_decon_update() does not run on DPMS off.
+	 * Complete crtc->state->event here, matching exynos_drm_crtc/mcde.
+	 */
+	spin_lock_irqsave(&priv->drm.event_lock, flags);
+	if (pipe->crtc.state->event && !pipe->crtc.state->active) {
+		drm_crtc_send_vblank_event(&pipe->crtc, pipe->crtc.state->event);
+		pipe->crtc.state->event = NULL;
+	}
+	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
 }
 
 static int s10_decon_enable_vblank(struct drm_simple_display_pipe *pipe)
@@ -1162,7 +1168,6 @@ static int s10_decon_probe(struct platform_device *pdev)
 			return ret;
 		drm_crtc_enable_color_mgmt(&priv->pipe.crtc, 0, false,
 					   S10_GAMMA_LUT_SIZE);
-		s10_decon_apply_gamma(priv, NULL);
 	}
 
 	ret = drm_vblank_init(drm, 1);
@@ -1186,6 +1191,21 @@ static int s10_decon_probe(struct platform_device *pdev)
 			return ret;
 	}
 	drm_info(drm, "frame IRQs: DONE=%d START=%d\n", irq, irq_start);
+
+	if (priv->dpp && priv->mcd) {
+		/*
+		 * Keep DPP_HDR_SEL permanently on HDR_PATH_MCD (matching
+		 * LineageOS dpp_reg_sel_hdr) and toggle bypass via shadowed
+		 * MCD_CM_CON/TMS only, avoiding mid-frame DPP mux switches.
+		 */
+		s10_decon_wait_frame_done(priv);
+		s10_decon_set_hw_trig(priv, false);
+		writel(readl(priv->dpp + DPP_ENABLE) | DPP_HDR_SEL,
+		       priv->dpp + DPP_ENABLE);
+		s10_decon_apply_gamma(priv, NULL);
+		s10_decon_request_shadow_update(priv);
+		s10_decon_set_hw_trig(priv, true);
+	}
 
 	/*
 	 * Take the boot framebuffer away from simpledrm only once nothing
