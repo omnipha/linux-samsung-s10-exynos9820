@@ -18,9 +18,20 @@ test -f "$source/src/mm-broadband-modem.h"
 test -f "$build/config.h"
 # Prefer the matching uninstalled pkg-config files to an unrelated host version.
 export PKG_CONFIG_PATH="$build/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-test "$(pkg-config --modversion mm-glib)" = 1.25.95 || {
-    echo 'Matching mm-glib 1.25.95 headers/libraries are required.' >&2; exit 1;
-}
+mm_ver=$(pkg-config --modversion mm-glib)
+case "$mm_ver" in
+    1.24.*|1.25.*) ;;
+    *)
+        echo "Matching mm-glib 1.24.x or 1.25.x headers/libraries are required (got $mm_ver)." >&2
+        exit 1
+        ;;
+esac
+extra_pkgs=
+for pkg in qmi-glib mbim-glib qrtr-glib; do
+    if pkg-config --exists "$pkg" 2>/dev/null; then
+        extra_pkgs="$extra_pkgs $pkg"
+    fi
+done
 ninja -C "$build" src/mm-daemon-enums-types.h
 # WITH_SUSPEND_RESUME changes the internal class ABI. Apply it after config.h.
 mkdir -p "$build/s10-config"
@@ -37,7 +48,7 @@ cc -std=gnu11 -shared -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
     '-DMM_MODULE_NAME="s10"' \
     -I"$build/s10-config" -I"$build" -I"$build/src" -I"$source/src" \
     -I"$source/src/kerneldevice" -I"$source/src/plugins" -I"$source/libmm-glib" \
-    $(pkg-config --cflags mm-glib gio-unix-2.0 gmodule-2.0 gudev-1.0) \
+    $(pkg-config --cflags mm-glib gio-unix-2.0 gmodule-2.0 gudev-1.0 $extra_pkgs) \
     "$project/mm-plugin-s10.c" -o "$output" \
     $(pkg-config --libs mm-glib gio-unix-2.0 gmodule-2.0 gudev-1.0)
 printf '%s\n' 'Plugin built for the host architecture. Nothing installed or loaded.'

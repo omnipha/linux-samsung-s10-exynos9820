@@ -26,23 +26,29 @@ Adapted from [butztill/s10-linux](https://github.com/butztill/s10-linux/tree/d81
    - Moves packet data between `/dev/s10modem-net0` and the modem shared-memory queues.
    - Handles CP remote file system (RFS) requests (`rfsd.py`).
 4. **ModemManager Plugin (`mm-plugin-s10.c`, `s10-ip-config.h`)**:
-   - Custom ModemManager plugin matching Alpine package `modemmanager-1.25.95_git20261005`.
+   - Custom ModemManager plugin compatible with ModemManager `1.24.x` (Debian trixie `1.24.0`) and `1.25.x` (`1.25.95` on postmarketOS).
    - Implements raw-IP bearer setup on `rmnet0` and parses IP configuration from `+S10IPCFG:`.
 5. **Udev Rules (`78-s10-modem.rules`)**:
    - Tags `/dev/ttyCP0` as primary AT port and `rmnet0` as raw-IP data port for ModemManager.
    - Ignores unserved secondary AT channel `/dev/ttyCP1`.
 
-## Booting the CP automatically (one-shot runs)
+## Installing & Booting the CP
+
+Install the userspace daemon, udev rule, and systemd unit:
+
+```sh
+sudo make -C tools/s10-modem install
+sudo systemctl enable --now s10-cp-bringup.service
+```
 
 `s10-cp-bringup.sh` (installed as `/usr/local/bin/s10-cp-bringup`, driven by
-`s10-cp-bringup.service`) boots the CP and then **completes the link** in the
-same unit: after `boot2.sh` it runs the SBD init / IRQ handshake / TTY bridge
-from `boot-link.sh` and starts `s10modemd.py`. Running only `boot2.sh` leaves a
-powered CP with no `/dev/ttyCP*` and no daemon — the 2026-11-30 05:00 UTC
-one-shot run hit exactly that gap; the manual link completion is documented in
-`bringup-evidence.md`.
+`s10-cp-bringup.service`) boots the CP via `boot2.sh` (when not yet powered),
+**completes the SBD link / TTY bridge** (`initsbd`, `irq 0xcd`/`magic`/`irq 0xc2`,
+`s10-modem-tty`), and starts `s10modemd.py` with `/var/lib/s10-modem/rfs-root`
+and `/var/log/s10-modem`. When run uninstalled from `/home/user/s10-modem` it
+continues to use local paths.
 
-`boot-link.sh` defines `R=./run.sh` before both branches so the restart-safe
+`boot-link.sh` defines `R` before both branches so the restart-safe
 "CP already running" completion works standalone.
 
 ## Boundaries & Privacy Rules

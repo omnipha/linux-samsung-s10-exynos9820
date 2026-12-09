@@ -1,21 +1,43 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# One-shot CP bring-up on the main-based test kernel (no SIM installed).
-#
-# The CP boot sequence alone (boot2.sh) is NOT enough: it powers the CP and
-# answers the mailbox handshake, but the SBD link, the TTY bridge and the
-# daemon only come up through the "CP already running" completion branch of
-# boot-link.sh. Without that completion the one-shot boot ends with a powered
-# CP but no /dev/ttyCP* and an idle s10modemd — which is exactly what the
-# measurement of the 2026-11-30 05:00 UTC run found.
-#
-# So: boot the CP, then complete the link, then serve the AT pipe.
-LOG=/root/s10-cp-bringup.log
-MODEMDIR=/home/user/s10-modem
-cd "$MODEMDIR" || exit 1
-R=./run.sh
+# Shannon CP bring-up: boot CP (if not yet powered), complete SBD link + TTY
+# bridge, and start s10modemd.py. Restart-safe; never touches bootloader vars.
+if [ -n "${S10_MODEM_DIR:-}" ]; then
+    MODEMDIR=$S10_MODEM_DIR
+elif [ -f /usr/local/lib/s10-modem/s10modemd.py ]; then
+    MODEMDIR=/usr/local/lib/s10-modem
+else
+    MODEMDIR=/home/user/s10-modem
+fi
 
-log() { echo "$*" >>"$LOG" 2>&1; }
+if [ -n "${S10_MODEM_STATE_DIR:-}" ]; then
+    STATEDIR=$S10_MODEM_STATE_DIR
+elif [ "$MODEMDIR" = /home/user/s10-modem ]; then
+    STATEDIR=/home/user/s10-modem
+else
+    STATEDIR=/var/lib/s10-modem
+fi
+
+if [ -n "${S10_MODEM_LOG_DIR:-}" ]; then
+    LOGDIR=$S10_MODEM_LOG_DIR
+elif [ "$MODEMDIR" = /home/user/s10-modem ]; then
+    LOGDIR=/home/user/s10-modem
+else
+    LOGDIR=/var/log/s10-modem
+fi
+
+S10_MODEM_DIR=$MODEMDIR
+S10_MODEM_STATE_DIR=$STATEDIR
+S10_MODEM_LOG_DIR=$LOGDIR
+S10_MODEM_RFS_ROOT=${S10_MODEM_RFS_ROOT:-$STATEDIR/rfs-root}
+export S10_MODEM_DIR S10_MODEM_STATE_DIR S10_MODEM_LOG_DIR S10_MODEM_RFS_ROOT
+
+LOG="$LOGDIR/s10-cp-bringup.log"
+mkdir -p "$STATEDIR" "$S10_MODEM_RFS_ROOT" "$LOGDIR"
+cd "$MODEMDIR" || exit 1
+R="${MODEMDIR}/run.sh"
+
+[ -e "$STATEDIR/DISABLE" ] && { echo 'DISABLE file present, skipping modem bring-up' >>"$LOG" 2>&1; exit 0; }
 
 {
 echo "=== $(date -u '+%F %T') s10 cp bringup start ==="
@@ -29,44 +51,57 @@ else
     echo "    rc=$?"
 fi
 
-echo "--- full SIM-free boot2 sequence"
-./boot2.sh > "$MODEMDIR/boot2.out" 2>&1
-echo "=== boot2 rc=$? ==="
-tail -60 "$MODEMDIR/boot2.out"
+cp_mbox=$(cut -d' ' -f3 /sys/kernel/debug/s10cp/mbox 2>/dev/null || echo 00000000)
+if [ "$cp_mbox" != "00000000" ] && [ -n "$cp_mbox" ]; then
+    echo "--- CP already powered (mbox=$cp_mbox), skipping boot2"
+else
+    echo "--- full boot2 sequence"
+    "${MODEMDIR}/boot2.sh" > "$LOGDIR/boot2.out" 2>&1
+    echo "=== boot2 rc=$? ==="
+    tail -60 "$LOGDIR/boot2.out"
+fi
 
-echo "--- complete the link: SBD init + TTY bridge"
-# The CP is powered now, so boot2.sh must not be repeated; only the link
-# completion of boot-link.sh is needed.
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    $R mbrx 3 >/dev/null 2>&1
-    grep -q "ISSR1=000000c1" last.log && { echo "    ISSR1=000000c1 after $i attempt(s)"; break; }
-    sleep 1
-done
-$R initsbd 4 >/dev/null 2>&1
-$R "irq 0xcd" 2 >/dev/null 2>&1
-sleep 3
-dd if=/dev/zero of=/sys/kernel/debug/s10cp/shm bs=1 seek=$((0xb200008)) count=$((0x3f8)) conv=notrunc 2>/dev/null
-$R magic 2 >/dev/null 2>&1
-$R "irq 0xc2" 2 >/dev/null 2>&1
-echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
-grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
-echo "    load s10-modem-tty rc=$?"
+if grep -q '^s10_modem_tty' /proc/modules; then
+    echo "--- s10-modem-tty already loaded, skipping SBD init"
+else
+    echo "--- complete the link: SBD init + TTY bridge"
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        $R mbrx 3 >/dev/null 2>&1
+        grep -q "ISSR1=000000c1" "$LOGDIR/last.log" && { echo "    ISSR1=000000c1 after $i attempt(s)"; break; }
+        sleep 1
+    done
+    $R initsbd 4 >/dev/null 2>&1
+    $R "irq 0xcd" 2 >/dev/null 2>&1
+    sleep 3
+    dd if=/dev/zero of=/sys/kernel/debug/s10cp/shm bs=1 seek=$((0xb200008)) count=$((0x3f8)) conv=notrunc 2>/dev/null
+    $R magic 2 >/dev/null 2>&1
+    $R "irq 0xc2" 2 >/dev/null 2>&1
+    echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
+    grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
+    echo "    load s10-modem-tty rc=$?"
+fi
+
+if pgrep -f 's10modemd\.py' >/dev/null 2>&1; then
+    echo "--- s10modemd already running"
+else
+    echo "--- start the AT daemon (background)"
+    nohup python3 -I "${MODEMDIR}/s10modemd.py" >>"$LOG" 2>&1 &
+    echo "    s10modemd pid=$!"
+    i=0
+    while [ "$i" -lt 25 ]; do
+        [ -S /run/s10modem/ctl.sock ] && break
+        sleep 0.2
+        i=$((i + 1))
+    done
+fi
+
 udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
+udevadm trigger --action=add --subsystem-match=net --sysname-match='rmnet0' 2>/dev/null
 ls -l /dev/ttyCP* 2>&1
-
-echo "--- start the AT daemon (background)"
-nohup python3 -I s10modemd.py >>"$LOG" 2>&1 &
-echo "    s10modemd pid=$!"
-sleep 2
 
 echo "--- modem state"
 dmesg | grep -E "s10cp" | tail -60
 echo "=== $(date -u '+%F %T') s10 cp bringup end ==="
 } >>"$LOG" 2>&1
 
-if [ -f /boot/ubootefi.var.orig ]; then
-    echo "--- restoring original /boot/ubootefi.var" >>"$LOG" 2>&1
-    cp -f /boot/ubootefi.var.orig /boot/ubootefi.var
-    sync
-fi
 exit 0
