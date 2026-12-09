@@ -6,9 +6,12 @@ BINDIR ?= $(PREFIX)/bin
 SYSTEMD_DIR ?= /etc/systemd/system
 SYSTEMD_DROPIN_DIR ?= $(SYSTEMD_DIR)/s10-gnss-measure.service.d
 
-.PHONY: all test check pty-test install install-sensorhub
+.PHONY: all test check pty-test install install-sensorhub clean
 
 all: test
+
+lhd-libpropshim.so: lhd-libpropshim.c
+	$(CC) -shared -fPIC -nostdlib -O2 -Wall -Wextra -Werror -o $@ $<
 
 test:
 	python3 -m py_compile s10-bbd-probe.py test-bbd-probe.py s10-gnss-session.py s10-ssp-sensor.py test-phase9-clients.py
@@ -18,7 +21,7 @@ test:
 pty-test:
 	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe
 
-check: test
+check: test lhd-libpropshim.so
 	python3 -m unittest -v test-bbd-probe.TestPtyMockProbe
 	sh -n s10-bbd-probe.sh
 	sh -n s10-gnss-measure.sh
@@ -41,7 +44,11 @@ install:
 	install -m 0755 s10-bbd-probe.sh "$(DESTDIR)$(SBINDIR)/s10-bbd-probe.sh"
 	install -m 0644 10-bbd-probe.conf "$(DESTDIR)$(SYSTEMD_DROPIN_DIR)/10-bbd-probe.conf"
 
-install-sensorhub:
+install-sensorhub: lhd-libpropshim.so
 	install -d "$(DESTDIR)$(SBINDIR)" "$(DESTDIR)$(SYSTEMD_DIR)"
+	install -m 0755 lhd-libpropshim.so "$(DESTDIR)$(SBINDIR)/lhd-libpropshim.so"
 	install -m 0755 s10-sensorhub.sh "$(DESTDIR)$(SBINDIR)/s10-sensorhub"
 	install -m 0644 s10-sensorhub.service "$(DESTDIR)$(SYSTEMD_DIR)/s10-sensorhub.service"
+
+clean:
+	rm -f lhd-libpropshim.so
