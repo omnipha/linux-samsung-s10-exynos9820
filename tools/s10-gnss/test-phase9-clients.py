@@ -18,6 +18,7 @@ def load_module(name: str, filename: str):
 
 
 gnss = load_module("s10_gnss_session", "s10-gnss-session.py")
+geoclue_bridge = load_module("s10_gnss_geoclue", "s10-gnss-geoclue.py")
 ssp = load_module("s10_ssp_sensor", "s10-ssp-sensor.py")
 
 
@@ -107,6 +108,79 @@ class TestSspSensorCodec(unittest.TestCase):
         self.assertEqual(samples[0]["raw"], (-1, -60, -4129))
         self.assertEqual(samples[1]["sensor"], "gyroscope")
         self.assertEqual(samples[1]["raw_mdps"], (-575, 555, -640))
+
+
+class TestGeoClueNmeaBridge(unittest.TestCase):
+    def test_standard_nmea_filter(self):
+        self.assertTrue(geoclue_bridge.is_standard_nmea("$GPGGA,000001.00,,,,,0,00,999.9,,M,,M,,*67"))
+        self.assertTrue(geoclue_bridge.is_standard_nmea("$GPRMC,000001.00,V,,,,,,,,,,N*7C"))
+        self.assertTrue(geoclue_bridge.is_standard_nmea("$GLGSV,1,1,01,69,,,33*6B"))
+        self.assertFalse(geoclue_bridge.is_standard_nmea("$PGLOR,0,RID,4755,108,20,22,545215*3F"))
+        self.assertFalse(geoclue_bridge.is_standard_nmea("GARBAGE"))
+
+    def test_bridge_broadcasts_and_stops_on_disconnect(self):
+        import socket
+        import tempfile
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "gps-share.sock")
+            bridge = geoclue_bridge.GnssNmeaBridge(nv_dir=tmp, socket_path=sock_path)
+            r_cmd, w_cmd = os.pipe()
+            r_jni, w_jni = os.pipe()
+            os.set_blocking(r_cmd, False)
+            os.set_blocking(r_jni, False)
+            bridge.start_server()
+            try:
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client.connect(sock_path)
+                client.settimeout(1.0)
+                bridge.step(timeout=0.05)
+                self.assertEqual(len(bridge.clients), 1)
+
+                # Attach mock HAL pipes directly to verify forwarding + gps_stop on disconnect.
+                bridge.fd_w = w_cmd
+                bridge.fd_r = r_jni
+                bridge.gnss_active = True
+                bridge.sel.register(r_jni, 1, data="gnss_rx")
+
+                for line in (
+                    b"$PGLOR,0,RID,4755*3F\r\n",
+                    b"$GPGGA,000001.00,,,,,0,00,999.9,,M,,M,,*67\r\n",
+                ):
+                    payload = (
+                        gnss.pack_bytes(struct.pack("<q", 1796065764136))
+                        + gnss.pack_int(len(line))
+                        + gnss.pack_bytes(line)
+                    )
+                    os.write(w_jni, gnss.pack_ipc_message(gnss.CAT_HAL_CB, gnss.CB_NMEA, payload))
+
+                bridge.step(timeout=0.05)
+                got = client.recv(256)
+                self.assertEqual(got, b"$GPGGA,000001.00,,,,,0,00,999.9,,M,,M,,*67\r\n")
+
+                client.close()
+                time.sleep(0.02)
+                bridge.step(timeout=0.05)
+                self.assertEqual(len(bridge.clients), 0)
+                self.assertIsNotNone(bridge.fd_r)
+                self.assertFalse(bridge.gnss_active)
+                self.assertEqual(os.read(r_cmd, 64), gnss.build_stop_cmd())
+
+                # Reconnecting a second client reuses the open pipe and sends gps_start.
+                client2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client2.connect(sock_path)
+                bridge.step(timeout=0.05)
+                self.assertTrue(bridge.gnss_active)
+                self.assertEqual(os.read(r_cmd, 64), gnss.build_start_cmd())
+                client2.close()
+            finally:
+                bridge.close()
+                for fd in (r_cmd, w_jni):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
 
 
 if __name__ == "__main__":

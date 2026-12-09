@@ -1,0 +1,19 @@
+[Unit]
+Description=BCM47752 GNSS engine daemon (gpsd docked to s10-sensorhub)
+ConditionPathExists=/opt/android-root/vendor/gpsd
+ConditionPathExists=/sys/bus/spi/devices/spi17.0/of_node
+BindsTo=s10-sensorhub.service
+PartOf=s10-sensorhub.service
+After=s10-sensorhub.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/s10-gnss-gpsd
+Restart=always
+RestartSec=5s
+TimeoutStopSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
