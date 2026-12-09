@@ -35,6 +35,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
+#include <linux/seq_file.h>
 #include <linux/string.h>
 #include <linux/wait.h>
 
@@ -42,6 +43,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
+#include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
 #include <drm/drm_fbdev_dma.h>
@@ -482,7 +484,8 @@ static int s10_panel_backlight_update(struct backlight_device *bd)
 
 	mutex_lock(&priv->panel_lock);
 	priv->brightness = brightness;
-	if (!priv->panel_on)
+	if (!priv->panel_on ||
+	    !(readl(priv->decon + GLOBAL_CONTROL) & GLOBAL_CONTROL_RUN_STATUS))
 		goto out;
 
 	if (backlight_is_blank(bd) || !brightness) {
@@ -718,8 +721,14 @@ static void s10_decon_update(struct drm_simple_display_pipe *pipe,
 				  state->src.x1 >> 16, state->src.y1 >> 16,
 				  drm_rect_width(&state->dst),
 				  drm_rect_height(&state->dst));
-	} else if (crtc->state->color_mgmt_changed && priv->dpp && priv->mcd) {
-		s10_decon_request_shadow_update(priv);
+	} else {
+		/*
+		 * Never leave DECON scanning a client FB that may be unmapped
+		 * right after a plane disable or compositor teardown.
+		 */
+		s10_decon_scanout(priv, priv->boot_fb_addr, priv->boot_fb_pitch,
+				  priv->mode.vdisplay, 0, 0,
+				  priv->mode.hdisplay, priv->mode.vdisplay);
 	}
 	trace_s10_decon_frame(0, priv->commit_id, priv->fb_id, 0,
 		readl(priv->decon + SHADOW_REG_UPDATE_REQ), 0);
@@ -760,6 +769,7 @@ static void s10_decon_enable(struct drm_simple_display_pipe *pipe,
 static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 {
 	struct s10_decon *priv = to_s10_decon(pipe->crtc.dev);
+	unsigned long flags;
 
 	if (priv->panel_on)
 		s10_decon_wait_frame_done(priv);
@@ -778,6 +788,15 @@ static void s10_decon_disable(struct drm_simple_display_pipe *pipe)
 	if (priv->panel_on)
 		s10_decon_wait_frame_done(priv);
 	drm_crtc_vblank_off(&pipe->crtc);
+
+	/* Flush any pending page-flip event so future commits never stall. */
+	spin_lock_irqsave(&priv->drm.event_lock, flags);
+	if (priv->event) {
+		drm_crtc_send_vblank_event(&pipe->crtc, priv->event);
+		drm_crtc_vblank_put(&pipe->crtc);
+		priv->event = NULL;
+	}
+	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
 
 	/* after the restore latched: the panel stops sending TE once asleep */
 	if (priv->panel_on) {
@@ -854,6 +873,38 @@ static const struct drm_driver s10_decon_driver = {
 static void s10_decon_pm_put(void *dev)
 {
 	pm_runtime_put_sync(dev);
+}
+
+static int s10_decon_regs_show(struct seq_file *m, void *data)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct s10_decon *priv = entry->file.data;
+	unsigned long flags;
+	bool has_event;
+	u64 commit_id;
+	u32 fb_id;
+
+	spin_lock_irqsave(&priv->drm.event_lock, flags);
+	has_event = !!priv->event;
+	commit_id = priv->commit_id;
+	fb_id = priv->fb_id;
+	spin_unlock_irqrestore(&priv->drm.event_lock, flags);
+
+	seq_printf(m, "global_control:    0x%08x\n", readl(priv->decon + GLOBAL_CONTROL));
+	seq_printf(m, "interrupt_enable:  0x%08x\n", readl(priv->decon + INTERRUPT_ENABLE));
+	seq_printf(m, "interrupt_pending: 0x%08x\n", readl(priv->decon + INTERRUPT_PENDING));
+	seq_printf(m, "shadow_update_req: 0x%08x\n", readl(priv->decon + SHADOW_REG_UPDATE_REQ));
+	seq_printf(m, "idma_base_y:       0x%08x\n", readl(priv->dma + IDMA_IN_BASE_ADDR_Y));
+	seq_printf(m, "boot_fb_addr:      0x%08x\n", priv->boot_fb_addr);
+	seq_printf(m, "dsim_fifoctrl:     0x%08x\n", readl(priv->dsim + DSIM_FIFOCTRL));
+	seq_printf(m, "panel_on:          %d\n", priv->panel_on);
+	seq_printf(m, "backlight_blanked: %d\n", priv->backlight_blanked);
+	seq_printf(m, "brightness:        %d\n", READ_ONCE(priv->brightness));
+	seq_printf(m, "frame_done_seq:    %d\n", atomic_read(&priv->frame_done_seq));
+	seq_printf(m, "commit_id:         %llu\n", commit_id);
+	seq_printf(m, "fb_id:             %u\n", fb_id);
+	seq_printf(m, "has_pending_event: %d\n", has_event);
+	return 0;
 }
 
 static int s10_decon_probe(struct platform_device *pdev)
@@ -1037,6 +1088,7 @@ static int s10_decon_probe(struct platform_device *pdev)
 		return ret;
 
 	platform_set_drvdata(pdev, drm);
+	drm_debugfs_add_file(drm, "regs", s10_decon_regs_show, priv);
 	ret = drm_dev_register(drm, 0);
 	if (ret)
 		return ret;
