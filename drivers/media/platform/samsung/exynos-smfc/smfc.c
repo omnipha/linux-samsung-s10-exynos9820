@@ -670,13 +670,16 @@ static void exynos_smfc_remove(struct platform_device *pdev)
 	struct smfc_dev *smfc = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&smfc->timeout_work);
-	smfc_deinit_v4l2(smfc);
 	pm_runtime_disable(&pdev->dev);
+	smfc_deinit_v4l2(smfc);
 }
 
 static int __maybe_unused smfc_runtime_suspend(struct device *dev)
 {
 	struct smfc_dev *smfc = dev_get_drvdata(dev);
+
+	if (!smfc)
+		return 0;
 
 	smfc_disable_clocks(smfc);
 	return 0;
@@ -685,6 +688,9 @@ static int __maybe_unused smfc_runtime_suspend(struct device *dev)
 static int __maybe_unused smfc_runtime_resume(struct device *dev)
 {
 	struct smfc_dev *smfc = dev_get_drvdata(dev);
+
+	if (!smfc)
+		return -ENODEV;
 
 	return smfc_enable_clocks(smfc);
 }
