@@ -29,7 +29,7 @@
 static unsigned int probe_stage = 5;
 module_param(probe_stage, uint, 0444);
 MODULE_PARM_DESC(probe_stage,
-		 "Diagnostic probe bisect stage (1=pm_only, 2=hwver_active, 3=hwver_put, 4=irq, 5=full)");
+		 "Diagnostic probe bisect stage (0=v4l2_only, 1=pm_only, 2=hwver_active, 3=hwver_put, 4=irq, 5=full)");
 
 static bool smfc_diag_rpm_held;
 
@@ -620,6 +620,26 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	init_waitqueue_head(&smfc->idle_wq);
 	INIT_DELAYED_WORK(&smfc->timeout_work, smfc_timeout_work);
 
+	smfc->devdata = of_device_get_match_data(dev);
+	if (!smfc->devdata)
+		return -ENODEV;
+
+	smfc->device_id = of_alias_get_id(dev->of_node, "jpeg");
+	if (smfc->device_id < 0)
+		smfc->device_id = -1;
+
+	platform_set_drvdata(pdev, smfc);
+
+	if (probe_stage == 0) {
+		ret = smfc_init_v4l2(dev, smfc);
+		if (ret < 0)
+			return ret;
+
+		dev_info(dev, "Diagnostic stage 0: v4l2_only (/dev/%s)\n",
+			 video_device_node_name(smfc->videodev));
+		return 0;
+	}
+
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret) {
 		dev_err(dev, "Failed to set 32-bit DMA mask (%d)\n", ret);
@@ -630,10 +650,6 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	if (IS_ERR(smfc->reg))
 		return PTR_ERR(smfc->reg);
 
-	smfc->devdata = of_device_get_match_data(dev);
-	if (!smfc->devdata)
-		return -ENODEV;
-
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
@@ -642,11 +658,6 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	smfc->device_id = of_alias_get_id(dev->of_node, "jpeg");
-	if (smfc->device_id < 0)
-		smfc->device_id = -1;
-
-	platform_set_drvdata(pdev, smfc);
 	pm_runtime_enable(dev);
 
 	if (probe_stage < 2) {
@@ -710,7 +721,8 @@ static void exynos_smfc_remove(struct platform_device *pdev)
 		smfc_diag_rpm_held = false;
 		pm_runtime_put_sync(&pdev->dev);
 	}
-	pm_runtime_disable(&pdev->dev);
+	if (pm_runtime_enabled(&pdev->dev))
+		pm_runtime_disable(&pdev->dev);
 }
 
 static int __maybe_unused smfc_runtime_suspend(struct device *dev)
