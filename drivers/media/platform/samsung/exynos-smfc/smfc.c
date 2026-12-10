@@ -26,6 +26,13 @@
 
 #define SMFC_JOB_TIMEOUT_JIFFIES	(2 * HZ)
 
+static unsigned int probe_stage = 5;
+module_param(probe_stage, uint, 0444);
+MODULE_PARM_DESC(probe_stage,
+		 "Diagnostic probe bisect stage (1=pm_only, 2=hwver_active, 3=hwver_put, 4=irq, 5=full)");
+
+static bool smfc_diag_rpm_held;
+
 static void smfc_finish_active_job(struct smfc_dev *smfc,
 				   enum vb2_buffer_state state,
 				   u32 streamsize, u32 thumb_streamsize)
@@ -547,7 +554,10 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 	}
 
 	smfc->hwver = readl(smfc->reg + REG_IP_VERSION_NUMBER);
-	pm_runtime_put_sync(dev);
+	if (probe_stage == 2)
+		smfc_diag_rpm_held = true;
+	else
+		pm_runtime_put_sync(dev);
 
 	return 0;
 }
@@ -639,15 +649,35 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, smfc);
 	pm_runtime_enable(dev);
 
+	if (probe_stage < 2) {
+		dev_info(dev, "Diagnostic stage %u: skipping hwver/irq/v4l2\n",
+			 probe_stage);
+		return 0;
+	}
+
 	ret = smfc_find_hw_version(dev, smfc);
 	if (ret < 0)
 		goto err_pm;
+
+	if (probe_stage < 4) {
+		dev_info(dev, "Diagnostic stage %u: hwver v%02x.%02x.%04x (rpm_held=%d)\n",
+			 probe_stage, (smfc->hwver >> 24) & 0xff,
+			 (smfc->hwver >> 16) & 0xff, smfc->hwver & 0xffff,
+			 smfc_diag_rpm_held);
+		return 0;
+	}
 
 	ret = devm_request_threaded_irq(dev, irq, NULL, exynos_smfc_irq_thread,
 					IRQF_ONESHOT, dev_name(dev), smfc);
 	if (ret) {
 		dev_err(dev, "Failed to request IRQ %d (%d)\n", irq, ret);
 		goto err_pm;
+	}
+
+	if (probe_stage < 5) {
+		dev_info(dev, "Diagnostic stage %u: hwver + irq %d\n",
+			 probe_stage, irq);
+		return 0;
 	}
 
 	ret = smfc_init_v4l2(dev, smfc);
@@ -661,6 +691,10 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	return 0;
 
 err_pm:
+	if (smfc_diag_rpm_held) {
+		smfc_diag_rpm_held = false;
+		pm_runtime_put_sync(dev);
+	}
 	pm_runtime_disable(dev);
 	return ret;
 }
@@ -670,7 +704,12 @@ static void exynos_smfc_remove(struct platform_device *pdev)
 	struct smfc_dev *smfc = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&smfc->timeout_work);
-	smfc_deinit_v4l2(smfc);
+	if (smfc->videodev)
+		smfc_deinit_v4l2(smfc);
+	if (smfc_diag_rpm_held) {
+		smfc_diag_rpm_held = false;
+		pm_runtime_put_sync(&pdev->dev);
+	}
 	pm_runtime_disable(&pdev->dev);
 }
 
