@@ -1866,8 +1866,8 @@
 		brcm,mag-position = <7>;
 		brcm,mag-type = <1>;
 		brcm,glass-type = <0>;
-		mount-matrix = "-1", "0", "0",
-			       "0", "1", "0",
+		mount-matrix = "1", "0", "0",
+			       "0", "-1", "0",
 			       "0", "0", "-1";
 		brcm,mag-array = /bits/ 8 <0xc1 0x52 0xa9 0xed 0x9e 0x42 0x00 0x35 0xd4
 					   0x38 0xcd 0x98 0xa7 0x8d 0x01 0xcb 0xff 0xb4
