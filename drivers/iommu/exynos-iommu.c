@@ -95,7 +95,10 @@ static const sysmmu_pte_t SYSMMU_V5_LV2_PROT[] = {
 	(3 << 2), /* IOMMU_READ | IOMMU_WRITE */
 };
 
-#define SYSMMU_SUPPORTED_PROT_BITS (IOMMU_READ | IOMMU_WRITE)
+#define SYSMMU_SUPPORTED_PROT_BITS (IOMMU_READ | IOMMU_WRITE | IOMMU_CACHE)
+#define SYSMMU_PROT_RW_MASK	   (IOMMU_READ | IOMMU_WRITE)
+#define SYSMMU_V5_LV1_SHAREABLE	   BIT(6)
+#define SYSMMU_V5_LV2_SHAREABLE	   BIT(4)
 
 #define sect_to_phys(ent) (((phys_addr_t) ent) << PG_ENT_SHIFT)
 #define section_phys(sent) (sect_to_phys(*(sent)) & SECT_MASK)
@@ -124,10 +127,16 @@ static u32 lv2ent_offset(sysmmu_iova_t iova)
 #define SPAGES_PER_LPAGE (LPAGE_SIZE / SPAGE_SIZE)
 #define lv2table_base(sent) (sect_to_phys(*(sent) & 0xFFFFFFC0))
 
-#define mk_lv1ent_sect(pa, prot) ((pa >> PG_ENT_SHIFT) | LV1_PROT[prot] | 2)
-#define mk_lv1ent_page(pa) ((pa >> PG_ENT_SHIFT) | 1)
-#define mk_lv2ent_lpage(pa, prot) ((pa >> PG_ENT_SHIFT) | LV2_PROT[prot] | 1)
-#define mk_lv2ent_spage(pa, prot) ((pa >> PG_ENT_SHIFT) | LV2_PROT[prot] | 2)
+#define mk_lv1ent_sect(pa, prot) \
+	(((pa) >> PG_ENT_SHIFT) | LV1_PROT[(prot) & SYSMMU_PROT_RW_MASK] | \
+	 (sysmmu_shareable_bit(prot, true)) | 2)
+#define mk_lv1ent_page(pa) (((pa) >> PG_ENT_SHIFT) | 1)
+#define mk_lv2ent_lpage(pa, prot) \
+	(((pa) >> PG_ENT_SHIFT) | LV2_PROT[(prot) & SYSMMU_PROT_RW_MASK] | \
+	 (sysmmu_shareable_bit(prot, false)) | 1)
+#define mk_lv2ent_spage(pa, prot) \
+	(((pa) >> PG_ENT_SHIFT) | LV2_PROT[(prot) & SYSMMU_PROT_RW_MASK] | \
+	 (sysmmu_shareable_bit(prot, false)) | 2)
 
 #define CTRL_ENABLE	0x5
 #define CTRL_BLOCK	0x7
@@ -157,6 +166,20 @@ static int g2d2_cfg_mode;
 module_param(g2d2_cfg_mode, int, 0644);
 MODULE_PARM_DESC(g2d2_cfg_mode,
 		 "Diagnostic: sysmmu_g2d2 mode (0=mainline, 1=lineage CFG+TLB+no_vm, 2=lineage CFG+no_vm, 3=preserve+no_vm)");
+
+static bool shareable_pte = true;
+module_param(shareable_pte, bool, 0644);
+MODULE_PARM_DESC(shareable_pte,
+		 "Set SysMMU v5/v7 shareable PTE bit when IOMMU_CACHE is requested");
+
+static inline sysmmu_pte_t sysmmu_shareable_bit(int prot, bool lv1)
+{
+	if (!shareable_pte || PG_ENT_SHIFT != SYSMMU_V5_PG_ENT_SHIFT ||
+	    !(prot & IOMMU_CACHE))
+		return 0;
+
+	return lv1 ? SYSMMU_V5_LV1_SHAREABLE : SYSMMU_V5_LV2_SHAREABLE;
+}
 
 #define CTRL_VM_ENABLE			BIT(0)
 #define CTRL_VM_FAULT_MODE_STALL	BIT(3)

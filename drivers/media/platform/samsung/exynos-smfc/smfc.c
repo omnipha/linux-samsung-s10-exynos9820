@@ -50,12 +50,76 @@ module_param(clear_g2d_hwacg, bool, 0644);
 MODULE_PARM_DESC(clear_g2d_hwacg,
 		 "Diagnostic: clear CMU_G2D controller option HWACG bits and SYSREG DRCG");
 
+static bool clear_busc_hwacg;
+module_param(clear_busc_hwacg, bool, 0644);
+MODULE_PARM_DESC(clear_busc_hwacg,
+		 "Diagnostic: clear CMU_BUSC option/LHM_ACEL_D2_G2D HWACG and SYSREG_BUSC DRCG");
+
+static int force_coherent = -1;
+module_param(force_coherent, int, 0444);
+MODULE_PARM_DESC(force_coherent,
+		 "Diagnostic: override dev dma_coherent (-1=DT, 0=non-coherent, 1=coherent)");
+
 static bool dump_g2d_regs;
 module_param(dump_g2d_regs, bool, 0644);
 MODULE_PARM_DESC(dump_g2d_regs,
-		 "Diagnostic: dump CMU_G2D, SYSREG_G2D, SYSMMU_G2D2, and DMA addrs");
+		 "Diagnostic: dump CMU_G2D, SYSREG_G2D, CMU_BUSC, SYSMMU_G2D2, and DMA addrs");
 
 static bool smfc_diag_rpm_held;
+
+static void smfc_diag_apply_hwacg(struct device *dev, bool log)
+{
+	if (clear_g2d_hwacg) {
+		void __iomem *cmu = ioremap(0x18a00000, 0x1000);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
+
+		if (cmu) {
+			u32 opt = readl(cmu + 0x0800);
+
+			writel(opt & ~GENMASK(31, 24), cmu + 0x0800);
+			if (log)
+				dev_info(dev, "Diagnostic CMU_G2D opt %08x -> %08x\n",
+					 opt, readl(cmu + 0x0800));
+			iounmap(cmu);
+		}
+		if (sysreg) {
+			u32 drcg = readl(sysreg + 0x0104);
+
+			writel(0, sysreg + 0x0104);
+			if (log)
+				dev_info(dev, "Diagnostic SYSREG_G2D drcg %08x -> %08x\n",
+					 drcg, readl(sysreg + 0x0104));
+			iounmap(sysreg);
+		}
+	}
+
+	if (clear_busc_hwacg) {
+		void __iomem *busc = ioremap(0x1a200000, 0x2100);
+		void __iomem *sysreg_busc = ioremap(0x1a220000, 0x200);
+
+		if (busc) {
+			u32 opt = readl(busc + 0x0800);
+			u32 lhm = readl(busc + 0x204c);
+
+			writel(opt & ~GENMASK(31, 24), busc + 0x0800);
+			writel((lhm | BIT(21)) & ~BIT(28), busc + 0x204c);
+			if (log)
+				dev_info(dev, "Diagnostic CMU_BUSC opt %08x->%08x lhm_d2_g2d %08x->%08x\n",
+					 opt, readl(busc + 0x0800),
+					 lhm, readl(busc + 0x204c));
+			iounmap(busc);
+		}
+		if (sysreg_busc) {
+			u32 drcg = readl(sysreg_busc + 0x0104);
+
+			writel(0, sysreg_busc + 0x0104);
+			if (log)
+				dev_info(dev, "Diagnostic SYSREG_BUSC drcg %08x -> %08x\n",
+					 drcg, readl(sysreg_busc + 0x0104));
+			iounmap(sysreg_busc);
+		}
+	}
+}
 
 static void smfc_finish_active_job(struct smfc_dev *smfc,
 				   enum vb2_buffer_state state,
@@ -410,21 +474,7 @@ static void smfc_m2m_device_run(void *priv)
 		goto err_pm;
 	}
 
-	if (clear_g2d_hwacg) {
-		void __iomem *cmu = ioremap(0x18a00000, 0x1000);
-		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
-
-		if (cmu) {
-			u32 opt = readl(cmu + 0x0800);
-
-			writel(opt & ~GENMASK(31, 24), cmu + 0x0800);
-			iounmap(cmu);
-		}
-		if (sysreg) {
-			writel(0, sysreg + 0x0104);
-			iounmap(sysreg);
-		}
-	}
+	smfc_diag_apply_hwacg(smfc->dev, false);
 
 	if (dump_g2d_regs) {
 		struct vb2_v4l2_buffer *src_vb = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
@@ -662,51 +712,36 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 		of_node_put(cmu_np);
 	}
 
-	if (clear_g2d_hwacg) {
-		void __iomem *cmu = ioremap(0x18a00000, 0x1000);
-		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
-
-		if (cmu) {
-			u32 opt = readl(cmu + 0x0800);
-
-			writel(opt & ~GENMASK(31, 24), cmu + 0x0800);
-			dev_info(dev, "Diagnostic CMU_G2D opt %08x -> %08x\n",
-				 opt, readl(cmu + 0x0800));
-			iounmap(cmu);
-		}
-		if (sysreg) {
-			u32 drcg = readl(sysreg + 0x0104);
-
-			writel(0, sysreg + 0x0104);
-			dev_info(dev, "Diagnostic SYSREG_G2D drcg %08x -> %08x\n",
-				 drcg, readl(sysreg + 0x0104));
-			iounmap(sysreg);
-		}
-	}
+	smfc_diag_apply_hwacg(dev, true);
 
 	if (dump_g2d_regs) {
 		void __iomem *cmu = ioremap(0x18a00000, 0x2200);
-		void __iomem *sysreg = ioremap(0x18ae0000, 0x1000);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
 		void __iomem *mmu = ioremap(0x18b90000, 0x8020);
-		u32 off;
+		void __iomem *busc = ioremap(0x1a200000, 0x2100);
+		void __iomem *sysreg_busc = ioremap(0x1a220000, 0x200);
+		void __iomem *bts = ioremap(0x1b100000, 0x100);
+		void __iomem *sysreg_fsys1 = ioremap(0x13c10000, 0x800);
 
 		if (cmu && sysreg) {
 			dev_info(dev,
-				 "CMU_G2D: mux_g2d=%08x mux_mscl=%08x opt=%08x busp=%08x cmu_pclk=%08x jpeg=%08x lhm_p=%08x lhs_d2=%08x smmu_d2=%08x sysreg_p=%08x SYSREG_DRCG=%08x\n",
+				 "CMU_G2D: mux_g2d=%08x mux_mscl=%08x opt=%08x busp=%08x cmu_pclk=%08x btm_aclk=%08x jpeg=%08x lhm_p=%08x lhs_d2=%08x qe_aclk=%08x smmu_d2=%08x sysreg_p=%08x xiu_d=%08x SYSREG_DRCG=%08x\n",
 				 readl(cmu + 0x0100), readl(cmu + 0x0120),
 				 readl(cmu + 0x0800), readl(cmu + 0x1804),
-				 readl(cmu + 0x2000), readl(cmu + 0x2088),
-				 readl(cmu + 0x2090), readl(cmu + 0x209c),
+				 readl(cmu + 0x2000), readl(cmu + 0x2078),
+				 readl(cmu + 0x2088), readl(cmu + 0x2090),
+				 readl(cmu + 0x209c), readl(cmu + 0x20c4),
 				 readl(cmu + 0x20f0), readl(cmu + 0x20f4),
-				 readl(sysreg + 0x0104));
+				 readl(cmu + 0x20fc), readl(sysreg + 0x0104));
 		}
-		if (sysreg) {
-			for (off = 0; off < 0x1000; off += 4) {
-				u32 val = readl(sysreg + off);
-
-				if (val)
-					dev_info(dev, "SYSREG_G2D+%03x = %08x\n", off, val);
-			}
+		if (busc && sysreg_busc && bts && sysreg_fsys1) {
+			dev_info(dev,
+				 "BUSC: opt=%08x lhm_d2_g2d=%08x drcg=%08x | BTS_G2D2: con=%08x rcon=%08x wcon=%08x | FSYS1+700=%08x\n",
+				 readl(busc + 0x0800), readl(busc + 0x204c),
+				 readl(sysreg_busc + 0x0104),
+				 readl(bts + 0x000), readl(bts + 0x020),
+				 readl(bts + 0x040),
+				 readl(sysreg_fsys1 + 0x700));
 		}
 		if (mmu) {
 			dev_info(dev,
@@ -722,6 +757,14 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 			iounmap(sysreg);
 		if (mmu)
 			iounmap(mmu);
+		if (busc)
+			iounmap(busc);
+		if (sysreg_busc)
+			iounmap(sysreg_busc);
+		if (bts)
+			iounmap(bts);
+		if (sysreg_fsys1)
+			iounmap(sysreg_fsys1);
 	}
 
 	if (probe_stage == 2)
@@ -814,6 +857,12 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(dev, "Failed to set 32-bit DMA mask (%d)\n", ret);
 		return ret;
+	}
+
+	if (force_coherent >= 0) {
+		dev_assign_dma_coherent(dev, force_coherent > 0);
+		dev_info(dev, "Diagnostic force_coherent=%d (dev_dma_coherent=%d)\n",
+			 force_coherent, dev_dma_coherent(dev));
 	}
 
 	smfc->reg = devm_platform_ioremap_resource(pdev, 0);
