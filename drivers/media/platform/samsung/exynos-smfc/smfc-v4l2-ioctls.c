@@ -658,6 +658,16 @@ static int smfc_v4l2_try_fmt_mplane(struct file *filp, void *fh,
 					 &f->fmt.pix_mp) ? 0 : -EINVAL;
 }
 
+static int smfc_set_vq_type(struct vb2_queue *vq, __u32 type)
+{
+	int ret = vb2_queue_change_type(vq, type);
+
+	if (!ret)
+		vq->is_multiplanar = V4L2_TYPE_IS_MULTIPLANAR(type);
+
+	return ret;
+}
+
 static int smfc_v4l2_prepare_s_fmt(struct smfc_ctx *ctx,
 				   const struct smfc_image_format *smfc_fmt,
 				   __u32 type)
@@ -686,7 +696,11 @@ static int smfc_v4l2_prepare_s_fmt(struct smfc_ctx *ctx,
 		return -EBUSY;
 	}
 
-	thisvq->type = type;
+	if (smfc_set_vq_type(thisvq, type)) {
+		ctx->flags = flags;
+		return -EBUSY;
+	}
+
 	return 0;
 }
 
@@ -762,7 +776,10 @@ static int smfc_v4l2_s_fmt_mplane(struct file *filp, void *fh,
 				V4L2_TYPE_IS_OUTPUT(f->type) ?
 					V4L2_BUF_TYPE_VIDEO_CAPTURE :
 					V4L2_BUF_TYPE_VIDEO_OUTPUT);
-		othervq->type = v4l2_to_multiplane_type(othervq->type);
+		ret = smfc_set_vq_type(othervq,
+				       v4l2_to_multiplane_type(othervq->type));
+		if (ret)
+			return ret;
 	}
 
 	return 0;
