@@ -16,6 +16,7 @@
 #include <linux/interrupt.h>
 #include <linux/kmemleak.h>
 #include <linux/list.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -135,9 +136,27 @@ static u32 lv2ent_offset(sysmmu_iova_t iova)
 #define CFG_LRU		0x1
 #define CFG_EAP		(1 << 2)
 #define CFG_QOS(n)	((n & 0xF) << 7)
+#define CFG_QOS_OVRRIDE	(1 << 11)
+#define CFG_MASK_V7	0x301F1F8CU
 #define CFG_ACGEN	(1 << 24) /* System MMU 3.3 only */
 #define CFG_SYSSEL	(1 << 22) /* System MMU 3.2 only */
 #define CFG_FLPDCACHE	(1 << 20) /* System MMU 3.2+ only */
+
+#define REG_MMU_TLB_CFG(n)		(0x2000 + ((n) * 0x20) + 0x4)
+#define REG_MMU_TLB_MATCH_CFG(n)	(0x2000 + ((n) * 0x20) + 0x8)
+#define REG_MMU_TLB_MATCH_ID(n)		(0x2000 + ((n) * 0x20) + 0x14)
+#define MMU_CAPA1_NUM_TLB(reg)		(((reg) >> 4) & 0xFF)
+#define MMU_TLB_CFG_MASK(val)		((val) & ((0x7 << 5) | (0x3 << 2) | (0x1 << 1)))
+#define MMU_TLB_MATCH_CFG_MASK(val)	((val) & ((0xFFFFU << 16) | (0x3 << 8)))
+
+static bool skip_smfc;
+module_param(skip_smfc, bool, 0444);
+MODULE_PARM_DESC(skip_smfc, "Diagnostic: detach exynos_smfc from SysMMU for direct CMA DMA");
+
+static int g2d2_cfg_mode;
+module_param(g2d2_cfg_mode, int, 0644);
+MODULE_PARM_DESC(g2d2_cfg_mode,
+		 "Diagnostic: sysmmu_g2d2 mode (0=mainline, 1=lineage CFG+TLB+no_vm, 2=lineage CFG+no_vm, 3=preserve+no_vm)");
 
 #define CTRL_VM_ENABLE			BIT(0)
 #define CTRL_VM_FAULT_MODE_STALL	BIT(3)
@@ -306,6 +325,8 @@ struct sysmmu_drvdata {
 
 	/* v7 fields */
 	bool has_vcr;			/* virtual machine control register */
+	bool is_g2d2;			/* diagnostic target: 18b90000.sysmmu */
+	u32 boot_cfg;			/* initial REG_MMU_CFG at probe */
 };
 
 #define SYSMMU_REG(data, reg) ((data)->sfrbase + (data)->variant->reg)
@@ -543,6 +564,19 @@ static void __sysmmu_get_version(struct sysmmu_drvdata *data)
 			data->variant = &sysmmu_v7_variant;
 	}
 
+	data->boot_cfg = readl(data->sfrbase + REG_MMU_CFG);
+	if (data->is_g2d2 || strcmp(dev_name(data->sysmmu), "18890000.sysmmu") == 0) {
+		u32 capa0 = readl(data->sfrbase + REG_V7_CAPA0);
+		u32 capa1 = readl(data->sfrbase + REG_V7_CAPA1);
+		u32 ctrl_vm = data->has_vcr ? readl(data->sfrbase + REG_V7_CTRL_VM) : 0;
+
+		dev_info(data->sysmmu,
+			 "diag: ver=%u.%u (%#x) capa0=%#x capa1=%#x has_vcr=%d ctrl=%#x cfg=%#x vm=%#x\n",
+			 MMU_MAJ_VER(data->version), MMU_MIN_VER(data->version),
+			 ver, capa0, capa1, data->has_vcr,
+			 readl(data->sfrbase + REG_MMU_CTRL), data->boot_cfg, ctrl_vm);
+	}
+
 	__sysmmu_disable_clocks(data);
 }
 
@@ -602,6 +636,39 @@ out:
 	return IRQ_HANDLED;
 }
 
+static void __sysmmu_set_g2d2_tlb(struct sysmmu_drvdata *data)
+{
+	static const struct {
+		u32 cfg;
+		u32 id;
+	} g2d2_tlb[] = {
+		{ 0x001a0, 0x00000 },
+		{ 0x10360, 0x30000 },
+		{ 0x10360, 0x30000 },
+		{ 0x10360, 0x30000 },
+		{ 0x10360, 0x30000 },
+		{ 0x10320, 0x30002 },
+		{ 0x1032a, 0x30003 },
+	};
+	u32 capa1 = readl(data->sfrbase + REG_V7_CAPA1);
+	unsigned int num_tlb = MMU_CAPA1_NUM_TLB(capa1);
+	unsigned int i;
+
+	if (num_tlb > ARRAY_SIZE(g2d2_tlb))
+		num_tlb = ARRAY_SIZE(g2d2_tlb);
+
+	for (i = 0; i < num_tlb; i++) {
+		writel_relaxed(MMU_TLB_CFG_MASK(g2d2_tlb[i].cfg),
+			       data->sfrbase + REG_MMU_TLB_CFG(i));
+		if (i == 0)
+			continue;
+		writel_relaxed(MMU_TLB_MATCH_CFG_MASK(g2d2_tlb[i].cfg),
+			       data->sfrbase + REG_MMU_TLB_MATCH_CFG(i));
+		writel_relaxed(g2d2_tlb[i].id,
+			       data->sfrbase + REG_MMU_TLB_MATCH_ID(i));
+	}
+}
+
 static void __sysmmu_disable(struct sysmmu_drvdata *data)
 {
 	unsigned long flags;
@@ -610,7 +677,8 @@ static void __sysmmu_disable(struct sysmmu_drvdata *data)
 
 	spin_lock_irqsave(&data->lock, flags);
 	writel(CTRL_DISABLE, data->sfrbase + REG_MMU_CTRL);
-	writel(0, data->sfrbase + REG_MMU_CFG);
+	if (!data->is_g2d2 || g2d2_cfg_mode == 0)
+		writel(0, data->sfrbase + REG_MMU_CFG);
 	data->active = false;
 	spin_unlock_irqrestore(&data->lock, flags);
 
@@ -620,6 +688,22 @@ static void __sysmmu_disable(struct sysmmu_drvdata *data)
 static void __sysmmu_init_config(struct sysmmu_drvdata *data)
 {
 	unsigned int cfg;
+
+	if (data->is_g2d2 && g2d2_cfg_mode != 0) {
+		if (g2d2_cfg_mode == 1)
+			__sysmmu_set_g2d2_tlb(data);
+
+		if (g2d2_cfg_mode == 3) {
+			cfg = (data->boot_cfg & ~CFG_MASK_V7) |
+			      CFG_QOS_OVRRIDE | CFG_QOS(15) |
+			      CFG_FLPDCACHE | CFG_EAP;
+		} else {
+			cfg = (data->boot_cfg & ~CFG_MASK_V7) |
+			      CFG_QOS_OVRRIDE | CFG_QOS(15);
+		}
+		writel(cfg, data->sfrbase + REG_MMU_CFG);
+		return;
+	}
 
 	if (data->version <= MAKE_MMU_VER(3, 1))
 		cfg = CFG_LRU | CFG_QOS(15);
@@ -636,6 +720,9 @@ static void __sysmmu_init_config(struct sysmmu_drvdata *data)
 static void __sysmmu_enable_vid(struct sysmmu_drvdata *data)
 {
 	u32 ctrl;
+
+	if (data->is_g2d2 && g2d2_cfg_mode != 0)
+		return;
 
 	if (MMU_MAJ_VER(data->version) < 7 || !data->has_vcr)
 		return;
@@ -773,6 +860,7 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 		return PTR_ERR(data->clk_master);
 
 	data->sysmmu = dev;
+	data->is_g2d2 = (res->start == 0x18b90000);
 	spin_lock_init(&data->lock);
 
 	__sysmmu_get_version(data);
@@ -1441,6 +1529,9 @@ static int exynos_iommu_of_xlate(struct device *dev,
 	struct platform_device *sysmmu = of_find_device_by_node(spec->np);
 	struct exynos_iommu_owner *owner = dev_iommu_priv_get(dev);
 	struct sysmmu_drvdata *data, *entry;
+
+	if (skip_smfc && of_device_is_compatible(dev->of_node, "samsung,exynos8890-jpeg"))
+		return -ENODEV;
 
 	if (!sysmmu)
 		return -ENODEV;

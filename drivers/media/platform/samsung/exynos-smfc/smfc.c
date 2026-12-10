@@ -40,10 +40,20 @@ module_param(mscl_rate_hz, ulong, 0444);
 MODULE_PARM_DESC(mscl_rate_hz,
 		 "Diagnostic: override dout_cmu_g2d_mscl rate (Hz) before hwver");
 
+static unsigned long g2d_rate_hz;
+module_param(g2d_rate_hz, ulong, 0444);
+MODULE_PARM_DESC(g2d_rate_hz,
+		 "Diagnostic: override dout_cmu_g2d_g2d rate (Hz) before hwver");
+
+static bool clear_g2d_hwacg;
+module_param(clear_g2d_hwacg, bool, 0644);
+MODULE_PARM_DESC(clear_g2d_hwacg,
+		 "Diagnostic: clear CMU_G2D controller option HWACG bits and SYSREG DRCG");
+
 static bool dump_g2d_regs;
-module_param(dump_g2d_regs, bool, 0444);
+module_param(dump_g2d_regs, bool, 0644);
 MODULE_PARM_DESC(dump_g2d_regs,
-		 "Diagnostic: dump CMU_G2D and SYSREG_G2D registers while pd_g2d is active");
+		 "Diagnostic: dump CMU_G2D, SYSREG_G2D, SYSMMU_G2D2, and DMA addrs");
 
 static bool smfc_diag_rpm_held;
 
@@ -400,6 +410,49 @@ static void smfc_m2m_device_run(void *priv)
 		goto err_pm;
 	}
 
+	if (clear_g2d_hwacg) {
+		void __iomem *cmu = ioremap(0x18a00000, 0x1000);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
+
+		if (cmu) {
+			u32 opt = readl(cmu + 0x0800);
+
+			writel(opt & ~GENMASK(31, 24), cmu + 0x0800);
+			iounmap(cmu);
+		}
+		if (sysreg) {
+			writel(0, sysreg + 0x0104);
+			iounmap(sysreg);
+		}
+	}
+
+	if (dump_g2d_regs) {
+		struct vb2_v4l2_buffer *src_vb = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
+		struct vb2_v4l2_buffer *dst_vb = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
+		dma_addr_t src_dma = src_vb ? vb2_dma_contig_plane_dma_addr(&src_vb->vb2_buf, 0) : 0;
+		dma_addr_t dst_dma = dst_vb ? vb2_dma_contig_plane_dma_addr(&dst_vb->vb2_buf, 0) : 0;
+		void __iomem *mmu = ioremap(0x18b90000, 0x8020);
+		void __iomem *cmu = ioremap(0x18a00000, 0x1000);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
+
+		dev_info(smfc->dev,
+			 "diag run: src_dma=%pad dst_dma=%pad mmu(ctrl=%08x cfg=%08x st=%08x pt=%08x vm=%08x) opt=%08x drcg=%08x\n",
+			 &src_dma, &dst_dma,
+			 mmu ? readl(mmu + 0x000) : 0,
+			 mmu ? readl(mmu + 0x004) : 0,
+			 mmu ? readl(mmu + 0x008) : 0,
+			 mmu ? readl(mmu + 0x00c) : 0,
+			 mmu ? readl(mmu + 0x8000) : 0,
+			 cmu ? readl(cmu + 0x0800) : 0,
+			 sysreg ? readl(sysreg + 0x0104) : 0);
+		if (mmu)
+			iounmap(mmu);
+		if (cmu)
+			iounmap(cmu);
+		if (sysreg)
+			iounmap(sysreg);
+	}
+
 	smfc_hwconfigure_reset(smfc);
 
 	if (ctx->flags & SMFC_CTX_COMPRESS) {
@@ -589,9 +642,53 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 			 mscl_rate_hz, rret, before, after);
 	}
 
+	if (g2d_rate_hz) {
+		struct device_node *cmu_np = of_find_compatible_node(NULL, NULL,
+								     "samsung,exynos9820-cmu-g2d");
+		struct clk *clk_g2d = cmu_np ? of_clk_get_by_name(cmu_np, "g2d") : ERR_PTR(-ENODEV);
+
+		if (!IS_ERR(clk_g2d)) {
+			unsigned long before = clk_get_rate(clk_g2d);
+			int rret = clk_set_rate(clk_g2d, g2d_rate_hz);
+			unsigned long after = clk_get_rate(clk_g2d);
+
+			dev_info(dev, "Diagnostic g2d_rate_hz=%lu ret=%d rate %lu -> %lu\n",
+				 g2d_rate_hz, rret, before, after);
+			clk_put(clk_g2d);
+		} else {
+			dev_warn(dev, "Diagnostic g2d_rate_hz lookup failed (%ld)\n",
+				 PTR_ERR(clk_g2d));
+		}
+		of_node_put(cmu_np);
+	}
+
+	if (clear_g2d_hwacg) {
+		void __iomem *cmu = ioremap(0x18a00000, 0x1000);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
+
+		if (cmu) {
+			u32 opt = readl(cmu + 0x0800);
+
+			writel(opt & ~GENMASK(31, 24), cmu + 0x0800);
+			dev_info(dev, "Diagnostic CMU_G2D opt %08x -> %08x\n",
+				 opt, readl(cmu + 0x0800));
+			iounmap(cmu);
+		}
+		if (sysreg) {
+			u32 drcg = readl(sysreg + 0x0104);
+
+			writel(0, sysreg + 0x0104);
+			dev_info(dev, "Diagnostic SYSREG_G2D drcg %08x -> %08x\n",
+				 drcg, readl(sysreg + 0x0104));
+			iounmap(sysreg);
+		}
+	}
+
 	if (dump_g2d_regs) {
 		void __iomem *cmu = ioremap(0x18a00000, 0x2200);
-		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x1000);
+		void __iomem *mmu = ioremap(0x18b90000, 0x8020);
+		u32 off;
 
 		if (cmu && sysreg) {
 			dev_info(dev,
@@ -603,10 +700,28 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 				 readl(cmu + 0x20f0), readl(cmu + 0x20f4),
 				 readl(sysreg + 0x0104));
 		}
+		if (sysreg) {
+			for (off = 0; off < 0x1000; off += 4) {
+				u32 val = readl(sysreg + off);
+
+				if (val)
+					dev_info(dev, "SYSREG_G2D+%03x = %08x\n", off, val);
+			}
+		}
+		if (mmu) {
+			dev_info(dev,
+				 "SYSMMU_G2D2: ctrl=%08x cfg=%08x st=%08x pt=%08x ver=%08x capa0=%08x capa1=%08x vm=%08x\n",
+				 readl(mmu + 0x000), readl(mmu + 0x004),
+				 readl(mmu + 0x008), readl(mmu + 0x00c),
+				 readl(mmu + 0x034), readl(mmu + 0x870),
+				 readl(mmu + 0x874), readl(mmu + 0x8000));
+		}
 		if (cmu)
 			iounmap(cmu);
 		if (sysreg)
 			iounmap(sysreg);
+		if (mmu)
+			iounmap(mmu);
 	}
 
 	if (probe_stage == 2)
