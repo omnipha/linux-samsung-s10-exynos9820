@@ -2061,6 +2061,10 @@
 	status = "okay";
 };
 
+&smfc {
+	status = "okay";
+};
+
 &trng {
 	status = "okay";
 };
