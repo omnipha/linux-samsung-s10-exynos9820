@@ -8,9 +8,11 @@
  */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -65,7 +67,44 @@ module_param(dump_g2d_regs, bool, 0644);
 MODULE_PARM_DESC(dump_g2d_regs,
 		 "Diagnostic: dump CMU_G2D, SYSREG_G2D, CMU_BUSC, SYSMMU_G2D2, and DMA addrs");
 
+static bool skip_hw_start;
+module_param(skip_hw_start, bool, 0644);
+MODULE_PARM_DESC(skip_hw_start,
+		 "Diagnostic: skip SMFC hardware START/DMA and complete V4L2 M2M job cleanly");
+
+static bool poll_no_irq;
+module_param(poll_no_irq, bool, 0444);
+MODULE_PARM_DESC(poll_no_irq,
+		 "Diagnostic: do not request GIC SPI 267; poll REG_MAIN_INT_STATUS instead");
+
+static bool keep_rpm_on;
+module_param(keep_rpm_on, bool, 0444);
+MODULE_PARM_DESC(keep_rpm_on,
+		 "Diagnostic: hold smfc runtime PM active permanently from probe to remove");
+
 static bool smfc_diag_rpm_held;
+static bool smfc_diag_fake_done;
+static bool smfc_diag_poll_done;
+
+static void smfc_diag_dump_nonzero(struct device *dev, const char *label,
+				   phys_addr_t phys, u32 start_off, u32 end_off)
+{
+	void __iomem *base = ioremap(phys, end_off + 4);
+	u32 off;
+
+	if (!base) {
+		dev_warn(dev, "diag %s: ioremap(%pa) failed\n", label, &phys);
+		return;
+	}
+	for (off = start_off; off <= end_off; off += 4) {
+		u32 val = readl(base + off);
+
+		if (val)
+			dev_info(dev, "diag %s[%#05x] = %#010x\n",
+				 label, off, val);
+	}
+	iounmap(base);
+}
 
 static void smfc_diag_apply_hwacg(struct device *dev, bool log)
 {
@@ -156,13 +195,27 @@ static void smfc_finish_active_job(struct smfc_dev *smfc,
 	wake_up_all(&smfc->idle_wq);
 }
 
+static void smfc_complete_hw_job(struct smfc_dev *smfc, bool synth_ok)
+{
+	struct smfc_ctx *ctx;
+	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
+	u32 streamsize = synth_ok ? 64 : smfc_get_streamsize(smfc);
+	u32 thumb_streamsize = synth_ok ? 0 : smfc_get_2nd_streamsize(smfc);
+
+	ctx = v4l2_m2m_get_curr_priv(smfc->m2mdev);
+	if (!synth_ok && !smfc_hwstatus_okay(smfc, ctx)) {
+		smfc_dump_registers(smfc);
+		smfc_hwconfigure_reset(smfc);
+		state = VB2_BUF_STATE_ERROR;
+	}
+
+	pm_runtime_put(smfc->dev);
+	smfc_finish_active_job(smfc, state, streamsize, thumb_streamsize);
+}
+
 static irqreturn_t exynos_smfc_irq_thread(int irq, void *priv)
 {
 	struct smfc_dev *smfc = priv;
-	struct smfc_ctx *ctx;
-	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
-	u32 streamsize = smfc_get_streamsize(smfc);
-	u32 thumb_streamsize = smfc_get_2nd_streamsize(smfc);
 	unsigned long flags;
 
 	spin_lock_irqsave(&smfc->flag_lock, flags);
@@ -179,16 +232,7 @@ static irqreturn_t exynos_smfc_irq_thread(int irq, void *priv)
 	spin_unlock_irqrestore(&smfc->flag_lock, flags);
 
 	cancel_delayed_work(&smfc->timeout_work);
-
-	ctx = v4l2_m2m_get_curr_priv(smfc->m2mdev);
-	if (!smfc_hwstatus_okay(smfc, ctx)) {
-		smfc_dump_registers(smfc);
-		smfc_hwconfigure_reset(smfc);
-		state = VB2_BUF_STATE_ERROR;
-	}
-
-	pm_runtime_put(smfc->dev);
-	smfc_finish_active_job(smfc, state, streamsize, thumb_streamsize);
+	smfc_complete_hw_job(smfc, false);
 
 	return IRQ_HANDLED;
 }
@@ -198,15 +242,27 @@ static void smfc_timeout_work(struct work_struct *work)
 	struct smfc_dev *smfc = container_of(work, struct smfc_dev,
 					     timeout_work.work);
 	unsigned long flags;
+	bool synth_ok = false;
+	bool poll_ok = false;
 
 	spin_lock_irqsave(&smfc->flag_lock, flags);
 	if (!(smfc->flags & SMFC_DEV_RUNNING)) {
 		spin_unlock_irqrestore(&smfc->flag_lock, flags);
 		return;
 	}
-	smfc->flags |= SMFC_DEV_TIMEDOUT;
+	synth_ok = smfc_diag_fake_done;
+	poll_ok = smfc_diag_poll_done;
+	smfc_diag_fake_done = false;
+	smfc_diag_poll_done = false;
+	if (!synth_ok && !poll_ok)
+		smfc->flags |= SMFC_DEV_TIMEDOUT;
 	smfc->flags &= ~SMFC_DEV_RUNNING;
 	spin_unlock_irqrestore(&smfc->flag_lock, flags);
+
+	if (synth_ok || poll_ok) {
+		smfc_complete_hw_job(smfc, synth_ok);
+		return;
+	}
 
 	dev_err(smfc->dev, "Hardware JPEG job timed out\n");
 	smfc_dump_registers(smfc);
@@ -532,11 +588,31 @@ static void smfc_m2m_device_run(void *priv)
 
 	spin_lock_irqsave(&smfc->flag_lock, flags);
 	smfc->flags |= SMFC_DEV_RUNNING;
+	smfc_diag_fake_done = skip_hw_start;
+	smfc_diag_poll_done = false;
 	spin_unlock_irqrestore(&smfc->flag_lock, flags);
 
-	schedule_delayed_work(&smfc->timeout_work, SMFC_JOB_TIMEOUT_JIFFIES);
+	if (skip_hw_start) {
+		schedule_delayed_work(&smfc->timeout_work, 0);
+		return;
+	}
+
 	ctx->ktime_beg = ktime_get();
 	smfc_hwconfigure_start(ctx, ctx->restart_interval);
+
+	if (poll_no_irq) {
+		u32 status = 0;
+
+		readl_poll_timeout_atomic(smfc->reg + REG_MAIN_INT_STATUS,
+					  status, status != 0, 10, 50000);
+		spin_lock_irqsave(&smfc->flag_lock, flags);
+		smfc_diag_poll_done = true;
+		spin_unlock_irqrestore(&smfc->flag_lock, flags);
+		schedule_delayed_work(&smfc->timeout_work, 0);
+		return;
+	}
+
+	schedule_delayed_work(&smfc->timeout_work, SMFC_JOB_TIMEOUT_JIFFIES);
 
 	return;
 
@@ -765,9 +841,14 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 			iounmap(bts);
 		if (sysreg_fsys1)
 			iounmap(sysreg_fsys1);
+
+		smfc_diag_dump_nonzero(dev, "SYSREG_G2D", 0x18ae0000, 0x0, 0xffc);
+		smfc_diag_dump_nonzero(dev, "CMU_G2D_QCH", 0x18a03000, 0x0, 0x80);
+		smfc_diag_dump_nonzero(dev, "CMU_G2D_DBG", 0x18a07000, 0x0, 0x80);
+		smfc_diag_dump_nonzero(dev, "SYSREG_BUSC", 0x1a220000, 0x0, 0xffc);
 	}
 
-	if (probe_stage == 2)
+	if (probe_stage == 2 || keep_rpm_on)
 		smfc_diag_rpm_held = true;
 	else
 		pm_runtime_put_sync(dev);
@@ -897,11 +978,19 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 		return 0;
 	}
 
-	ret = devm_request_threaded_irq(dev, irq, NULL, exynos_smfc_irq_thread,
-					IRQF_ONESHOT, dev_name(dev), smfc);
-	if (ret) {
-		dev_err(dev, "Failed to request IRQ %d (%d)\n", irq, ret);
-		goto err_pm;
+	if (!poll_no_irq) {
+		ret = devm_request_threaded_irq(dev, irq, NULL,
+						exynos_smfc_irq_thread,
+						IRQF_ONESHOT, dev_name(dev),
+						smfc);
+		if (ret) {
+			dev_err(dev, "Failed to request IRQ %d (%d)\n",
+				irq, ret);
+			goto err_pm;
+		}
+	} else {
+		dev_info(dev, "Diagnostic: poll_no_irq=1 (GIC SPI %d skipped)\n",
+			 irq);
 	}
 
 	if (probe_stage < 5) {
