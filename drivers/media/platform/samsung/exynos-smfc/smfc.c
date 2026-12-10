@@ -26,10 +26,24 @@
 
 #define SMFC_JOB_TIMEOUT_JIFFIES	(2 * HZ)
 
-static unsigned int probe_stage = 5;
+static unsigned int probe_stage = 6;
 module_param(probe_stage, uint, 0444);
 MODULE_PARM_DESC(probe_stage,
-		 "Diagnostic probe bisect stage (0=v4l2_only, 1=pm_only, 2=hwver_active, 3=hwver_put, 4=irq, 5=full)");
+		 "Diagnostic probe bisect stage (0=v4l2_only, 1=pm_only, 2=hwver_active, 3=hwver_put, 4=irq, 5=v4l2_no_reg, 6=full)");
+
+static bool block_open;
+module_param(block_open, bool, 0644);
+MODULE_PARM_DESC(block_open, "Diagnostic: fail exynos_smfc_open with -EBUSY");
+
+static unsigned long mscl_rate_hz;
+module_param(mscl_rate_hz, ulong, 0444);
+MODULE_PARM_DESC(mscl_rate_hz,
+		 "Diagnostic: override dout_cmu_g2d_mscl rate (Hz) before hwver");
+
+static bool dump_g2d_regs;
+module_param(dump_g2d_regs, bool, 0444);
+MODULE_PARM_DESC(dump_g2d_regs,
+		 "Diagnostic: dump CMU_G2D and SYSREG_G2D registers while pd_g2d is active");
 
 static bool smfc_diag_rpm_held;
 
@@ -301,6 +315,9 @@ static int exynos_smfc_open(struct file *filp)
 	struct smfc_ctx *ctx;
 	int ret;
 
+	if (block_open)
+		return -EBUSY;
+
 	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
 	if (!ctx)
 		return -ENOMEM;
@@ -480,10 +497,13 @@ static int smfc_init_v4l2(struct device *dev, struct smfc_dev *smfc)
 		goto err_m2m_init;
 	}
 
-	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
-	if (ret < 0) {
-		dev_err(dev, "Failed(%d) to register video_device\n", ret);
-		goto err_register;
+	if (probe_stage != 5) {
+		ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+		if (ret < 0) {
+			dev_err(dev, "Failed(%d) to register video_device\n",
+				ret);
+			goto err_register;
+		}
 	}
 
 	return 0;
@@ -500,7 +520,10 @@ err_videodev_alloc:
 
 static void smfc_deinit_v4l2(struct smfc_dev *smfc)
 {
-	video_unregister_device(smfc->videodev);
+	if (video_is_registered(smfc->videodev))
+		video_unregister_device(smfc->videodev);
+	else
+		video_device_release(smfc->videodev);
 	v4l2_m2m_release(smfc->m2mdev);
 	v4l2_device_unregister(&smfc->v4l2_dev);
 }
@@ -554,6 +577,38 @@ static int smfc_find_hw_version(struct device *dev, struct smfc_dev *smfc)
 	}
 
 	smfc->hwver = readl(smfc->reg + REG_IP_VERSION_NUMBER);
+
+	if (mscl_rate_hz && !IS_ERR_OR_NULL(smfc->clk_gate)) {
+		struct clk *mscl_user = clk_get_parent(smfc->clk_gate);
+		struct clk *dout_mscl = mscl_user ? clk_get_parent(mscl_user) : NULL;
+		unsigned long before = clk_get_rate(smfc->clk_gate);
+		int rret = dout_mscl ? clk_set_rate(dout_mscl, mscl_rate_hz) : -ENOENT;
+		unsigned long after = clk_get_rate(smfc->clk_gate);
+
+		dev_info(dev, "Diagnostic mscl_rate_hz=%lu ret=%d rate %lu -> %lu\n",
+			 mscl_rate_hz, rret, before, after);
+	}
+
+	if (dump_g2d_regs) {
+		void __iomem *cmu = ioremap(0x18a00000, 0x2200);
+		void __iomem *sysreg = ioremap(0x18ae0000, 0x200);
+
+		if (cmu && sysreg) {
+			dev_info(dev,
+				 "CMU_G2D: mux_g2d=%08x mux_mscl=%08x opt=%08x busp=%08x cmu_pclk=%08x jpeg=%08x lhm_p=%08x lhs_d2=%08x smmu_d2=%08x sysreg_p=%08x SYSREG_DRCG=%08x\n",
+				 readl(cmu + 0x0100), readl(cmu + 0x0120),
+				 readl(cmu + 0x0800), readl(cmu + 0x1804),
+				 readl(cmu + 0x2000), readl(cmu + 0x2088),
+				 readl(cmu + 0x2090), readl(cmu + 0x209c),
+				 readl(cmu + 0x20f0), readl(cmu + 0x20f4),
+				 readl(sysreg + 0x0104));
+		}
+		if (cmu)
+			iounmap(cmu);
+		if (sysreg)
+			iounmap(sysreg);
+	}
+
 	if (probe_stage == 2)
 		smfc_diag_rpm_held = true;
 	else
@@ -695,9 +750,13 @@ static int exynos_smfc_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_pm;
 
-	dev_info(dev, "Probed Exynos SMFC JPEG H/W v%02x.%02x.%04x (/dev/%s)\n",
-		 (smfc->hwver >> 24) & 0xff, (smfc->hwver >> 16) & 0xff,
-		 smfc->hwver & 0xffff, video_device_node_name(smfc->videodev));
+	if (probe_stage == 5)
+		dev_info(dev, "Diagnostic stage 5: v4l2_no_reg (m2m ready, no /dev/video)\n");
+	else
+		dev_info(dev, "Probed Exynos SMFC JPEG H/W v%02x.%02x.%04x (/dev/%s, block_open=%d)\n",
+			 (smfc->hwver >> 24) & 0xff, (smfc->hwver >> 16) & 0xff,
+			 smfc->hwver & 0xffff, video_device_node_name(smfc->videodev),
+			 block_open);
 
 	return 0;
 
