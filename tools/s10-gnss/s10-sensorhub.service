@@ -4,6 +4,7 @@ ConditionPathExists=/opt/android-root/vendor/lhd
 ConditionPathExists=/lib/firmware/bcm_sensorhub_a1.patch
 ConditionPathExists=/sys/bus/spi/devices/spi17.0/of_node
 After=local-fs.target systemd-udevd.service
+Wants=s10-gnss-gpsd.service
 
 [Service]
 Type=simple

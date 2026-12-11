@@ -52,10 +52,16 @@ class GnssNmeaBridge:
         nv_dir: str = DEFAULT_NV_DIR,
         socket_path: str = DEFAULT_SOCKET_PATH,
         interval_ms: int = 1000,
+        stop_grace_s: float = 5.0,
+        min_session_s: float = 5.0,
+        startup_timeout_s: float = 30.0,
     ) -> None:
         self.nv_dir = nv_dir
         self.socket_path = socket_path
         self.interval_ms = interval_ms
+        self.stop_grace_s = stop_grace_s
+        self.min_session_s = min_session_s
+        self.startup_timeout_s = startup_timeout_s
         self.sel = selectors.DefaultSelector()
         self.server: socket.socket | None = None
         self.clients: dict[int, socket.socket] = {}
@@ -65,6 +71,9 @@ class GnssNmeaBridge:
         self.gnss_active = False
         self.running = True
         self.last_connect_attempt = 0.0
+        self.session_started_at = 0.0
+        self.first_rx_at: float | None = None
+        self.last_client_left_at: float | None = None
 
     def start_server(self) -> None:
         parent = os.path.dirname(self.socket_path)
@@ -103,6 +112,9 @@ class GnssNmeaBridge:
                 pass
             self.fd_w = None
         self.gnss_active = False
+        self.session_started_at = 0.0
+        self.first_rx_at = None
+        self.last_client_left_at = None
         self.rx_buf.clear()
 
     def _send_start(self) -> bool:
@@ -115,6 +127,9 @@ class GnssNmeaBridge:
             self._close_gnss_pipes(send_stop=False)
             return False
         self.gnss_active = True
+        self.session_started_at = time.monotonic()
+        self.first_rx_at = None
+        self.last_client_left_at = None
         print("[gnss-geoclue] GNSS session started for GeoClue clients", flush=True)
         return True
 
@@ -124,9 +139,28 @@ class GnssNmeaBridge:
         try:
             os.write(self.fd_w, _session.build_stop_cmd())
             self.gnss_active = False
+            self.session_started_at = 0.0
+            self.first_rx_at = None
+            self.last_client_left_at = None
             print("[gnss-geoclue] Stopped GNSS session (no active clients)", flush=True)
         except OSError:
             self._close_gnss_pipes(send_stop=False)
+
+    def _maybe_stop_session(self) -> None:
+        """Send gps_stop after grace/min-session holdover to avoid GL_STOP_RESTART."""
+        if self.clients or not self.gnss_active or self.last_client_left_at is None:
+            return
+        now = time.monotonic()
+        if now - self.last_client_left_at < self.stop_grace_s:
+            return
+        if self.first_rx_at is not None:
+            if now - self.first_rx_at < self.min_session_s:
+                return
+        elif self.min_session_s > 0 and (
+            now - self.session_started_at < max(self.startup_timeout_s, self.min_session_s)
+        ):
+            return
+        self._send_stop()
 
     def _open_gnss_pipes(self) -> bool:
         now = time.monotonic()
@@ -181,6 +215,7 @@ class GnssNmeaBridge:
         fd = conn.fileno()
         self.clients[fd] = conn
         self.sel.register(conn, selectors.EVENT_READ, data="client")
+        self.last_client_left_at = None
         print(f"[gnss-geoclue] Client connected (active={len(self.clients)})", flush=True)
         if self.fd_r is not None and not self.gnss_active:
             self._send_start()
@@ -198,7 +233,10 @@ class GnssNmeaBridge:
                 pass
         print(f"[gnss-geoclue] Client disconnected (active={len(self.clients)})", flush=True)
         if not self.clients and self.gnss_active:
-            self._send_stop()
+            if self.stop_grace_s <= 0 and self.min_session_s <= 0:
+                self._send_stop()
+            elif self.last_client_left_at is None:
+                self.last_client_left_at = time.monotonic()
 
     def _broadcast_nmea(self, sentence: str) -> None:
         if not is_standard_nmea(sentence):
@@ -245,12 +283,15 @@ class GnssNmeaBridge:
             except Exception as exc:
                 print(f"[gnss-geoclue] Decode error: {exc}", flush=True)
                 continue
+            if self.gnss_active and self.first_rx_at is None:
+                self.first_rx_at = time.monotonic()
             if ev.get("type") == "nmea":
                 self._broadcast_nmea(ev["sentence"])
 
     def step(self, timeout: float = 1.0) -> None:
         if self.clients and self.fd_r is None:
             self._open_gnss_pipes()
+        self._maybe_stop_session()
 
         events = self.sel.select(timeout=timeout)
         for key, _ in events:
@@ -269,6 +310,8 @@ class GnssNmeaBridge:
                     self._drop_client(conn.fileno())
             elif key.data == "gnss_rx":
                 self._drain_gnss_rx()
+
+        self._maybe_stop_session()
 
     def close(self) -> None:
         for fd in list(self.clients):
@@ -297,10 +340,18 @@ def main() -> int:
     parser.add_argument("--nv-dir", default=DEFAULT_NV_DIR)
     parser.add_argument("--socket", default=DEFAULT_SOCKET_PATH)
     parser.add_argument("--interval-ms", type=int, default=1000)
+    parser.add_argument("--stop-grace", type=float, default=5.0)
+    parser.add_argument("--min-session", type=float, default=5.0)
+    parser.add_argument("--startup-timeout", type=float, default=30.0)
     args = parser.parse_args()
 
     bridge = GnssNmeaBridge(
-        nv_dir=args.nv_dir, socket_path=args.socket, interval_ms=args.interval_ms
+        nv_dir=args.nv_dir,
+        socket_path=args.socket,
+        interval_ms=args.interval_ms,
+        stop_grace_s=args.stop_grace,
+        min_session_s=args.min_session,
+        startup_timeout_s=args.startup_timeout,
     )
 
     def _stop(_signum, _frame):
