@@ -548,6 +548,165 @@ out:
 	return rc;
 }
 
+static int run_encode_eos_empty_dst(const char *dev_path)
+{
+	int fd = open(dev_path, O_RDWR);
+	struct v4l2_format fmt_out = { 0 };
+	struct v4l2_format fmt_cap = { 0 };
+	struct v4l2_requestbuffers req_out = {
+		.count = 2,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+	};
+	struct v4l2_requestbuffers req_cap = {
+		.count = 1,
+		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+	};
+	struct v4l2_plane oplanes[2] = { 0 };
+	struct v4l2_buffer obuf = {
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+		.index = 0,
+		.length = 2,
+		.m.planes = oplanes,
+	};
+	struct v4l2_plane cplanes[1] = { 0 };
+	struct v4l2_buffer cbuf = {
+		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+		.index = 0,
+		.length = 1,
+		.m.planes = cplanes,
+	};
+	struct v4l2_control hdr_ctrl = {
+		.id = V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+		.value = V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME,
+	};
+	struct v4l2_encoder_cmd stop_cmd = { .cmd = V4L2_ENC_CMD_STOP };
+	struct pollfd pfd = { 0 };
+	int type, rc = -1;
+
+	if (fd < 0) {
+		perror("open encoder");
+		return -1;
+	}
+
+	if (xioctl(fd, VIDIOC_S_CTRL, &hdr_ctrl) < 0) {
+		perror("eos S_CTRL HEADER_MODE");
+		goto out;
+	}
+
+	fmt_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	fmt_out.fmt.pix_mp.width = 320;
+	fmt_out.fmt.pix_mp.height = 240;
+	fmt_out.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12M;
+	fmt_out.fmt.pix_mp.num_planes = 2;
+	if (xioctl(fd, VIDIOC_S_FMT, &fmt_out) < 0) {
+		perror("eos S_FMT OUT");
+		goto out;
+	}
+
+	fmt_cap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	fmt_cap.fmt.pix_mp.width = 320;
+	fmt_cap.fmt.pix_mp.height = 240;
+	fmt_cap.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+	fmt_cap.fmt.pix_mp.num_planes = 1;
+	fmt_cap.fmt.pix_mp.plane_fmt[0].sizeimage = 1024 * 1024;
+	if (xioctl(fd, VIDIOC_S_FMT, &fmt_cap) < 0) {
+		perror("eos S_FMT CAP");
+		goto out;
+	}
+
+	if (xioctl(fd, VIDIOC_REQBUFS, &req_out) < 0 ||
+	    xioctl(fd, VIDIOC_REQBUFS, &req_cap) < 0) {
+		perror("eos REQBUFS");
+		goto out;
+	}
+
+	if (xioctl(fd, VIDIOC_QBUF, &cbuf) < 0) {
+		perror("eos QBUF CAP");
+		goto out;
+	}
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
+		perror("eos STREAMON CAP");
+		goto out;
+	}
+	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	if (xioctl(fd, VIDIOC_STREAMON, &type) < 0) {
+		perror("eos STREAMON OUT");
+		goto out;
+	}
+
+	/*
+	 * Case 1: issue V4L2_ENC_CMD_STOP while the single capture buffer is
+	 * being consumed by frame 0, so handle_stream_complete() fires with an
+	 * empty dst_queue and sets eos_pending until capture requeue.
+	 */
+	oplanes[0].bytesused = fmt_out.fmt.pix_mp.plane_fmt[0].sizeimage;
+	oplanes[1].bytesused = fmt_out.fmt.pix_mp.plane_fmt[1].sizeimage;
+	if (xioctl(fd, VIDIOC_QBUF, &obuf) < 0) {
+		perror("eos QBUF OUT");
+		goto out_streamoff;
+	}
+	if (xioctl(fd, VIDIOC_ENCODER_CMD, &stop_cmd) < 0) {
+		perror("eos ENCODER_CMD STOP");
+		goto out_streamoff;
+	}
+	if (xioctl(fd, VIDIOC_DQBUF, &cbuf) < 0 ||
+	    xioctl(fd, VIDIOC_DQBUF, &obuf) < 0) {
+		perror("eos DQBUF frame0");
+		goto out_streamoff;
+	}
+	if (cplanes[0].bytesused == 0) {
+		fprintf(stderr, "[H264 320x240 eos-empty-dst] expected encoded frame0\n");
+		goto out_streamoff;
+	}
+
+	cplanes[0].bytesused = 0;
+	if (xioctl(fd, VIDIOC_QBUF, &cbuf) < 0) {
+		perror("eos requeue CAP");
+		goto out_streamoff;
+	}
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, 2000) <= 0) {
+		fprintf(stderr, "[H264 320x240 eos-empty-dst] poll timeout\n");
+		goto out_streamoff;
+	}
+
+	memset(&cbuf, 0, sizeof(cbuf));
+	memset(cplanes, 0, sizeof(cplanes));
+	cbuf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	cbuf.memory = V4L2_MEMORY_MMAP;
+	cbuf.length = 1;
+	cbuf.m.planes = cplanes;
+	if (xioctl(fd, VIDIOC_DQBUF, &cbuf) < 0) {
+		perror("eos DQBUF LAST");
+		goto out_streamoff;
+	}
+	if (cplanes[0].bytesused != 0 || !(cbuf.flags & V4L2_BUF_FLAG_LAST)) {
+		fprintf(stderr,
+			"[H264 320x240 eos-empty-dst] unexpected bytesused=%u flags=0x%x\n",
+			cplanes[0].bytesused, cbuf.flags);
+		goto out_streamoff;
+	}
+
+	printf("[H264 320x240 eos-empty-dst] V4L2_BUF_FLAG_LAST OK\n");
+	rc = 0;
+
+out_streamoff:
+	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	xioctl(fd, VIDIOC_STREAMOFF, &type);
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	xioctl(fd, VIDIOC_STREAMOFF, &type);
+out:
+	close(fd);
+	return rc;
+}
+
 static int run_codec_case(const char *enc_dev, const char *dec_dev,
 			  uint32_t fourcc, const char *name,
 			  int w, int h, int nframes)
@@ -619,5 +778,6 @@ int main(int argc, char **argv)
 			     "H264", 3840, 2160, 4);
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
 			     "HEVC", 3840, 2160, 4);
+	rc |= run_encode_eos_empty_dst(enc_dev);
 	return rc ? 1 : 0;
 }

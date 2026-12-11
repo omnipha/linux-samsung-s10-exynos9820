@@ -229,6 +229,7 @@ static void s5p_mfc_handle_frame_all_extracted(struct s5p_mfc_ctx *ctx)
 
 	ctx->state = MFCINST_FINISHED;
 	ctx->sequence++;
+	ctx->eos_pending = list_empty(&ctx->dst_queue);
 	while (!list_empty(&ctx->dst_queue)) {
 		dst_buf = list_entry(ctx->dst_queue.next,
 				     struct s5p_mfc_buf, list);
@@ -631,8 +632,17 @@ static void s5p_mfc_handle_stream_complete(struct s5p_mfc_ctx *ctx)
 		list_del(&mb_entry->list);
 		ctx->dst_queue_cnt--;
 		mb_entry->b->field = V4L2_FIELD_NONE;
+		mb_entry->b->flags |= V4L2_BUF_FLAG_LAST;
 		vb2_set_plane_payload(&mb_entry->b->vb2_buf, 0, 0);
 		vb2_buffer_done(&mb_entry->b->vb2_buf, VB2_BUF_STATE_DONE);
+		ctx->eos_pending = false;
+	} else {
+		/*
+		 * All capture buffers may be held by userspace when the last
+		 * frame finishes; defer the 0-byte V4L2_BUF_FLAG_LAST buffer
+		 * until userspace requeues a capture buffer.
+		 */
+		ctx->eos_pending = true;
 	}
 
 	clear_work_bit(ctx);
