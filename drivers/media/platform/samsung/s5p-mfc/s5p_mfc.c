@@ -439,6 +439,7 @@ static void s5p_mfc_handle_frame(struct s5p_mfc_ctx *ctx,
 						get_consumed_stream, dev);
 		if (ctx->codec_mode != S5P_MFC_CODEC_H264_DEC &&
 			ctx->codec_mode != S5P_MFC_CODEC_VP8_DEC &&
+			ctx->codec_mode != S5P_MFC_CODEC_HEVC_DEC &&
 			ctx->consumed_stream + STUFF_BYTE <
 			src_buf->b->vb2_buf.planes[0].bytesused) {
 			/* Run MFC again on the same buffer */
@@ -546,9 +547,14 @@ static void s5p_mfc_handle_seq_done(struct s5p_mfc_ctx *ctx,
 		else
 			ctx->state = MFCINST_HEAD_PARSED;
 
-		if ((ctx->codec_mode == S5P_MFC_CODEC_H264_DEC ||
-			ctx->codec_mode == S5P_MFC_CODEC_H264_MVC_DEC) &&
-				!list_empty(&ctx->src_queue)) {
+		if (ctx->codec_mode == S5P_MFC_CODEC_VP8_DEC) {
+			/*
+			 * VP8 has no standalone sequence header; SEQ_HEADER
+			 * only parses the first keyframe header without
+			 * decoding it, so keep buffer 0 queued.
+			 */
+			ctx->head_processed = 0;
+		} else if (!list_empty(&ctx->src_queue)) {
 			struct s5p_mfc_buf *src_buf;
 
 			src_buf = list_entry(ctx->src_queue.next,
