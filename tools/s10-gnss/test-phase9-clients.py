@@ -227,7 +227,20 @@ class TestGeoClueNmeaBridge(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     os.read(r_cmd, 64)
 
-                # First IPC frame arrives (unblocking min_session_s timer).
+                # Non-NMEA status/PGLOR frames must not unblock min_session_s before real NMEA arrives.
+                status_payload = gnss.pack_bytes(struct.pack("<QH", 16, 3))
+                os.write(w_jni, gnss.pack_ipc_message(gnss.CAT_HAL_CB, gnss.CB_STATUS, status_payload))
+                pglor_line = b"$PGLOR,0,RID,4755,108,20,22,545215*3F\r\n"
+                pglor_payload = (
+                    gnss.pack_bytes(struct.pack("<q", 1796065764135))
+                    + gnss.pack_int(len(pglor_line))
+                    + gnss.pack_bytes(pglor_line)
+                )
+                os.write(w_jni, gnss.pack_ipc_message(gnss.CAT_HAL_CB, gnss.CB_NMEA, pglor_payload))
+                bridge.step(timeout=0.02)
+                self.assertIsNone(bridge.first_rx_at)
+
+                # First standard NMEA frame arrives (unblocking min_session_s timer).
                 line = b"$GPGGA,000001.00,,,,,0,00,999.9,,M,,M,,*67\r\n"
                 payload = (
                     gnss.pack_bytes(struct.pack("<q", 1796065764136))
@@ -270,6 +283,45 @@ class TestGeoClueNmeaBridge(unittest.TestCase):
                             os.close(fd)
                         except OSError:
                             pass
+
+
+class TestGpsdXmlConfig(unittest.TestCase):
+    def test_write_config_only_disables_rild(self):
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            android_root = os.path.join(tmp, "android")
+            linker_dir = os.path.join(android_root, "system/system/apex/com.android.runtime/bin")
+            vendor_dir = os.path.join(android_root, "vendor")
+            bbd_dir = os.path.join(tmp, "bbd")
+            run_dir = os.path.join(tmp, "run")
+            nv_dir = os.path.join(run_dir, "nv")
+            os.makedirs(linker_dir)
+            os.makedirs(vendor_dir)
+            os.makedirs(bbd_dir)
+            os.makedirs(nv_dir)
+            for exe in (os.path.join(linker_dir, "linker64"), os.path.join(vendor_dir, "gpsd")):
+                with open(exe, "w") as f:
+                    f.write("#!/bin/sh\nexit 0\n")
+                os.chmod(exe, 0o755)
+            with open(os.path.join(bbd_dir, "bbd_control"), "w") as f:
+                f.write("esw_ready=1\n")
+            os.mkfifo(os.path.join(nv_dir, ".pipe.gpsd_to_lhd.to_server"), 0o660)
+
+            env = os.environ.copy()
+            env.update(
+                S10_ANDROID_ROOT=android_root,
+                S10_BBD_SPI=bbd_dir,
+                S10_SENSORHUB_RUN=run_dir,
+                S10_NV_DIR=nv_dir,
+                S10_LHD_WAIT_SEC="1",
+            )
+            script = os.path.join(THIS_DIR, "s10-gnss-gpsd.sh")
+            subprocess.run(["sh", script, "--write-config-only"], env=env, check=True)
+            with open(os.path.join(run_dir, "gps.xml")) as f:
+                xml = f.read()
+            self.assertIn('RILEnabled="false"', xml)
 
 
 if __name__ == "__main__":
