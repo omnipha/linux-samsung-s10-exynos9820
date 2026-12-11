@@ -73,9 +73,9 @@ for mdir in "$REPO/tools/s10-modem/boot" "$REPO/tools/s10-modem/tty" "$REPO/tool
     done
 done
 
+depmod -a "$REL"
 chmod 0755 /usr/lib/modules
 chmod -R u+rwX,go+rX,go-w "/usr/lib/modules/$REL"
-depmod -a "$REL"
 
 INITRD_TMP="/boot/initramfs-$REL-fw.tmp"
 S10_INITRAMFS_OUT="$INITRD_TMP" "$PACK_INITRAMFS" "$REL" /usr/lib/modules
