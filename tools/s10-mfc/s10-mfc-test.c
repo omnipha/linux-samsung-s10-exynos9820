@@ -101,7 +101,7 @@ static int verify_bar_samples(const uint8_t *y, int w, int frame_idx)
 
 static int run_encode(const char *dev_path, uint32_t codec_fourcc,
 		      const char *name, int w, int h, int nframes,
-		      struct bs_chunk *chunks, int *nchunks)
+		      int joined_hdr, struct bs_chunk *chunks, int *nchunks)
 {
 	int fd = open(dev_path, O_RDWR);
 	void *out_map[2][2] = { { 0 } };
@@ -127,6 +127,18 @@ static int run_encode(const char *dev_path, uint32_t codec_fourcc,
 	if (fd < 0) {
 		perror("open encoder");
 		return -1;
+	}
+
+	if (joined_hdr) {
+		struct v4l2_control hdr_ctrl = {
+			.id = V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+			.value = V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME,
+		};
+
+		if (xioctl(fd, VIDIOC_S_CTRL, &hdr_ctrl) < 0) {
+			perror("enc S_CTRL HEADER_MODE");
+			goto out;
+		}
 	}
 
 	fmt_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
@@ -302,7 +314,7 @@ out:
 }
 
 static int run_decode(const char *dev_path, uint32_t codec_fourcc,
-		      const char *name, int w, int h,
+		      const char *name, int w, int h, int expected_frames,
 		      const struct bs_chunk *chunks, int nchunks)
 {
 	int fd = open(dev_path, O_RDWR);
@@ -528,8 +540,8 @@ static int run_decode(const char *dev_path, uint32_t codec_fourcc,
 
 	printf("[%s %dx%d dec] coded=%ux%u min_bufs=%d decoded=%d/%d in %.3fs\n",
 	       name, w, h, fmt_cap.fmt.pix_mp.width, fmt_cap.fmt.pix_mp.height,
-	       min_bufs, decoded, nchunks - 1, now_sec() - t0);
-	rc = (decoded == nchunks - 1) ? 0 : -1;
+	       min_bufs, decoded, expected_frames, now_sec() - t0);
+	rc = (decoded == expected_frames) ? 0 : -1;
 
 out_streamoff:
 	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
@@ -707,17 +719,65 @@ out:
 	return rc;
 }
 
+static int run_enc_cap_size_check(const char *enc_dev)
+{
+	int fd = open(enc_dev, O_RDWR);
+	struct v4l2_format fmt = { 0 };
+	uint32_t sz;
+
+	if (fd < 0) {
+		perror("open encoder");
+		return -1;
+	}
+	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	fmt.fmt.pix_mp.width = 1280;
+	fmt.fmt.pix_mp.height = 720;
+	fmt.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+	fmt.fmt.pix_mp.num_planes = 1;
+	fmt.fmt.pix_mp.plane_fmt[0].sizeimage = 262144;
+	if (xioctl(fd, VIDIOC_TRY_FMT, &fmt) < 0) {
+		perror("enc TRY_FMT CAP");
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	sz = fmt.fmt.pix_mp.plane_fmt[0].sizeimage;
+	if (sz < 2 * 1024 * 1024) {
+		fprintf(stderr, "[H264 1280x720 try_fmt] sizeimage=%u < 2MiB\n",
+			sz);
+		return -1;
+	}
+	printf("[H264 1280x720 try_fmt] sizeimage=%u OK\n", sz);
+	return 0;
+}
+
 static int run_codec_case(const char *enc_dev, const char *dec_dev,
 			  uint32_t fourcc, const char *name,
-			  int w, int h, int nframes)
+			  int w, int h, int nframes, int joined_hdr)
 {
 	struct bs_chunk chunks[MAX_CHUNKS] = { 0 };
 	int nchunks = 0;
+	int expected;
 	int rc;
 
-	rc = run_encode(enc_dev, fourcc, name, w, h, nframes, chunks, &nchunks);
+	rc = run_encode(enc_dev, fourcc, name, w, h, nframes, joined_hdr,
+			chunks, &nchunks);
+	if (rc == 0 && fourcc == V4L2_PIX_FMT_VP8) {
+		if (nchunks < 1 || chunks[0].len < 10 ||
+		    chunks[0].data[3] != 0x9d ||
+		    chunks[0].data[4] != 0x01 ||
+		    chunks[0].data[5] != 0x2a) {
+			fprintf(stderr,
+				"[%s %dx%d] expected raw VP8 keyframe without IVF header\n",
+				name, w, h);
+			rc = -1;
+		}
+	}
+	expected = (joined_hdr || fourcc == V4L2_PIX_FMT_VP8) ?
+		nchunks : (nchunks - 1);
 	if (rc == 0)
-		rc = run_decode(dec_dev, fourcc, name, w, h, chunks, nchunks);
+		rc = run_decode(dec_dev, fourcc, name, w, h, expected,
+				chunks, nchunks);
 	for (int i = 0; i < nchunks; i++)
 		free(chunks[i].data);
 	return rc;
@@ -767,17 +827,22 @@ int main(int argc, char **argv)
 	}
 
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
-			     "H264", 128, 128, 4);
+			     "H264", 128, 128, 4, 0);
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
-			     "HEVC", 128, 128, 4);
+			     "HEVC", 128, 128, 4, 0);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
+			     "HEVC-joined", 320, 240, 4, 1);
+	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_VP8,
+			     "VP8", 320, 240, 4, 0);
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
-			     "H264", 1920, 1080, 10);
+			     "H264", 1920, 1080, 10, 0);
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
-			     "HEVC", 1920, 1080, 10);
+			     "HEVC", 1920, 1080, 10, 0);
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_H264,
-			     "H264", 3840, 2160, 4);
+			     "H264", 3840, 2160, 4, 0);
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
-			     "HEVC", 3840, 2160, 4);
+			     "HEVC", 3840, 2160, 4, 0);
+	rc |= run_enc_cap_size_check(enc_dev);
 	rc |= run_encode_eos_empty_dst(enc_dev);
 	return rc ? 1 : 0;
 }
