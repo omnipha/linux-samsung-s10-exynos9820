@@ -394,7 +394,7 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		pix_mp->pixelformat = ctx->src_fmt->fourcc;
 		pix_mp->num_planes = ctx->src_fmt->num_planes;
 	} else {
-		mfc_err("Format could not be read\n");
+		mfc_debug(2, "Format could not be read\n");
 		mfc_debug(2, "%s-- with error\n", __func__);
 		return -EINVAL;
 	}
@@ -412,27 +412,29 @@ static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		fmt = find_format(f, MFC_FMT_DEC);
 		if (!fmt) {
-			mfc_err("Unsupported format for source.\n");
+			mfc_debug(2, "Unsupported format for source.\n");
 			return -EINVAL;
 		}
 		if (fmt->codec_mode == S5P_FIMV_CODEC_NONE) {
-			mfc_err("Unknown codec\n");
+			mfc_debug(2, "Unknown codec\n");
 			return -EINVAL;
 		}
 		if ((dev->variant->version_bit & fmt->versions) == 0) {
-			mfc_err("Unsupported format by this MFC version.\n");
+			mfc_debug(2, "Unsupported format by this MFC version.\n");
 			return -EINVAL;
 		}
+		f->fmt.pix_mp.field = V4L2_FIELD_NONE;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		fmt = find_format(f, MFC_FMT_RAW);
 		if (!fmt) {
-			mfc_err("Unsupported format for destination.\n");
+			mfc_debug(2, "Unsupported format for destination.\n");
 			return -EINVAL;
 		}
 		if ((dev->variant->version_bit & fmt->versions) == 0) {
-			mfc_err("Unsupported format by this MFC version.\n");
+			mfc_debug(2, "Unsupported format by this MFC version.\n");
 			return -EINVAL;
 		}
+		f->fmt.pix_mp.field = V4L2_FIELD_NONE;
 	}
 
 	return 0;
@@ -763,7 +765,6 @@ static int s5p_mfc_dec_s_ctrl(struct v4l2_ctrl *ctrl)
 static int s5p_mfc_dec_g_v_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct s5p_mfc_ctx *ctx = ctrl_to_ctx(ctrl);
-	struct s5p_mfc_dev *dev = ctx->dev;
 
 	switch (ctrl->id) {
 	case V4L2_CID_MIN_BUFFERS_FOR_CAPTURE:
@@ -773,7 +774,7 @@ static int s5p_mfc_dec_g_v_ctrl(struct v4l2_ctrl *ctrl)
 			break;
 		} else if (ctx->state != MFCINST_INIT &&
 				ctx->state != MFCINST_RES_CHANGE_END) {
-			v4l2_err(&dev->v4l2_dev, "Decoding not initialised\n");
+			mfc_debug(2, "Decoding not initialised\n");
 			return -EINVAL;
 		}
 		/* Should wait for the header to be parsed */
@@ -783,7 +784,7 @@ static int s5p_mfc_dec_g_v_ctrl(struct v4l2_ctrl *ctrl)
 		    ctx->state < MFCINST_ABORT) {
 			ctrl->val = ctx->pb_count;
 		} else {
-			v4l2_err(&dev->v4l2_dev, "Decoding not initialised\n");
+			mfc_debug(2, "Decoding not initialised\n");
 			return -EINVAL;
 		}
 		break;
@@ -813,7 +814,7 @@ static int vidioc_g_selection(struct file *file, void *priv,
 	    ctx->state != MFCINST_RUNNING &&
 	    ctx->state != MFCINST_FINISHING &&
 	    ctx->state != MFCINST_FINISHED) {
-		mfc_err("Can not get compose information\n");
+		mfc_debug(2, "Can not get compose information\n");
 		return -EINVAL;
 	}
 	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_H264) {
