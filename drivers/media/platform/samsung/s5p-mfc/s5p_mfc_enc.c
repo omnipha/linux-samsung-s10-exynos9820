@@ -2577,6 +2577,13 @@ static int s5p_mfc_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(q);
 	struct s5p_mfc_dev *dev = ctx->dev;
+	unsigned long flags;
+
+	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		spin_lock_irqsave(&dev->irqlock, flags);
+		ctx->eos_pending = false;
+		spin_unlock_irqrestore(&dev->irqlock, flags);
+	}
 
 	if (IS_MFCV6_PLUS(dev) &&
 			(q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)) {
@@ -2618,6 +2625,7 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 	}
 	ctx->state = MFCINST_FINISHED;
 	spin_lock_irqsave(&dev->irqlock, flags);
+	ctx->eos_pending = false;
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		s5p_mfc_cleanup_queue(&ctx->dst_queue, &ctx->vq_dst);
 		INIT_LIST_HEAD(&ctx->dst_queue);
@@ -2650,6 +2658,16 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
 		mfc_buf->flags &= ~MFC_BUF_FLAG_USED;
 		/* Mark destination as available for use by MFC */
 		spin_lock_irqsave(&dev->irqlock, flags);
+		if (ctx->state == MFCINST_FINISHED && ctx->eos_pending &&
+		    vb2_is_streaming(vq)) {
+			ctx->eos_pending = false;
+			mfc_buf->b->field = V4L2_FIELD_NONE;
+			mfc_buf->b->flags |= V4L2_BUF_FLAG_LAST;
+			vb2_set_plane_payload(vb, 0, 0);
+			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+			spin_unlock_irqrestore(&dev->irqlock, flags);
+			return;
+		}
 		list_add_tail(&mfc_buf->list, &ctx->dst_queue);
 		ctx->dst_queue_cnt++;
 		spin_unlock_irqrestore(&dev->irqlock, flags);

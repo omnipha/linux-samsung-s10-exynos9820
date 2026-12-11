@@ -653,6 +653,7 @@ struct s5p_mfc_ctx {
 
 	enum s5p_mfc_inst_type type;
 	enum s5p_mfc_inst_state state;
+	bool eos_pending;
 	int inst_no;
 
 	/* Image parameters */

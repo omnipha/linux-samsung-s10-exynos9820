@@ -1071,11 +1071,16 @@ static int s5p_mfc_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(q);
 	struct s5p_mfc_dev *dev = ctx->dev;
+	unsigned long flags;
 
 	v4l2_ctrl_handler_setup(&ctx->ctrl_handler);
+	spin_lock_irqsave(&dev->irqlock, flags);
+	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+		ctx->eos_pending = false;
 	if (ctx->state == MFCINST_FINISHING ||
 		ctx->state == MFCINST_FINISHED)
 		ctx->state = MFCINST_RUNNING;
+	spin_unlock_irqrestore(&dev->irqlock, flags);
 	/* If context is ready then dev = work->data;schedule it to run */
 	if (s5p_mfc_ctx_ready(ctx))
 		set_work_bit_irqsave(ctx);
@@ -1102,6 +1107,7 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		spin_lock_irqsave(&dev->irqlock, flags);
 	}
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		ctx->eos_pending = false;
 		s5p_mfc_cleanup_queue(&ctx->dst_queue, &ctx->vq_dst);
 		INIT_LIST_HEAD(&ctx->dst_queue);
 		ctx->dst_queue_cnt = 0;
@@ -1148,6 +1154,19 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
 		mfc_buf->flags &= ~MFC_BUF_FLAG_USED;
 		/* Mark destination as available for use by MFC */
 		spin_lock_irqsave(&dev->irqlock, flags);
+		if ((ctx->state == MFCINST_FINISHED ||
+		     ctx->state == MFCINST_RES_CHANGE_END) &&
+		    ctx->eos_pending && vb2_is_streaming(vq)) {
+			ctx->eos_pending = false;
+			mfc_buf->b->sequence = ++ctx->sequence;
+			mfc_buf->b->field = V4L2_FIELD_NONE;
+			mfc_buf->b->flags |= V4L2_BUF_FLAG_LAST;
+			vb2_set_plane_payload(vb, 0, 0);
+			vb2_set_plane_payload(vb, 1, 0);
+			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+			spin_unlock_irqrestore(&dev->irqlock, flags);
+			return;
+		}
 		set_bit(vb->index, &ctx->dec_dst_flag);
 		list_add_tail(&mfc_buf->list, &ctx->dst_queue);
 		ctx->dst_queue_cnt++;
