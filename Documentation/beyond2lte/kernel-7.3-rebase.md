@@ -898,3 +898,28 @@ Measured against official Linux `v7.3.8` (`5c986616994475d0e5f56f22dfddd2fadcd2c
 | 459 | `4f27f9dd73ee` | L9 (Docs) | **retain** | docs: prepare Linux 7.3.8 rebase | Downstream commit (no upstream v7.3.8 equivalent). |
 | 460 | `841bfbd32f84` | L9 (Docs) | **retain** | docs: complete 7.3 rebase inventory (#350), update rebase-to.sh, add AGENTS.md | Downstream commit (no upstream v7.3.8 equivalent). |
 | 461 | `00872b8ddf37` | L9 (Rebase prep) | **retain** | Merge pull request #356 from omnipha/rebase-7.3 | Merge commit (3 files); replay/preserve downstream topic. |
+
+## Replay and build onto Linux v7.3.8 (#352)
+
+### Rebase procedure
+- Base commit: official Linux `v7.3.8` (`5c986616994475d0e5f56f22dfddd2fadcd2c07b`), prepared via `tools/rebase-to.sh v7.3.8` and replayed with `git rebase -i --onto` from `0e35b9b6ec0f..main` (`3f011ec44fdc80`).
+- Dropped the 30 classified upstream-equivalent commits (22 Layer 0 `mm-hotfixes-stable-2026-07-06-17-49` commits `#1`–`#22`, 2 `exynos-pmu.c` fixes `#37`/`#38`, and 6 post-fork `mm/slub.c`, `fs/ext4/balloc.c`, and `fs/buffer.c` backports `#174`–`#179`).
+- Preserved `main` untouched on Linux 7.2 (`3f011ec44fdc80`) as the rollback line.
+
+### Conflict and adaptation summary
+- **`drivers/firmware/samsung/exynos-acpm.c` / `arch/arm64/boot/dts/exynos/exynos9820.dtsi` (`2262cf248a29` + commit `730c3c3357c6`)**: Kept `ACPM_EXYNOS9820_INITDATA_BASE` in `exynos-acpm.c`, dropped the downstream `drivers/mailbox/exynos-mailbox.c` offset override in favor of upstream `v7.3.8` `samsung,exynos850-mbox` (`INTGR0=0x8`, shift 16, `INTMR1=0x24`), and updated `ap2apm_mailbox` (`mailbox@15900000`) compatible in `exynos9820.dtsi` from `google,gs101-mbox` to `samsung,exynos850-mbox`.
+- **`drivers/clk/samsung/clk-acpm.c` (`b916928d483b`, `b0305692b047`)**: Reconciled `acpm_clk_id[]` with `v7.3.8` designated `.name`/`.driver_data` initializers while preserving `acpm_clk_exynos9820` and `v7.3.8` `clk_determine_rate_noop`.
+- **`drivers/soc/samsung/exynos-pmu.c` (`38197d0c2b07`, `dfa4dd1cafee`, `95dcdcb4d629`)**: Preserved `v7.3.8` `__free(device_node)` and `destroy_cpuhp_and_cpuidle()` placement and cleanup guards (`CPUHP_INVALID` checks on all 4 hotplug states + both `exynos_cpu_pm_prepare_notifier` and `exynos_cpu_pm_restore_notifier`), while carrying Exynos 9820 `in_cpuhp`, `cpuidle_prepared`, and `CPUPM_POWER_UP`/`POWER_DOWN` state support.
+- **`drivers/gpu/drm/panfrost/panfrost_mmu.c` (`f31200d85813e`)**: Kept `panfrost_mmu_reset(pfdev)` in `panfrost_mmu_init()` (which resets AS state and invokes `v7.3.8` `panfrost_mmu_enable_interrupts(pfdev)`).
+- **`drivers/nfc/s3fwrn5/i2c.c` (`17f554874bb8`)**: Added `{ .compatible = "sec-nfc" },` matching `v7.3.8` `of_s3fwrn5_i2c_match[]` declaration.
+- **`drivers/input/touchscreen/s6sy761.c` (`5f0e162decfec`)**: Preserved `s6sy761_resume()` disabling regulators on `s6sy761_input_open()` error and enabling IRQ after sensing resumes.
+- **`drivers/phy/samsung/phy-exynos5-usbdrd.c` (`eebef6870e8b`, `dd178dead30a`, `46590485489c`, `f50530ed2338`)**: Updated `exynos850_usbdrd_utmi_init()`, `exynos9820_usbdrd_pipe3_init()`, and `exynos5_usbdrd_gs101_pipe3_init()` to match `v7.3.8` `int (*phy_init)` return type, while keeping `if (drv_data->n_regulators > 0)` in `exynos5_usbdrd_phy_probe()`.
+- **`drivers/iio/health/max30102.c` (`f8b282c3ebf6`)**: Preserved `!measurements` interrupt clear and bounded `budget` loop under `data->lock`.
+- **`drivers/clk/clk-s2mps11.c` (`b57dcbc524e1`)**: Added `{ .name = "s2mps19-clk", .driver_data = S2MPS19 },` using `v7.3.8` designated initializers alongside `S2MPG10`.
+- **`README` & `README.md` (`2211174de5d8`, `34aa060bbcfbe`)**: Kept downstream project hub `README` and `butztill/s10-linux` attribution paragraph in `README.md`.
+
+### Tree verification and build output
+- Tree audit after replay: `386` linear commits over `v7.3.8` (`385` replayed non-merge commits covering all `431` retained/adapted commits, plus `730c3c3357c6` `ap2apm_mailbox` DTS adaptation), `0` dropped commits missing, and `438/439` downstream-only files byte-identical to `origin/main` (`exynos9820.dtsi` is the sole intentional delta).
+- Full build on `beyond2lte` ARM64 host (`Debian clang 19.1.7`, `beyond2lte_defconfig`, `make O=out ARCH=arm64 LLVM=1 -j6 Image modules dtbs`): succeeded with exit code `0` and `0` compiler warnings (`7.3.8-00386-g730c3c3357c6`: `Image` 42M, `exynos9820-beyond2lte.dtb` 85K, `exynos9820-beyond1lte.dtb` 66K).
+- Out-of-tree modules built against `out/` with `make -C out M=... ARCH=arm64 LLVM=1 KBUILD_MODPOST_WARN=1 modules`: `s10-cp-boot.ko`, `s10-modem-tty.ko`, `s10-nfc-clkout.ko` all succeeded (`0` errors).
+- Hardware boot measurement pending in `#353` (`beyond2lte`) and `#354` (`beyond1lte`); a clean build does not validate runtime behaviour.
