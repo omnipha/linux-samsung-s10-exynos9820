@@ -31,7 +31,10 @@ trap 'rm -rf "$STAGE"' EXIT
 
 # Base archive: an existing initramfs for the same release, or the newest
 # one already in /boot.  It provides userspace, hooks and the module set.
-BASE=${S10_INITRAMFS_BASE:-$(ls -t /boot/initramfs-* 2>/dev/null | head -1)}
+BASE=${S10_INITRAMFS_BASE:-$(ls -t /boot/initramfs-*-fw 2>/dev/null | head -1)}
+if [ -z "$BASE" ]; then
+    BASE=$(ls -t /boot/initramfs-* 2>/dev/null | grep -v '\.bak' | head -1 || true)
+fi
 [ -n "$BASE" ] || { echo "no base initramfs found in /boot" >&2; exit 1; }
 echo "base archive: $BASE"
 
@@ -48,6 +51,8 @@ if [ -d "$MODSRC/$REL" ]; then
     # switch_root when /lib/firmware/brcm/BCM*.hcd is mounted (#19).
     rm -f "$STAGE/usr/lib/modules/$REL/kernel/drivers/bluetooth/hci_uart.ko"* \
           "$STAGE/usr/lib/modules/$REL/kernel/drivers/bluetooth/btbcm.ko"*
+    chmod 0755 "$STAGE/usr/lib/modules"
+    chmod -R u+rwX,go+rX,go-w "$STAGE/usr/lib/modules/$REL"
     if command -v depmod >/dev/null 2>&1; then
         if [ -d "$STAGE/lib/modules/$REL" ]; then
             depmod -b "$STAGE" "$REL"
@@ -60,9 +65,10 @@ fi
 # Camera runtime tables (GPL, from this repository).
 FWDIR="$STAGE/usr/lib/firmware/samsung/s10"
 mkdir -p "$FWDIR"
+chmod 0755 "$STAGE/usr/lib/firmware" "$STAGE/usr/lib/firmware/samsung" "$FWDIR"
 for tbl in "$SRCDIR/firmware/samsung/s10/"*.s5k; do
     [ -f "$tbl" ] || continue
-    cp "$tbl" "$FWDIR/"
+    install -m 0644 "$tbl" "$FWDIR/"
     sha256sum "$FWDIR/$(basename "$tbl")"
 done
 
