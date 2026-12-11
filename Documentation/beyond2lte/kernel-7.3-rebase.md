@@ -1,6 +1,6 @@
 # Linux 7.3 rebase
 
-Status: inventory (`#350`) and `v7.3.8` commit classification (`#351`) completed; `v7.3.8` replay (`#352`) pending. `main` stays on Linux `7.2-rc2` until a rebased kernel boots and is measured.
+Status: inventory (`#350`), `v7.3.8` commit classification (`#351`), `v7.3.8` replay (`#352`), and `beyond2lte` one-shot boot/measurement (`#353`) completed; `beyond1lte` verification (`#354`) pending hardware access (`SM-G973F`). `main` stays on Linux `7.2-rc2` until `#354` and `#355` complete.
 
 ## Measured baseline
 
@@ -26,10 +26,10 @@ gh api repos/omnipha/linux-samsung-s10-exynos9820/compare/8cdeaa50eae8dad3488551
 |---|---|---|---|
 | Inventory | #350 | all S10 | Done (PR #356) |
 | Drop upstream duplicates | #351 | all S10 | Done |
-| Replay onto v7.3.8 | #352 | all S10 | Pending |
-| Boot and measure | #353 | beyond2lte | Pending |
-| Verify shared result | #354 | beyond1lte | Pending |
-| Promote and document rollback | #355 | all S10 | Pending |
+| Replay onto v7.3.8 | #352 | all S10 | Done (`rebase-7.3.8`) |
+| Boot and measure | #353 | beyond2lte | Done (`7.3.8-00388-g76cb3ec3fd29`) |
+| Verify shared result | #354 | beyond1lte | Pending (DTB built; hardware unavailable) |
+| Promote and document rollback | #355 | all S10 | Pending (`#354`) |
 
 ## Rules
 
@@ -916,10 +916,38 @@ Measured against official Linux `v7.3.8` (`5c986616994475d0e5f56f22dfddd2fadcd2c
 - **`drivers/phy/samsung/phy-exynos5-usbdrd.c` (`eebef6870e8b`, `dd178dead30a`, `46590485489c`, `f50530ed2338`)**: Updated `exynos850_usbdrd_utmi_init()`, `exynos9820_usbdrd_pipe3_init()`, and `exynos5_usbdrd_gs101_pipe3_init()` to match `v7.3.8` `int (*phy_init)` return type, while keeping `if (drv_data->n_regulators > 0)` in `exynos5_usbdrd_phy_probe()`.
 - **`drivers/iio/health/max30102.c` (`f8b282c3ebf6`)**: Preserved `!measurements` interrupt clear and bounded `budget` loop under `data->lock`.
 - **`drivers/clk/clk-s2mps11.c` (`b57dcbc524e1`)**: Added `{ .name = "s2mps19-clk", .driver_data = S2MPS19 },` using `v7.3.8` designated initializers alongside `S2MPG10`.
+- **`fs/buffer.c` (`76cb3ec3fd29`)**: Guarded `folio_test_dropbehind(bh->b_folio)` in `__bh_submit()` with `bh->b_folio &&` so `jbd2` `b_frozen_data` shadow buffers (`b_folio == NULL`) do not dereference `NULL` when combined with upstream `v7.3.8` commit `a2c924c240e74` ("buffer: set BIO_COMPLETE_IN_TASK for dropbehind writeback").
 - **`README` & `README.md` (`2211174de5d8`, `34aa060bbcfbe`)**: Kept downstream project hub `README` and `butztill/s10-linux` attribution paragraph in `README.md`.
 
 ### Tree verification and build output
-- Tree audit after replay: `386` linear commits over `v7.3.8` (`385` replayed non-merge commits covering all `431` retained/adapted commits, plus `730c3c3357c6` `ap2apm_mailbox` DTS adaptation), `0` dropped commits missing, and `438/439` downstream-only files byte-identical to `origin/main` (`exynos9820.dtsi` is the sole intentional delta).
-- Full build on `beyond2lte` ARM64 host (`Debian clang 19.1.7`, `beyond2lte_defconfig`, `make O=out ARCH=arm64 LLVM=1 -j6 Image modules dtbs`): succeeded with exit code `0` and `0` compiler warnings (`7.3.8-00386-g730c3c3357c6`: `Image` 42M, `exynos9820-beyond2lte.dtb` 85K, `exynos9820-beyond1lte.dtb` 66K).
+- Tree audit after replay: `386` linear commits over `v7.3.8` (`385` replayed non-merge commits covering all `431` retained/adapted commits, plus `730c3c3357c6` `ap2apm_mailbox` DTS adaptation), followed by `e011df4ab425` (`#352` docs) and `76cb3ec3fd29` (`fs/buffer.c` `bh->b_folio` guard); `0` dropped commits missing, and `438/439` downstream-only files byte-identical to `origin/main` (`exynos9820.dtsi` is the sole intentional delta).
+- Full build on `beyond2lte` ARM64 host (`Debian clang 19.1.7`, `beyond2lte_defconfig`, `make O=out ARCH=arm64 LLVM=1 -j6 Image modules dtbs`): succeeded with exit code `0` and `0` compiler warnings (`7.3.8-00388-g76cb3ec3fd29`: `Image` `43,151,872` B, `exynos9820-beyond2lte.dtb` `85K`, `exynos9820-beyond1lte.dtb` `67,041` B).
 - Out-of-tree modules built against `out/` with `make -C out M=... ARCH=arm64 LLVM=1 KBUILD_MODPOST_WARN=1 modules`: `s10-cp-boot.ko`, `s10-modem-tty.ko`, `s10-nfc-clkout.ko` all succeeded (`0` errors).
-- Hardware boot measurement pending in `#353` (`beyond2lte`) and `#354` (`beyond1lte`); a clean build does not validate runtime behaviour.
+
+### One-shot boot and hardware measurement on beyond2lte (#353)
+Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=debian-s10-73-test.conf` (`7.3.8-00388-g76cb3ec3fd29`) with `debian-s10.conf` (`7.2.0-rc2-gfa6dfc041760`) kept as default and `safemode.conf` untouched.
+
+- **Initial `7.3.8-00387-ge011df4ab425` boot failure root cause**: First one-shot boot (`21:37 UTC`) panicked `jbd2/sda32-8` (`PID 3598`) at `t = 67.779845 s` with a `NULL` pointer dereference Oops in `__bh_submit+0xb4/0x218` (`fs/buffer.c:1134`) from `bh->b_folio == NULL` on a `jbd2` shadow buffer, causing an S3C2410 watchdog reset back to `7.2.0-rc2`. Fixed in `76cb3ec3fd29` and rebuilt as `7.3.8-00388-g76cb3ec3fd29`.
+- **Boot & bootloader state (`7.3.8-00388-g76cb3ec3fd29` vs `7.2.0-rc2-gfa6dfc041760`)**:
+  - `uname -a`: `Linux mb007 7.3.8-00388-g76cb3ec3fd29 #3 SMP PREEMPT Fri Dec 11 21:53:06 UTC 2026 aarch64 GNU/Linux` (`uptime > 25 min`).
+  - `/boot/ubootefi.var` md5 `c9e9d904eae5f593dbe5621390ccee12` (one-shot consumed back to `LoaderEntryDefault=debian-s10.conf`), `debian-s10.conf` (`27cee393a65c06d887b698a34bf7c964`), `safemode.conf` (`51fb0408a791aa6c96e8a050e6105fbd`), and `loader.conf` (`81d64989ce41b16d6b9bcf80d8256b7c`) unchanged.
+  - `hostname`: `mb007`; `systemctl is-system-running`: `running` (`0` failed system units, `0` failed user units); `keel`, `deck`, `rudder`, `pipewire`, `wireplumber` all running; `@DEFAULT_AUDIO_SINK@` kept `Volume: 0.59 [MUTED]`.
+- **Subsystem comparison (`7.3.8-00388-g76cb3ec3fd29` vs `7.2.0-rc2-gfa6dfc041760` baseline)**:
+  - **Storage & ext4/`jbd2` stress**: `/dev/sda32` mounted (`/`, `/home/user`, `/opt/android-root`, `/mnt/nura`) and `/dev/sda31` (`/boot`, `vfat`). 100-cycle write + `fsync` + `chmod` + `rename` + dir-`fsync` + `unlink` stress test passed (`EXT4_JBD2_STRESS_PASS 100 cycles in 0.01s`, `0` Oops/hangs).
+  - **Display / DECON / panel**: `/dev/dri/{card0,card1,renderD128}` present; `DSI-1` `1440x3040 @ 60.000000 Hz`, `Transform: normal`, `Scale: 3.000000`; `s10-panel` brightness `57/255`; `org.gnome.Mutter.DisplayConfig` `PowerSaveMode` `3 -> 0 -> 3 -> 0` DPMS cycle restored `Enabled: yes` and `bl_power=0` with `0` DECON/panel wake errors.
+  - **Touch**: `s6sy761` (`/dev/input/event1`, `seat0`) registered with `touch` capability in `libinput`.
+  - **Rotation / SSP IIO**: `ssp-bcm477x-accel` (`iio:device9`) `in_mount_matrix` = `1, 0, 0; 0, -1, 0; 0, 0, -1`; `iio-sensor-proxy` reports `HasAccelerometer = true`, `AccelerometerOrientation = 'normal'`, `AccelerometerTilt = 'tilted-up'`.
+  - **Wi-Fi**: `wlp1s0:wifi:connected`; `beyond2lte-wifi-watchdog --status` reports `beyond2lte_dt=yes`, `nm_conf=configured`, `iface_operstate=up` (`beyond2lte-wifi-watchdog.service` `active`); `nmcli dev wifi list --rescan yes` succeeded (`WIFI_RESCAN_OK`); `ping -c 10 -i 0.2 1.1.1.1` passed `10/10` (`0%` packet loss, `12.513 ms` avg).
+  - **Bluetooth**: `s10-bt-health` reported `status=healthy`, `exit_code=0`, `powered=yes`, `pairable=yes`, `bdaddr_class=valid-unicast-global`, `matches_target=yes`, `powered_flips=0`.
+  - **GPU**: `18500000.gpu` bound to `panfrost` (`1.7.0`); `1a100000.memory-controller` bound to `exynos9820-mif-devfreq`; `exynos9820-g3d-pd` dynamic PM power-off/wake cycles verified in `dmesg`; `debian-s10-gpu-probe` (`Mali-G76 (Panfrost)`, Mesa `25.0.7`) passed under `EGL_PLATFORM=wayland` (`STATUS=PASS`, `8.337 ms`) and `EGL_PLATFORM=surfaceless` (`STATUS=PASS`, `8.623 ms`).
+  - **USB**: `10c00000.usb` bound to `dwc3`, `typec/port0` reports `power_role=source [sink]`, `data_role=host [device]`, UDC `10c00000.usb` bound to gadget `g1`, `usb0` interface present.
+  - **Camera (`libcamera` SoftISP)**: `/usr/local/bin/cam -l` enumerated all 5 sensors (`s5k2l4`, `s5k3p9`, `s5k3j1`, `s5k3m3`, `s5k4ha`); `cam -c 1..5 -s width=1280,height=720` streamed `ABGR8888` frames on all 5 sensors (`10–60 fps`).
+  - **JPEG / SMFC**: `s10-smfc-test /dev/video4` passed (`SMFC_TEST_PASS`: `YUYV 640x480 x20` enc `3.68 ms/frame`, dec `0.87 ms`, `NV12M 1280x720` enc `16049` B + dec).
+  - **MFC (`s5p-mfc`)**: `s10-mfc-test /dev/video2 /dev/video5` passed all 7 tests (`H264`/`HEVC` `128x128`, `1920x1080`, `3840x2160` enc+dec + `[H264 320x240 eos-empty-dst] V4L2_BUF_FLAG_LAST OK`), and GStreamer `v4l2h264enc ! h264parse ! fakesink` reached `EOS`.
+  - **GNSS**: `s10-sensorhub`, `s10-gnss-gpsd`, and `s10-gnss-geoclue` all `active`; `/run/gps-share.sock` delivered `10` NMEA lines (`$GPGGA...`).
+  - **Modem**: `s10-cp-bringup` and `ModemManager` `active`; `mmcli -L` lists `/org/freedesktop/ModemManager1/Modem/0 [Samsung] SM-G975F`.
+  - **Kernel & panel errors**: `dmesg -l err,crit,alert,emerg` count `0` across boot and all subsystem tests (`0` Oops/panic/DECON/panel wake errors).
+
+### Shared-change check for beyond1lte (#354)
+- `exynos9820-beyond1lte.dtb` (`67,041` B) built cleanly (`0` errors/warnings) from the same `v7.3.8` rebased tree; `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`, `drivers/video/backlight/s6e3ha9_beyond1_bl.c`, and `Documentation/beyond1lte/` have zero diff against `origin/main` (`exynos9820.dtsi` `ap2apm_mailbox` -> `samsung,exynos850-mbox` is the sole shared DT change).
+- Physical hardware boot/measurement on Galaxy S10 (`SM-G973F`, `beyond1lte`) is blocked because no `beyond1lte` device is attached or accessible from this build/test host (`mb007` is `beyond2lte`).
