@@ -5,6 +5,7 @@ ConditionPathExists=/sys/bus/spi/devices/spi17.0/of_node
 BindsTo=s10-sensorhub.service
 PartOf=s10-sensorhub.service
 After=s10-sensorhub.service
+Wants=s10-gnss-geoclue.service
 
 [Service]
 Type=simple

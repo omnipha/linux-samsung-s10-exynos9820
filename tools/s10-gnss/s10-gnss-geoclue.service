@@ -1,12 +1,13 @@
 [Unit]
 Description=BCM47752 on-demand NMEA socket bridge for GeoClue
 ConditionPathExists=/opt/android-root/vendor/gpsd
-BindsTo=s10-gnss-gpsd.service
+PartOf=s10-gnss-gpsd.service
+Wants=s10-gnss-gpsd.service
 After=s10-gnss-gpsd.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/s10-gnss-geoclue
+ExecStart=/usr/local/sbin/s10-gnss-geoclue --stop-grace 5 --min-session 5
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=5s

@@ -125,7 +125,12 @@ class TestGeoClueNmeaBridge(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "gps-share.sock")
-            bridge = geoclue_bridge.GnssNmeaBridge(nv_dir=tmp, socket_path=sock_path)
+            bridge = geoclue_bridge.GnssNmeaBridge(
+                nv_dir=tmp,
+                socket_path=sock_path,
+                stop_grace_s=0.0,
+                min_session_s=0.0,
+            )
             r_cmd, w_cmd = os.pipe()
             r_jni, w_jni = os.pipe()
             os.set_blocking(r_cmd, False)
@@ -181,6 +186,90 @@ class TestGeoClueNmeaBridge(unittest.TestCase):
                         os.close(fd)
                     except OSError:
                         pass
+
+    def test_deferred_stop_holdover_reconnect_and_eof_recovery(self):
+        import socket
+        import tempfile
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "gps-share.sock")
+            bridge = geoclue_bridge.GnssNmeaBridge(
+                nv_dir=tmp,
+                socket_path=sock_path,
+                stop_grace_s=0.08,
+                min_session_s=0.12,
+                startup_timeout_s=5.0,
+            )
+            r_cmd, w_cmd = os.pipe()
+            r_jni, w_jni = os.pipe()
+            os.set_blocking(r_cmd, False)
+            os.set_blocking(r_jni, False)
+            bridge.start_server()
+            try:
+                bridge.fd_w = w_cmd
+                bridge.fd_r = r_jni
+                bridge.sel.register(r_jni, 1, data="gnss_rx")
+
+                client1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client1.connect(sock_path)
+                bridge.step(timeout=0.02)
+                self.assertTrue(bridge.gnss_active)
+                self.assertEqual(os.read(r_cmd, 64), gnss.build_start_cmd())
+
+                # Disconnect before any IPC rx arrives: bridge must hold session open.
+                client1.close()
+                bridge.step(timeout=0.02)
+                time.sleep(0.15)
+                bridge.step(timeout=0.02)
+                self.assertTrue(bridge.gnss_active)
+                self.assertIsNone(bridge.first_rx_at)
+                with self.assertRaises(BlockingIOError):
+                    os.read(r_cmd, 64)
+
+                # First IPC frame arrives (unblocking min_session_s timer).
+                line = b"$GPGGA,000001.00,,,,,0,00,999.9,,M,,M,,*67\r\n"
+                payload = (
+                    gnss.pack_bytes(struct.pack("<q", 1796065764136))
+                    + gnss.pack_int(len(line))
+                    + gnss.pack_bytes(line)
+                )
+                os.write(w_jni, gnss.pack_ipc_message(gnss.CAT_HAL_CB, gnss.CB_NMEA, payload))
+                bridge.step(timeout=0.02)
+                self.assertIsNotNone(bridge.first_rx_at)
+
+                # Reconnect during holdover cancels pending stop without extra gps_start.
+                client2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client2.connect(sock_path)
+                bridge.step(timeout=0.02)
+                self.assertIsNone(bridge.last_client_left_at)
+                with self.assertRaises(BlockingIOError):
+                    os.read(r_cmd, 64)
+
+                # Once client2 leaves and holdover expires, gps_stop is sent.
+                client2.close()
+                bridge.step(timeout=0.02)
+                time.sleep(0.16)
+                bridge.step(timeout=0.02)
+                self.assertFalse(bridge.gnss_active)
+                self.assertEqual(os.read(r_cmd, 64), gnss.build_stop_cmd())
+
+                # Peer closing .to_jni clears pipes cleanly while keeping listener alive.
+                os.close(w_jni)
+                w_jni = -1
+                bridge.step(timeout=0.02)
+                self.assertIsNone(bridge.fd_r)
+                self.assertIsNone(bridge.fd_w)
+                self.assertIsNotNone(bridge.server)
+                self.assertTrue(os.path.exists(sock_path))
+            finally:
+                bridge.close()
+                for fd in (r_cmd, w_jni):
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
 
 
 if __name__ == "__main__":
