@@ -283,9 +283,9 @@ class GnssNmeaBridge:
             except Exception as exc:
                 print(f"[gnss-geoclue] Decode error: {exc}", flush=True)
                 continue
-            if self.gnss_active and self.first_rx_at is None:
-                self.first_rx_at = time.monotonic()
-            if ev.get("type") == "nmea":
+            if ev.get("type") == "nmea" and is_standard_nmea(ev["sentence"]):
+                if self.gnss_active and self.first_rx_at is None:
+                    self.first_rx_at = time.monotonic()
                 self._broadcast_nmea(ev["sentence"])
 
     def step(self, timeout: float = 1.0) -> None:

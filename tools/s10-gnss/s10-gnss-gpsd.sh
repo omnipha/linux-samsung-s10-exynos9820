@@ -49,6 +49,7 @@ cat > "$CONF" <<EOF
     LogDirectory="$RUN_DIR/log"
     Log="FILE"
     cLogEnabled="false"
+    RILEnabled="false"
     WakeLock="geo"
     LPmode="false"
     SensorsEnable="false"

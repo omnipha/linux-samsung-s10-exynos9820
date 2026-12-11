@@ -396,6 +396,33 @@ static int bcm477x_spi_xfer(struct bcm477x_ssi *priv, size_t len)
 	return spi_sync_transfer(priv->spi, &xfer, 1);
 }
 
+static void bcm477x_rx_deliver(struct bcm477x_ssi *priv,
+			       const u8 *data, size_t len)
+{
+	if (!len)
+		return;
+
+	if (priv->opened) {
+		size_t free_space, copied;
+
+		mutex_lock(&priv->rx_lock);
+		free_space = kfifo_avail(&priv->rx_fifo);
+		copied = min(len, free_space);
+		if (copied)
+			kfifo_in(&priv->rx_fifo, data, copied);
+		mutex_unlock(&priv->rx_lock);
+
+		if (copied < len)
+			dev_warn_ratelimited(&priv->spi->dev,
+					     "rx_fifo overrun (%zu/%zu B dropped)\n",
+					     len - copied, len);
+		if (copied)
+			wake_up_interruptible(&priv->read_wait);
+	}
+
+	bcm477x_tl_tap_rx(priv, data, len);
+}
+
 static int bcm477x_ssi_rx_once(struct bcm477x_ssi *priv)
 {
 	size_t avail, free_space, read_len, got;
@@ -439,17 +466,9 @@ static int bcm477x_ssi_rx_once(struct bcm477x_ssi *priv)
 	if (got > read_len)
 		got = read_len;
 
-	if (got) {
-		if (priv->opened) {
-			mutex_lock(&priv->rx_lock);
-			kfifo_in(&priv->rx_fifo,
-				 &priv->rx_buf[BCM477X_SSI_HDR_LEN], got);
-			mutex_unlock(&priv->rx_lock);
-			wake_up_interruptible(&priv->read_wait);
-		}
-		bcm477x_tl_tap_rx(priv, &priv->rx_buf[BCM477X_SSI_HDR_LEN],
-				  got);
-	}
+	if (got)
+		bcm477x_rx_deliver(priv, &priv->rx_buf[BCM477X_SSI_HDR_LEN],
+				   got);
 
 	return got;
 }
@@ -483,7 +502,7 @@ static ssize_t bcm477x_ssi_tx_chunk_locked(struct bcm477x_ssi *priv,
 		size_t remain = len - offset;
 		size_t frame_len = BCM477X_SSI_HDR_LEN + remain +
 				   BCM477X_SSI_FC_LEN;
-		size_t accepted;
+		size_t accepted, nread, rx_got;
 		int ret;
 
 		priv->tx_buf[0] = BCM477X_SSI_CMD_TX;
@@ -506,6 +525,25 @@ static ssize_t bcm477x_ssi_tx_chunk_locked(struct bcm477x_ssi *priv,
 					     accepted, remain);
 			return -EIO;
 		}
+
+		/*
+		 * BCM477X_SSI_CMD_TX sets SSI_MODE_FULL_DUPLEX (0x40), so the
+		 * hub simultaneously shifts pending RX data on MISO during the
+		 * TX payload clocks (header rx_buf[1..2] = Nread, followed by
+		 * min(Nread, remain) bytes before the 2-byte FC trailer).
+		 */
+		nread = priv->rx_buf[1] | ((size_t)priv->rx_buf[2] << 8);
+		if (nread > BCM477X_SSI_MAX_PAYLOAD) {
+			dev_warn_ratelimited(&priv->spi->dev,
+					     "SSI full-duplex RX length overflow (%zu > %d)\n",
+					     nread, BCM477X_SSI_MAX_PAYLOAD);
+			nread = BCM477X_SSI_MAX_PAYLOAD;
+		}
+		rx_got = min(nread, remain);
+		if (rx_got)
+			bcm477x_rx_deliver(priv,
+					   &priv->rx_buf[BCM477X_SSI_HDR_LEN],
+					   rx_got);
 
 		if (accepted == 0) {
 			if (++retries > BCM477X_TX_FC_RETRIES)
