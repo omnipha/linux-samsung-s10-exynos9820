@@ -1,6 +1,6 @@
 # Linux 7.3 rebase
 
-Status: inventory (`#350`), `v7.3.8` commit classification (`#351`), `v7.3.8` replay (`#352`), `beyond2lte` measurement (`#353` + `#359`–`#363`), and promotion to `main` (`#355`) completed; `beyond1lte` hardware verification (`#354`) remains open pending physical `SM-G973F` device access. The previous `7.2-rc2` baseline is preserved on branch `main-7.2`.
+Status: inventory (`#350`), `v7.3.8` commit classification (`#351`), `v7.3.8` replay (`#352`), `beyond2lte` measurement (`#353` + `#359`–`#364`), and promotion to `main` (`#355`) completed; `beyond1lte` hardware verification (`#354`) remains open pending physical `SM-G973F` device access. The previous `7.2-rc2` baseline is preserved on branch `main-7.2`.
 
 ## Measured baseline
 
@@ -948,7 +948,7 @@ Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=de
   - **Modem**: `s10-cp-bringup` and `ModemManager` `active`; `mmcli -L` lists `/org/freedesktop/ModemManager1/Modem/0 [Samsung] SM-G975F`.
   - **Kernel & panel errors**: `dmesg -l err,crit,alert,emerg` count `0` across boot and all subsystem tests (`0` Oops/panic/DECON/panel wake errors).
 
-### Post-replay follow-up fixes on `rebase-7.3.8` (`#359`, `#360`, `#361`, `#362`, `brcmfmac` AP/STA)
+### Post-replay follow-up fixes on `rebase-7.3.8` / `main` (`#359`–`#364`)
 - **`#359` (`7.3.8-g67db2e5377b1`, merged at `6e417a0dbacae`)**:
   - `drm/tiny: exynos9820-decon`: added `drm_plane_create_blend_mode_property(&priv->pipe.plane, BIT(DRM_MODE_BLEND_PIXEL_NONE) | BIT(DRM_MODE_BLEND_PREMULTI))` (`0` Linux 7.3 `[PLANE:36:plane-0] ... blend mode not setup` warnings).
   - `wifi: brcmfmac`: completed active escan cleanly on firmware-initiated `BRCMF_E_STATUS_ABORT` (`0` `brcmf_escan_timeout` errors across `nmcli dev wifi list --rescan yes` and `iw dev wlp1s0 scan`).
@@ -962,6 +962,10 @@ Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=de
 - **`wifi: brcmfmac` AP-to-STA teardown & unmapped IF events (`7.3.8-g5826b91b0643`, commit `5826b91b06437`)**:
   - Moved `brcmf_vif_clear_mgmt_ies(ifp->vif)` before `BRCMF_C_SET_SSID` / `BRCMF_C_DOWN` / `BRCMF_C_SET_AP 0` in `brcmf_cfg80211_stop_ap()` (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c`), downgraded expected `BRCMF_SCAN_STATUS_SUPPRESS` `-EAGAIN` logs to `brcmf_dbg(SCAN, ...)`, and guarded `brcmf_fweh_call_event_handler()` with `if (ifp)` in `brcmf_fweh_handle_if_event()` (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.c`).
   - Measured on `mb007` (`7.3.8-g5826b91b0643`): `Phosh Hotspot` (`STA -> AP -> STA`) activated `wlp1s0` `type AP` (`channel 11`, `10.42.0.1/24`, `table ip nm-shared-wlp1s0` `masquerade`), restored STA `type managed` (`channel 13`), `nmcli dev wifi list --rescan yes` (`52` lines) & `iw dev wlp1s0 scan` (`57` BSSs), `ping -c 4 1.1.1.1` (`0%` loss), and `dmesg -l err,crit,alert,emerg` remained completely empty (`0` `no interface object`, `0` `vndr ie set error : -52`, `0` `Scanning suppressed` errors).
+- **`media: s5p-mfc` VP8/HEVC header & encoder buffer fixes (`#364`, `7.3.8-g2dacf38ad443`, merged at `41675be1f830`)**:
+  - Disabled firmware IVF header insertion on VP8 encode (`S5P_FIMV_E_VP8_OPT_IVF_HEADER_DISABLE_V7`), dropped stale `head_processed = 1` on VP8 decode, skipped completing 0-byte capture buffers in `enc_post_seq_start()` when `strm_size == 0` under `V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE`, consumed header buffers on `HEVC_DEC` / `MPEG4_DEC` `SEQ_START`, and enforced a minimum encoder capture buffer size.
+  - Measured on `mb007` (`7.3.8-g2dacf38ad443`, promoted to `/boot/loader/entries/debian-s10.conf`): `s10-mfc-test` passed `10/10` (including `VP8 320x240` `4/4`), GStreamer `v4l2vp8enc ! v4l2vp8dec ! fakesink`, `v4l2h264enc ! h264parse ! v4l2h264dec ! fakesink`, and `pipewiresrc ! videoconvert ! v4l2vp8enc ! webmmux` + `matroskademux ! v4l2vp8dec ! fakesink` passed, `showtime` (`48.1-1`) played both `.webm` (`v4l2vp8dec`) and `.mkv` (`v4l2h264dec`) cleanly, and `Snapshot` (`48.0.1`) recorded a `91K` `.webm` video (decoded back via `v4l2vp8dec` and played in `showtime`) with `0` `s5p_mfc_handle_error: 00000022` and `0` `dmesg -l err,crit,alert,emerg` entries.
+  - `#44` `182.5 s` combined load soak on `7.3.8-g2dacf38ad443`: `8/8` pinned CPU+RAM workers (`89,600` `zlib`+`sha256` iterations, `0` errors), `2/2` `ext4`+`tmpfs` `fsync` workers (`3,513` cycles, `sda_writes=+40,602`, `+14,277.2 MiB`), `25/25` `Mali-G76 (Panfrost)` probes, `25/25` `s10-mfc-test` (`250` pipelines), and `25/25` `s10-smfc-test` JPEG runs passed with `new_dmesg=0`, `errs=0`, and `tz0_5=[29.5, 72.0, 69.0, 69.0, 67.0, 69.0] °C`.
 
 ### Shared-change check for beyond1lte (#354)
 - `exynos9820-beyond1lte.dtb` (`67,041` B) built cleanly (`0` errors/warnings) from the same `v7.3.8` rebased tree; `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`, `drivers/video/backlight/s6e3ha9_beyond1_bl.c`, and `Documentation/beyond1lte/` have zero diff against `main-7.2` (`exynos9820.dtsi` `ap2apm_mailbox` -> `samsung,exynos850-mbox` is the sole shared DT change, and `brcmfmac` AP/STA teardown fixes in `#363` are shared driver code).
