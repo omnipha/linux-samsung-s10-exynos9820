@@ -41,6 +41,7 @@
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_blend.h>
 #include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_debugfs.h>
@@ -1158,6 +1159,12 @@ static int s10_decon_probe(struct platform_device *pdev)
 					   s10_decon_formats,
 					   ARRAY_SIZE(s10_decon_formats),
 					   NULL, &priv->connector);
+	if (ret)
+		return ret;
+
+	ret = drm_plane_create_blend_mode_property(&priv->pipe.plane,
+						   BIT(DRM_MODE_BLEND_PIXEL_NONE) |
+						   BIT(DRM_MODE_BLEND_PREMULTI));
 	if (ret)
 		return ret;
 
