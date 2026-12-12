@@ -139,9 +139,13 @@ static int s3fwrn5_nci_post_setup(struct nci_dev *ndev)
 		 */
 		s3fwrn5_set_wake(info, true);
 		ret = s3fwrn5_nci_rf_configure(info, "sec_s3fwrn5_rfreg.bin");
-		if (ret < 0)
-			dev_info(&info->ndev->nfc_dev->dev,
-				 "RF configuration not applied (%d)\n", ret);
+		if (ret == -ENOENT)
+			return 0;
+		if (ret < 0) {
+			dev_err(&info->ndev->nfc_dev->dev,
+				"RF configuration failed (%d)\n", ret);
+			return ret;
+		}
 		return 0;
 	}
 
