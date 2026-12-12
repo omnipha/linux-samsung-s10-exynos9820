@@ -515,6 +515,8 @@ static void exynos5_i2c_reset(struct exynos5_i2c *i2c)
 	exynos5_hsi2c_clock_setup(i2c);
 	/* Initialize the configure registers */
 	exynos5_i2c_init(i2c);
+	writel(0, i2c->regs + HSI2C_INT_ENABLE);
+	exynos5_i2c_clr_pend_irq(i2c);
 }
 
 /*
@@ -531,12 +533,19 @@ static irqreturn_t exynos5_i2c_irq(int irqno, void *dev_id)
 	unsigned char byte;
 	int len = 0;
 
-	i2c->state = -EINVAL;
-
 	spin_lock(&i2c->lock);
 
 	int_status = readl(i2c->regs + HSI2C_INT_STATUS);
 	writel(int_status, i2c->regs + HSI2C_INT_STATUS);
+
+	if (!i2c->msg) {
+		writel(0, i2c->regs + HSI2C_INT_ENABLE);
+		exynos5_i2c_clr_pend_irq(i2c);
+		spin_unlock(&i2c->lock);
+		return int_status ? IRQ_HANDLED : IRQ_NONE;
+	}
+
+	i2c->state = -EINVAL;
 
 	/* handle interrupt related to the transfer status */
 	switch (i2c->variant->hw) {
@@ -600,7 +609,8 @@ static irqreturn_t exynos5_i2c_irq(int irqno, void *dev_id)
 			(HSI2C_INT_TRAILING | HSI2C_INT_RX_ALMOSTFULL))) {
 		fifo_status = readl(i2c->regs + HSI2C_FIFO_STATUS);
 		fifo_level = HSI2C_RX_FIFO_LVL(fifo_status);
-		len = min(fifo_level, i2c->msg->len - i2c->msg_ptr);
+		len = (i2c->msg_ptr < i2c->msg->len) ?
+			min(fifo_level, i2c->msg->len - i2c->msg_ptr) : 0;
 
 		while (len > 0) {
 			byte = (unsigned char)
@@ -609,17 +619,21 @@ static irqreturn_t exynos5_i2c_irq(int irqno, void *dev_id)
 			len--;
 		}
 		i2c->state = 0;
-	} else if (int_status & HSI2C_INT_TX_ALMOSTEMPTY) {
+	} else if (!(i2c->msg->flags & I2C_M_RD) &&
+		   (int_status & HSI2C_INT_TX_ALMOSTEMPTY)) {
 		fifo_status = readl(i2c->regs + HSI2C_FIFO_STATUS);
 		fifo_level = HSI2C_TX_FIFO_LVL(fifo_status);
 
-		len = i2c->variant->fifo_depth - fifo_level;
-		if (len > (i2c->msg->len - i2c->msg_ptr)) {
+		len = (fifo_level < i2c->variant->fifo_depth) ?
+			(i2c->variant->fifo_depth - fifo_level) : 0;
+		if (i2c->msg_ptr >= i2c->msg->len ||
+		    len > (i2c->msg->len - i2c->msg_ptr)) {
 			u32 int_en = readl(i2c->regs + HSI2C_INT_ENABLE);
 
 			int_en &= ~HSI2C_INT_TX_ALMOSTEMPTY_EN;
 			writel(int_en, i2c->regs + HSI2C_INT_ENABLE);
-			len = i2c->msg->len - i2c->msg_ptr;
+			len = (i2c->msg_ptr < i2c->msg->len) ?
+				(i2c->msg->len - i2c->msg_ptr) : 0;
 		}
 
 		while (len > 0) {
@@ -816,12 +830,16 @@ static bool exynos5_i2c_poll_irqs_timeout(struct exynos5_i2c *i2c,
 static int exynos5_i2c_xfer_msg(struct exynos5_i2c *i2c,
 			      struct i2c_msg *msgs, int stop)
 {
+	unsigned long flags;
 	unsigned long time_left;
 	int ret;
 
+	spin_lock_irqsave(&i2c->lock, flags);
 	i2c->msg = msgs;
 	i2c->msg_ptr = 0;
 	i2c->trans_done = 0;
+	i2c->state = 0;
+	spin_unlock_irqrestore(&i2c->lock, flags);
 
 	reinit_completion(&i2c->msg_complete);
 
@@ -834,10 +852,19 @@ static int exynos5_i2c_xfer_msg(struct exynos5_i2c *i2c,
 		time_left = exynos5_i2c_poll_irqs_timeout(i2c,
 							  EXYNOS5_I2C_TIMEOUT);
 
-	if (time_left == 0)
+	spin_lock_irqsave(&i2c->lock, flags);
+	if (time_left == 0) {
 		ret = -ETIMEDOUT;
-	else
+		writel(0, i2c->regs + HSI2C_INT_ENABLE);
+		exynos5_i2c_clr_pend_irq(i2c);
+	} else {
 		ret = i2c->state;
+	}
+	i2c->msg = NULL;
+	spin_unlock_irqrestore(&i2c->lock, flags);
+
+	if (time_left == 0 && !i2c->atomic)
+		synchronize_irq(i2c->irq);
 
 	/*
 	 * If this is the last message to be transferred (stop == 1)
