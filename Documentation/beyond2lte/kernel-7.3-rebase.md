@@ -1,6 +1,6 @@
 # Linux 7.3 rebase
 
-Status: inventory (`#350`), `v7.3.8` commit classification (`#351`), `v7.3.8` replay (`#352`), and `beyond2lte` one-shot boot/measurement (`#353`) completed; `beyond1lte` verification (`#354`) pending hardware access (`SM-G973F`). `main` stays on Linux `7.2-rc2` until `#354` and `#355` complete.
+Status: inventory (`#350`), `v7.3.8` commit classification (`#351`), `v7.3.8` replay (`#352`), `beyond2lte` measurement (`#353` + `#359`–`#363`), and promotion to `main` (`#355`) completed; `beyond1lte` hardware verification (`#354`) remains open pending physical `SM-G973F` device access. The previous `7.2-rc2` baseline is preserved on branch `main-7.2`.
 
 ## Measured baseline
 
@@ -28,8 +28,8 @@ gh api repos/omnipha/linux-samsung-s10-exynos9820/compare/8cdeaa50eae8dad3488551
 | Drop upstream duplicates | #351 | all S10 | Done |
 | Replay onto v7.3.8 | #352 | all S10 | Done (`rebase-7.3.8`) |
 | Boot and measure | #353 | beyond2lte | Done (`7.3.8-00388-g76cb3ec3fd29`) |
-| Verify shared result | #354 | beyond1lte | Pending (DTB built; hardware unavailable) |
-| Promote and document rollback | #355 | all S10 | Pending (`#354`) |
+| Verify shared result | #354 | beyond1lte | Open (DTB built; hardware unavailable) |
+| Promote and document rollback | #355 | all S10 | Done (`main` -> `v7.3.8`, rollback `main-7.2`) |
 
 ## Rules
 
@@ -964,5 +964,10 @@ Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=de
   - Measured on `mb007` (`7.3.8-g5826b91b0643`): `Phosh Hotspot` (`STA -> AP -> STA`) activated `wlp1s0` `type AP` (`channel 11`, `10.42.0.1/24`, `table ip nm-shared-wlp1s0` `masquerade`), restored STA `type managed` (`channel 13`), `nmcli dev wifi list --rescan yes` (`52` lines) & `iw dev wlp1s0 scan` (`57` BSSs), `ping -c 4 1.1.1.1` (`0%` loss), and `dmesg -l err,crit,alert,emerg` remained completely empty (`0` `no interface object`, `0` `vndr ie set error : -52`, `0` `Scanning suppressed` errors).
 
 ### Shared-change check for beyond1lte (#354)
-- `exynos9820-beyond1lte.dtb` (`67,041` B) built cleanly (`0` errors/warnings) from the same `v7.3.8` rebased tree; `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`, `drivers/video/backlight/s6e3ha9_beyond1_bl.c`, and `Documentation/beyond1lte/` have zero diff against `origin/main` (`exynos9820.dtsi` `ap2apm_mailbox` -> `samsung,exynos850-mbox` is the sole shared DT change).
+- `exynos9820-beyond1lte.dtb` (`67,041` B) built cleanly (`0` errors/warnings) from the same `v7.3.8` rebased tree; `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`, `drivers/video/backlight/s6e3ha9_beyond1_bl.c`, and `Documentation/beyond1lte/` have zero diff against `main-7.2` (`exynos9820.dtsi` `ap2apm_mailbox` -> `samsung,exynos850-mbox` is the sole shared DT change, and `brcmfmac` AP/STA teardown fixes in `#363` are shared driver code).
 - Physical hardware boot/measurement on Galaxy S10 (`SM-G973F`, `beyond1lte`) is blocked because no `beyond1lte` device is attached or accessible from this build/test host (`mb007` is `beyond2lte`).
+
+### Promotion and rollback (#355)
+- Preserved the previous Linux `7.2-rc2` `main` tip (`3f011ec44fdc80`, on top of `5c6bea654866` `media: s5p-mfc` `#349`) as branch `main-7.2`.
+- Promoted `rebase-7.3.8` to `main` through PR `#358` (no force-push) after verifying `7.3.8-g709a3e1ee503` and `7.3.8-g5826b91b0643` on `mb007` (`beyond2lte`).
+- Updated `mb007` `/boot/loader/entries/debian-s10.conf` to measured `7.3.8-g5826b91b0643`, retained `/boot/loader/entries/debian-s10-prev-fa6dfc041760.conf` (`7.2.0-rc2-gfa6dfc041760`) as the rollback boot entry, and left `safemode.conf` untouched.
