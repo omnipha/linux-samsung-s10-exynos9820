@@ -746,6 +746,98 @@ class TestS10BtHealth(unittest.TestCase):
             ).returncode
             self.assertEqual(rc4, 0)
 
+    def test_busctl_backend_queries_adapter_getall_even_when_getmanagedobjects_json_fails(self):
+        """Regression: BLE ManufacturerData (a{qv}) breaks GetManagedObjects --json=short."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = self._write_target(tmpdir, self.GLOBAL_ADDR_1)
+            state_file = os.path.join(tmpdir, "state.json")
+            fake_busctl = os.path.join(tmpdir, "busctl")
+            adapter_props = {
+                "Address": {"type": "s", "data": self.GLOBAL_ADDR_1},
+                "AddressType": {"type": "s", "data": "public"},
+                "Powered": {"type": "b", "data": True},
+                "PowerState": {"type": "s", "data": "on"},
+                "Pairable": {"type": "b", "data": False},
+            }
+            with open(fake_busctl, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    f"PROPS = json.loads({json.dumps(adapter_props)!r})\n"
+                    "if 'GetManagedObjects' in args:\n"
+                    "    sys.stderr.write('Failed to create new json object: Invalid argument\\n')\n"
+                    "    sys.exit(1)\n"
+                    "if 'GetAll' in args and '/org/bluez/hci0' in args:\n"
+                    "    sys.stdout.write(json.dumps({'type': 'a{sv}', 'data': [PROPS]}))\n"
+                    "    sys.exit(0)\n"
+                    "if 'tree' in args:\n"
+                    "    sys.stdout.write('/\\n/org\\n/org/bluez\\n/org/bluez/hci0\\n/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF\\n')\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write('unknown call\\n')\n"
+                    "sys.exit(1)\n"
+                )
+            os.chmod(fake_busctl, os.stat(fake_busctl).st_mode | stat.S_IXUSR)
+
+            be = mod.BusctlReadOnlyBluezBackend(busctl_bin=fake_busctl)
+            rc, out, err = self._run(
+                ["--bdaddr-file", target, "--state-file", state_file],
+                be,
+            )
+            self.assertEqual(rc, mod.EXIT_HEALTHY, msg=out + err)
+            self.assertIn("adapter_present=yes", out)
+            self.assertIn("status=healthy", out)
+            self._assert_redacted(out + err, self.GLOBAL_ADDR_1)
+
+            # Direct get_managed_objects() fallback also succeeds without dev_* a{qv}
+            objs = be.get_managed_objects()
+            self.assertIn("/org/bluez/hci0", objs)
+            self.assertEqual(objs["/org/bluez/hci0"][mod.BLUEZ_ADAPTER_IFACE]["Powered"], True)
+
+    def test_busctl_backend_missing_adapter_vs_bluez_down(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = self._write_target(tmpdir, self.GLOBAL_ADDR_1)
+            state_file = os.path.join(tmpdir, "state.json")
+            fake_busctl = os.path.join(tmpdir, "busctl")
+            with open(fake_busctl, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "#!/usr/bin/env python3\n"
+                    "import os, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "mode = os.environ.get('FAKE_BLUEZ_MODE', 'no-adapter')\n"
+                    "if 'GetAll' in args:\n"
+                    "    sys.stderr.write('Call failed: Method \"GetAll\" with signature \"s\" on interface \"org.freedesktop.DBus.Properties\" doesn\\'t exist\\n')\n"
+                    "    sys.exit(1)\n"
+                    "if 'tree' in args:\n"
+                    "    if mode == 'no-adapter':\n"
+                    "        sys.stdout.write('/\\n/org\\n/org/bluez\\n')\n"
+                    "        sys.exit(0)\n"
+                    "    sys.stderr.write('Call failed: Could not activate remote peer\\n')\n"
+                    "    sys.exit(1)\n"
+                    "sys.exit(1)\n"
+                )
+            os.chmod(fake_busctl, os.stat(fake_busctl).st_mode | stat.S_IXUSR)
+
+            be = mod.BusctlReadOnlyBluezBackend(busctl_bin=fake_busctl)
+            os.environ["FAKE_BLUEZ_MODE"] = "no-adapter"
+            try:
+                rc_missing, out_missing, _ = self._run(
+                    ["--bdaddr-file", target, "--state-file", state_file],
+                    be,
+                )
+                self.assertEqual(rc_missing, mod.EXIT_NO_ADAPTER)
+                self.assertIn("status=no-adapter", out_missing)
+
+                os.environ["FAKE_BLUEZ_MODE"] = "down"
+                rc_down, out_down, _ = self._run(
+                    ["--bdaddr-file", target, "--state-file", state_file],
+                    be,
+                )
+                self.assertEqual(rc_down, mod.EXIT_UNUSABLE)
+                self.assertIn("bluez-dbus-error(", out_down)
+            finally:
+                os.environ.pop("FAKE_BLUEZ_MODE", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
