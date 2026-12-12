@@ -948,7 +948,7 @@ Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=de
   - **Modem**: `s10-cp-bringup` and `ModemManager` `active`; `mmcli -L` lists `/org/freedesktop/ModemManager1/Modem/0 [Samsung] SM-G975F`.
   - **Kernel & panel errors**: `dmesg -l err,crit,alert,emerg` count `0` across boot and all subsystem tests (`0` Oops/panic/DECON/panel wake errors).
 
-### Post-replay follow-up fixes on `rebase-7.3.8` (`#359`, `#360`, `#361`, `CRYPTO_ZSTD`/`USB_NET_RNDIS_HOST`)
+### Post-replay follow-up fixes on `rebase-7.3.8` (`#359`, `#360`, `#361`, `#362`, `brcmfmac` AP/STA)
 - **`#359` (`7.3.8-g67db2e5377b1`, merged at `6e417a0dbacae`)**:
   - `drm/tiny: exynos9820-decon`: added `drm_plane_create_blend_mode_property(&priv->pipe.plane, BIT(DRM_MODE_BLEND_PIXEL_NONE) | BIT(DRM_MODE_BLEND_PREMULTI))` (`0` Linux 7.3 `[PLANE:36:plane-0] ... blend mode not setup` warnings).
   - `wifi: brcmfmac`: completed active escan cleanly on firmware-initiated `BRCMF_E_STATUS_ABORT` (`0` `brcmf_escan_timeout` errors across `nmcli dev wifi list --rescan yes` and `iw dev wlp1s0 scan`).
@@ -957,8 +957,11 @@ Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=de
   - `arm64: defconfig: beyond2lte`: enabled `CONFIG_NF_TABLES_NETDEV=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_REDIR=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_COMPAT=y` (NetworkManager `ipv4.method=shared` `nft` NAT/masquerade rules loaded cleanly) and `CONFIG_DMABUF_HEAPS=y`, `CONFIG_DMABUF_HEAPS_SYSTEM=y`, `CONFIG_DMABUF_HEAPS_CMA=y` (non-seat `video` group `libcamera` SoftISP `/dev/dma_heap/system` capture at `30.10 fps` with `0` `DmaBufAllocator` errors).
 - **`#361` (`7.3.8-g3c7ceafd1ee7`, merged at `cb2f7946f92fd`)**:
   - Enabled `CONFIG_NF_CONNTRACK_SIP=y` (auto-selecting `CONFIG_NF_NAT_SIP=y`, listed in `modules.builtin`) in `beyond2lte_defconfig`; verified on `mb007` with NetworkManager `ipv4.method=shared` on a temporary `veth` pair (`table ip nm-shared-veth-nm-a` `nat_postrouting` + `masquerade` loaded, `0` `nf_nat_sip` / `modprobe` / `firewall: nft` errors in `journalctl -u NetworkManager`).
-- **`CONFIG_CRYPTO_ZSTD` / `CONFIG_USB_NET_RNDIS_HOST` (`7.3.8-g709a3e1ee503`)**:
+- **`CONFIG_CRYPTO_ZSTD` / `CONFIG_USB_NET_RNDIS_HOST` (`#362`, `7.3.8-g709a3e1ee503`, merged at `c696f786ec0c2`)**:
   - Enabled `CONFIG_CRYPTO_ZSTD=y` and `CONFIG_USB_NET_RNDIS_HOST=y` (both built-in in `modules.builtin`: `kernel/crypto/zstd.ko`, `kernel/drivers/net/usb/rndis_host.ko`) in `beyond2lte_defconfig`; verified cold-boot `/dev/zram0` `zstd` swap (`4194300` KiB, `0` `modprobe "crypto-zstd" failed` or `dev-zram0.swap` errors) and `modprobe -v crypto-zstd` / `rndis_host` exit `0` with `dmesg -l err,crit,alert,emerg` empty.
+- **`wifi: brcmfmac` AP-to-STA teardown & unmapped IF events (`7.3.8-g5826b91b0643`, commit `5826b91b06437`)**:
+  - Moved `brcmf_vif_clear_mgmt_ies(ifp->vif)` before `BRCMF_C_SET_SSID` / `BRCMF_C_DOWN` / `BRCMF_C_SET_AP 0` in `brcmf_cfg80211_stop_ap()` (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c`), downgraded expected `BRCMF_SCAN_STATUS_SUPPRESS` `-EAGAIN` logs to `brcmf_dbg(SCAN, ...)`, and guarded `brcmf_fweh_call_event_handler()` with `if (ifp)` in `brcmf_fweh_handle_if_event()` (`drivers/net/wireless/broadcom/brcm80211/brcmfmac/fweh.c`).
+  - Measured on `mb007` (`7.3.8-g5826b91b0643`): `Phosh Hotspot` (`STA -> AP -> STA`) activated `wlp1s0` `type AP` (`channel 11`, `10.42.0.1/24`, `table ip nm-shared-wlp1s0` `masquerade`), restored STA `type managed` (`channel 13`), `nmcli dev wifi list --rescan yes` (`52` lines) & `iw dev wlp1s0 scan` (`57` BSSs), `ping -c 4 1.1.1.1` (`0%` loss), and `dmesg -l err,crit,alert,emerg` remained completely empty (`0` `no interface object`, `0` `vndr ie set error : -52`, `0` `Scanning suppressed` errors).
 
 ### Shared-change check for beyond1lte (#354)
 - `exynos9820-beyond1lte.dtb` (`67,041` B) built cleanly (`0` errors/warnings) from the same `v7.3.8` rebased tree; `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`, `drivers/video/backlight/s6e3ha9_beyond1_bl.c`, and `Documentation/beyond1lte/` have zero diff against `origin/main` (`exynos9820.dtsi` `ap2apm_mailbox` -> `samsung,exynos850-mbox` is the sole shared DT change).
