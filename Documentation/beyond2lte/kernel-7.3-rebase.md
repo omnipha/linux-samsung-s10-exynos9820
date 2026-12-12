@@ -948,6 +948,16 @@ Measured on `mb007` (`SM-G975F`, `beyond2lte`) booted via `LoaderEntryOneShot=de
   - **Modem**: `s10-cp-bringup` and `ModemManager` `active`; `mmcli -L` lists `/org/freedesktop/ModemManager1/Modem/0 [Samsung] SM-G975F`.
   - **Kernel & panel errors**: `dmesg -l err,crit,alert,emerg` count `0` across boot and all subsystem tests (`0` Oops/panic/DECON/panel wake errors).
 
+### Post-replay follow-up fixes on `rebase-7.3.8` (`#359`, `#360`, `NF_CONNTRACK_SIP`/`NF_NAT_SIP`)
+- **`#359` (`7.3.8-g67db2e5377b1`, merged at `6e417a0dbacae`)**:
+  - `drm/tiny: exynos9820-decon`: added `drm_plane_create_blend_mode_property(&priv->pipe.plane, BIT(DRM_MODE_BLEND_PIXEL_NONE) | BIT(DRM_MODE_BLEND_PREMULTI))` (`0` Linux 7.3 `[PLANE:36:plane-0] ... blend mode not setup` warnings).
+  - `wifi: brcmfmac`: completed active escan cleanly on firmware-initiated `BRCMF_E_STATUS_ABORT` (`0` `brcmf_escan_timeout` errors across `nmcli dev wifi list --rescan yes` and `iw dev wlp1s0 scan`).
+  - `tools/s10-modem/boot/s10-cp-boot.c`: stripped trailing whitespace before empty-write check (`0` `s10cp: '' -> -22` boot errors) and moved runtime `irq`/`ul` logs to `pr_debug` (`0` `s10cp: 'irq 0x81' -> 0` `dmesg` spam lines).
+- **`#360` (`7.3.8-g1c218e6a44d9`, merged at `aea925228a407`)**:
+  - `arm64: defconfig: beyond2lte`: enabled `CONFIG_NF_TABLES_NETDEV=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_REDIR=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_COMPAT=y` (NetworkManager `ipv4.method=shared` `nft` NAT/masquerade rules loaded cleanly) and `CONFIG_DMABUF_HEAPS=y`, `CONFIG_DMABUF_HEAPS_SYSTEM=y`, `CONFIG_DMABUF_HEAPS_CMA=y` (non-seat `video` group `libcamera` SoftISP `/dev/dma_heap/system` capture at `30.10 fps` with `0` `DmaBufAllocator` errors).
+- **`CONFIG_NF_CONNTRACK_SIP` / `CONFIG_NF_NAT_SIP` (`7.3.8-g3c7ceafd1ee7`)**:
+  - Enabled `CONFIG_NF_CONNTRACK_SIP=y` (auto-selecting `CONFIG_NF_NAT_SIP=y`, listed in `modules.builtin`) in `beyond2lte_defconfig`; verified on `mb007` with NetworkManager `ipv4.method=shared` on a temporary `veth` pair (`table ip nm-shared-veth-nm-a` `nat_postrouting` + `masquerade` loaded, `0` `nf_nat_sip` / `modprobe` / `firewall: nft` errors in `journalctl -u NetworkManager`).
+
 ### Shared-change check for beyond1lte (#354)
 - `exynos9820-beyond1lte.dtb` (`67,041` B) built cleanly (`0` errors/warnings) from the same `v7.3.8` rebased tree; `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts`, `drivers/video/backlight/s6e3ha9_beyond1_bl.c`, and `Documentation/beyond1lte/` have zero diff against `origin/main` (`exynos9820.dtsi` `ap2apm_mailbox` -> `samsung,exynos850-mbox` is the sole shared DT change).
 - Physical hardware boot/measurement on Galaxy S10 (`SM-G973F`, `beyond1lte`) is blocked because no `beyond1lte` device is attached or accessible from this build/test host (`mb007` is `beyond2lte`).
