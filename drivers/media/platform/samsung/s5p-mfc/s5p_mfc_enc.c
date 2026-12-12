@@ -1167,16 +1167,25 @@ static int enc_post_seq_start(struct s5p_mfc_ctx *ctx)
 
 	if (p->seq_hdr_mode == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE) {
 		if (!list_empty(&ctx->dst_queue)) {
-			dst_mb = list_entry(ctx->dst_queue.next,
-					struct s5p_mfc_buf, list);
-			list_del(&dst_mb->list);
-			ctx->dst_queue_cnt--;
-			dst_mb->b->field = V4L2_FIELD_NONE;
-			vb2_set_plane_payload(&dst_mb->b->vb2_buf, 0,
-				s5p_mfc_hw_call(dev->mfc_ops, get_enc_strm_size,
-						dev));
-			vb2_buffer_done(&dst_mb->b->vb2_buf,
-					VB2_BUF_STATE_DONE);
+			unsigned int strm_size;
+
+			strm_size = s5p_mfc_hw_call(dev->mfc_ops,
+						    get_enc_strm_size, dev);
+			/*
+			 * VP8 with IVF disabled produces no standalone sequence
+			 * header (strm_size == 0); keep dst_mb queued for frame 0.
+			 */
+			if (strm_size > 0) {
+				dst_mb = list_entry(ctx->dst_queue.next,
+						struct s5p_mfc_buf, list);
+				list_del(&dst_mb->list);
+				ctx->dst_queue_cnt--;
+				dst_mb->b->field = V4L2_FIELD_NONE;
+				vb2_set_plane_payload(&dst_mb->b->vb2_buf, 0,
+						      strm_size);
+				vb2_buffer_done(&dst_mb->b->vb2_buf,
+						VB2_BUF_STATE_DONE);
+			}
 		}
 	}
 
@@ -1442,11 +1451,27 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	return 0;
 }
 
+static u32 s5p_mfc_enc_min_dst_size(const struct s5p_mfc_ctx *ctx,
+				    const struct v4l2_pix_format_mplane *pix_mp)
+{
+	u32 w = pix_mp->width ? pix_mp->width : ctx->img_width;
+	u32 h = pix_mp->height ? pix_mp->height : ctx->img_height;
+	u64 frame_sz;
+
+	if (!w || !h)
+		return SZ_2M;
+
+	frame_sz = ALIGN((u64)w * h * 2, SZ_4K);
+	return clamp_t(u64, frame_sz, SZ_2M, SZ_4M);
+}
+
 static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
+	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
 	struct s5p_mfc_dev *dev = video_drvdata(file);
 	const struct s5p_mfc_fmt *fmt;
 	struct v4l2_pix_format_mplane *pix_fmt_mp = &f->fmt.pix_mp;
+	u32 min_sz;
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		fmt = find_format(f, MFC_FMT_ENC);
@@ -1461,6 +1486,10 @@ static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 
 		pix_fmt_mp->field = V4L2_FIELD_NONE;
 		pix_fmt_mp->num_planes = fmt->num_planes;
+		min_sz = s5p_mfc_enc_min_dst_size(ctx, pix_fmt_mp);
+		pix_fmt_mp->plane_fmt[0].sizeimage =
+			clamp_t(u32, ALIGN(pix_fmt_mp->plane_fmt[0].sizeimage, SZ_4K),
+				min_sz, SZ_16M);
 		pix_fmt_mp->plane_fmt[0].bytesperline =
 			pix_fmt_mp->plane_fmt[0].sizeimage;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
@@ -1536,6 +1565,9 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 
 		ctx->src_bufs_cnt = 0;
 		ctx->output_state = QUEUE_FREE;
+		if (ctx->capture_state == QUEUE_FREE)
+			ctx->enc_dst_buf_size = max_t(size_t, ctx->enc_dst_buf_size,
+						      s5p_mfc_enc_min_dst_size(ctx, pix_fmt_mp));
 	} else {
 		mfc_err("invalid buf type\n");
 		ret = -EINVAL;
@@ -2790,4 +2822,5 @@ void s5p_mfc_enc_init(struct s5p_mfc_ctx *ctx)
 	ctx->src_fmt = find_format(&f, MFC_FMT_RAW);
 	f.fmt.pix_mp.pixelformat = DEF_DST_FMT_ENC;
 	ctx->dst_fmt = find_format(&f, MFC_FMT_ENC);
+	ctx->enc_dst_buf_size = SZ_2M;
 }
