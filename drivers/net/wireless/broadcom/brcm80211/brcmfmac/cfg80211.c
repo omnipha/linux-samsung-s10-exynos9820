@@ -3652,7 +3652,9 @@ brcmf_cfg80211_escan_handler(struct brcmf_if *ifp,
 
 	status = e->status;
 
-	if (status == BRCMF_E_STATUS_ABORT)
+	if (status == BRCMF_E_STATUS_ABORT &&
+	    (!test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status) ||
+	     test_bit(BRCMF_SCAN_STATUS_ABORT, &cfg->scan_status)))
 		goto exit;
 
 	if (!test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status)) {
