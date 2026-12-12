@@ -372,6 +372,34 @@ def parse_managed_objects(payload: Any) -> Dict[str, Dict[str, Dict[str, Any]]]:
     return objects
 
 
+def parse_properties_map(payload: Any) -> Dict[str, Any]:
+    """Normalize `busctl --json=short` `Properties.GetAll` output or a plain dict."""
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if isinstance(payload, dict) and "data" in payload and isinstance(payload["data"], list):
+        if not payload["data"]:
+            return {}
+        root = payload["data"][0]
+    elif isinstance(payload, dict):
+        root = payload
+    else:
+        raise ValueError("unexpected GetAll payload structure")
+    if not isinstance(root, dict):
+        raise ValueError("GetAll root must be a dict")
+    return {k: _unwrap_busctl_variant(v) for k, v in root.items()}
+
+
+def parse_single_property(payload: Any) -> Any:
+    """Normalize `busctl --json=short` `Properties.Get` output."""
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if isinstance(payload, dict) and "data" in payload and isinstance(payload["data"], list):
+        if not payload["data"]:
+            return None
+        return _unwrap_busctl_variant(payload["data"][0])
+    return _unwrap_busctl_variant(payload)
+
+
 class BluezBackend:
     """Abstract interface for BlueZ D-Bus queries and device operations."""
 
@@ -422,8 +450,76 @@ class BusctlBluezBackend(BluezBackend):
             )
         return cp
 
+    DEVICE_SAFE_PROPERTIES = (
+        "Adapter",
+        "Address",
+        "AddressType",
+        "Alias",
+        "Appearance",
+        "Bonded",
+        "Class",
+        "Connected",
+        "Icon",
+        "Name",
+        "Paired",
+        "ServicesResolved",
+        "Trusted",
+        "UUIDs",
+    )
+
+    @staticmethod
+    def _is_busctl_json_error(stderr: str) -> bool:
+        low = (stderr or "").lower()
+        return "failed to create new json object" in low or "invalid argument" in low
+
+    def _run_raw(self, args: List[str], timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+        cmd = [self.busctl_bin, "--system"] + args
+        try:
+            return subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout or self.timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(f"required D-Bus CLI '{self.busctl_bin}' not found") from exc
+
+    def _get_device_props_fallback(self, device_path: str) -> Optional[Dict[str, Any]]:
+        cp = self._run_raw([
+            "--json=short",
+            "call",
+            BLUEZ_BUS,
+            device_path,
+            "org.freedesktop.DBus.Properties",
+            "GetAll",
+            "s",
+            BLUEZ_DEVICE_IFACE,
+        ])
+        if cp.returncode == 0:
+            return parse_properties_map(cp.stdout)
+        if not self._is_busctl_json_error(cp.stderr):
+            return None
+
+        props: Dict[str, Any] = {}
+        for prop in self.DEVICE_SAFE_PROPERTIES:
+            prop_cp = self._run_raw([
+                "--json=short",
+                "call",
+                BLUEZ_BUS,
+                device_path,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                "ss",
+                BLUEZ_DEVICE_IFACE,
+                prop,
+            ])
+            if prop_cp.returncode == 0:
+                props[prop] = parse_single_property(prop_cp.stdout)
+        return props or None
+
     def get_managed_objects(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
-        cp = self._run([
+        cp = self._run_raw([
             "--json=short",
             "call",
             BLUEZ_BUS,
@@ -431,7 +527,38 @@ class BusctlBluezBackend(BluezBackend):
             DBUS_OBJECT_MANAGER_IFACE,
             "GetManagedObjects",
         ])
-        return parse_managed_objects(cp.stdout)
+        if cp.returncode == 0:
+            return parse_managed_objects(cp.stdout)
+        if not self._is_busctl_json_error(cp.stderr):
+            raise RuntimeError(
+                f"busctl command failed (rc={cp.returncode}): {redact_text(cp.stderr.strip())}"
+            )
+
+        tree_cp = self._run(["tree", "--list", BLUEZ_BUS])
+        objects: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for raw_path in tree_cp.stdout.splitlines():
+            path = raw_path.strip()
+            if not path.startswith("/org/bluez/") or path == "/org/bluez/test":
+                continue
+            rel = path[len("/org/bluez/"):]
+            if "/" not in rel:
+                adapter_cp = self._run_raw([
+                    "--json=short",
+                    "call",
+                    BLUEZ_BUS,
+                    path,
+                    "org.freedesktop.DBus.Properties",
+                    "GetAll",
+                    "s",
+                    BLUEZ_ADAPTER_IFACE,
+                ])
+                if adapter_cp.returncode == 0:
+                    objects[path] = {BLUEZ_ADAPTER_IFACE: parse_properties_map(adapter_cp.stdout)}
+            elif "/dev_" in path and rel.count("/") == 1:
+                dev_props = self._get_device_props_fallback(path)
+                if dev_props:
+                    objects[path] = {BLUEZ_DEVICE_IFACE: dev_props}
+        return objects
 
     def start_discovery(self, adapter_path: str) -> None:
         self._run(["call", BLUEZ_BUS, adapter_path, BLUEZ_ADAPTER_IFACE, "StartDiscovery"])

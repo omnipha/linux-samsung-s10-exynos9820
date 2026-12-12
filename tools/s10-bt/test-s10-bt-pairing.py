@@ -757,6 +757,63 @@ class TestS10BtPairing(unittest.TestCase):
             self.assertIn("refused audio service", notes)
             self._assert_no_secrets(notes)
 
+    def test_busctl_backend_fallback_when_manufacturer_data_breaks_json(self):
+        """BusctlBluezBackend falls back to tree + GetAll/Get when GetManagedObjects hits Invalid argument."""
+        adapter_props = {
+            "Address": {"type": "s", "data": self.CTRL_ADDR},
+            "AddressType": {"type": "s", "data": "public"},
+            "Powered": {"type": "b", "data": True},
+        }
+        dev_props = {
+            "Adapter": {"type": "o", "data": "/org/bluez/hci0"},
+            "Address": {"type": "s", "data": self.MOUSE_ADDR},
+            "Alias": {"type": "s", "data": "BT Mouse"},
+            "Paired": {"type": "b", "data": True},
+            "Trusted": {"type": "b", "data": True},
+            "Connected": {"type": "b", "data": False},
+            "UUIDs": {"type": "as", "data": ["00001124-0000-1000-8000-00805f9b34fb"]},
+        }
+        dev_path = "/org/bluez/hci0/dev_" + self.MOUSE_ADDR.replace(":", "_")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_busctl = os.path.join(tmp, "busctl")
+            with open(fake_busctl, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    f"ADAPTER_PROPS = json.loads({json.dumps(adapter_props)!r})\n"
+                    f"DEV_PROPS = json.loads({json.dumps(dev_props)!r})\n"
+                    f"DEV_PATH = {dev_path!r}\n"
+                    "if 'GetManagedObjects' in args:\n"
+                    "    sys.stderr.write('Failed to create new json object: Invalid argument\\n')\n"
+                    "    sys.exit(1)\n"
+                    "if 'tree' in args:\n"
+                    "    sys.stdout.write(f'/\\n/org\\n/org/bluez\\n/org/bluez/hci0\\n{DEV_PATH}\\n')\n"
+                    "    sys.exit(0)\n"
+                    "if 'GetAll' in args and '/org/bluez/hci0' in args:\n"
+                    "    sys.stdout.write(json.dumps({'type': 'a{sv}', 'data': [ADAPTER_PROPS]}))\n"
+                    "    sys.exit(0)\n"
+                    "if 'GetAll' in args and DEV_PATH in args:\n"
+                    "    sys.stderr.write('Failed to create new json object: Invalid argument\\n')\n"
+                    "    sys.exit(1)\n"
+                    "if 'Get' in args and DEV_PATH in args:\n"
+                    "    prop = args[-1]\n"
+                    "    if prop in DEV_PROPS:\n"
+                    "        sys.stdout.write(json.dumps({'type': 'v', 'data': [DEV_PROPS[prop]]}))\n"
+                    "        sys.exit(0)\n"
+                    "    sys.stderr.write('Unknown property\\n')\n"
+                    "    sys.exit(1)\n"
+                    "sys.exit(1)\n"
+                )
+            os.chmod(fake_busctl, 0o755)
+            be = mod.BusctlBluezBackend(busctl_bin=fake_busctl)
+            objs = be.get_managed_objects()
+            self.assertIn("/org/bluez/hci0", objs)
+            self.assertEqual(objs["/org/bluez/hci0"][mod.BLUEZ_ADAPTER_IFACE]["Address"], self.CTRL_ADDR)
+            self.assertIn(dev_path, objs)
+            self.assertEqual(objs[dev_path][mod.BLUEZ_DEVICE_IFACE]["Alias"], "BT Mouse")
+            self.assertEqual(objs[dev_path][mod.BLUEZ_DEVICE_IFACE]["Paired"], True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

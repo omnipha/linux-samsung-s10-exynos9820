@@ -221,33 +221,54 @@ def parse_managed_objects(payload: Any) -> Dict[str, Dict[str, Dict[str, Any]]]:
     return objects
 
 
+def parse_properties_map(payload: Any) -> Dict[str, Any]:
+    """Normalize `busctl --json=short` `Properties.GetAll` output or a plain dict."""
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if isinstance(payload, dict) and "data" in payload and isinstance(payload["data"], list):
+        if not payload["data"]:
+            return {}
+        root = payload["data"][0]
+    elif isinstance(payload, dict):
+        root = payload
+    else:
+        raise ValueError("unexpected GetAll payload structure")
+
+    if not isinstance(root, dict):
+        raise ValueError("GetAll root must be a dict")
+
+    return {k: _unwrap_busctl_variant(v) for k, v in root.items()}
+
+
 class ReadOnlyBluezBackend:
     """Strictly read-only BlueZ D-Bus query interface (no mutation methods)."""
 
     def get_managed_objects(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
         raise NotImplementedError
 
+    def get_adapter_objects(self, adapter: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        """Return adapter objects needed by `find_adapter_object()`.
+
+        Subclasses may override this to query `org.bluez.Adapter1` directly and
+        avoid `GetManagedObjects` on discovered BLE devices whose integer-keyed
+        maps (e.g. `ManufacturerData` `a{qv}`) break `busctl --json=short`.
+        """
+        return self.get_managed_objects()
+
 
 class BusctlReadOnlyBluezBackend(ReadOnlyBluezBackend):
     """Read-only system D-Bus BlueZ backend using systemd `busctl`."""
+
+    ADAPTER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
     def __init__(self, busctl_bin: str = "busctl", timeout: float = 15.0):
         self.busctl_bin = busctl_bin
         self.timeout = timeout
 
-    def get_managed_objects(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
-        cmd = [
-            self.busctl_bin,
-            "--system",
-            "--json=short",
-            "call",
-            BLUEZ_BUS,
-            "/",
-            DBUS_OBJECT_MANAGER_IFACE,
-            "GetManagedObjects",
-        ]
+    def _run_busctl(self, args: List[str]) -> subprocess.CompletedProcess:
+        cmd = [self.busctl_bin, "--system"] + args
         try:
-            cp = subprocess.run(
+            return subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
@@ -256,11 +277,78 @@ class BusctlReadOnlyBluezBackend(ReadOnlyBluezBackend):
             )
         except FileNotFoundError as exc:
             raise RuntimeError(f"required D-Bus CLI '{self.busctl_bin}' not found") from exc
+
+    @staticmethod
+    def _is_busctl_json_error(stderr: str) -> bool:
+        low = (stderr or "").lower()
+        return "failed to create new json object" in low or "invalid argument" in low
+
+    def _list_bluez_paths(self) -> List[str]:
+        cp = self._run_busctl(["tree", "--list", BLUEZ_BUS])
         if cp.returncode != 0:
             raise RuntimeError(
                 f"busctl read failed (rc={cp.returncode}): {redact_text(cp.stderr.strip())}"
             )
-        return parse_managed_objects(cp.stdout)
+        return [line.strip() for line in cp.stdout.splitlines() if line.strip()]
+
+    def _get_adapter_props(self, adapter_path: str) -> Optional[Dict[str, Any]]:
+        cp = self._run_busctl([
+            "--json=short",
+            "call",
+            BLUEZ_BUS,
+            adapter_path,
+            "org.freedesktop.DBus.Properties",
+            "GetAll",
+            "s",
+            BLUEZ_ADAPTER_IFACE,
+        ])
+        if cp.returncode == 0:
+            return parse_properties_map(cp.stdout)
+
+        # Distinguish a genuinely missing adapter from BlueZ being unreachable/broken.
+        paths = self._list_bluez_paths()
+        if adapter_path not in paths:
+            return None
+        raise RuntimeError(
+            f"busctl read failed (rc={cp.returncode}): {redact_text(cp.stderr.strip())}"
+        )
+
+    def get_adapter_objects(self, adapter: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        if not self.ADAPTER_NAME_RE.match(adapter or ""):
+            return self.get_managed_objects()
+        adapter_path = f"/org/bluez/{adapter}"
+        props = self._get_adapter_props(adapter_path)
+        if props is None:
+            return {}
+        return {adapter_path: {BLUEZ_ADAPTER_IFACE: props}}
+
+    def get_managed_objects(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        cp = self._run_busctl([
+            "--json=short",
+            "call",
+            BLUEZ_BUS,
+            "/",
+            DBUS_OBJECT_MANAGER_IFACE,
+            "GetManagedObjects",
+        ])
+        if cp.returncode == 0:
+            return parse_managed_objects(cp.stdout)
+
+        if self._is_busctl_json_error(cp.stderr):
+            objects: Dict[str, Dict[str, Dict[str, Any]]] = {}
+            for path in self._list_bluez_paths():
+                if not path.startswith("/org/bluez/") or path == "/org/bluez/test":
+                    continue
+                if "/" in path[len("/org/bluez/"):]:
+                    continue
+                props = self._get_adapter_props(path)
+                if props is not None:
+                    objects[path] = {BLUEZ_ADAPTER_IFACE: props}
+            return objects
+
+        raise RuntimeError(
+            f"busctl read failed (rc={cp.returncode}): {redact_text(cp.stderr.strip())}"
+        )
 
 
 def parse_timestamp_utc(text: str) -> Optional[float]:
@@ -588,7 +676,7 @@ def evaluate_health(
 
     # Query BlueZ D-Bus (strictly read-only)
     try:
-        objects = backend.get_managed_objects()
+        objects = backend.get_adapter_objects(adapter)
     except Exception as exc:
         msg = redact_text(str(exc), secrets)
         reasons.append(f"bluez-dbus-error({msg})")
