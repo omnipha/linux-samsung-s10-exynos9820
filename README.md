@@ -1,6 +1,6 @@
 # Linux for Samsung Exynos 9820
 
-An experimental Linux kernel tree for the Exynos Galaxy S10 family, based on **Linux 7.2-rc2**. This is kernel source, not a complete operating system or an installation image. The Exynos 9820 changes are not yet upstream Linux support.
+An experimental Linux kernel tree for the Exynos Galaxy S10 family, based on **Linux 7.3.8** (with the previous Linux 7.2-rc2 baseline preserved on branch `main-7.2` for rollback). This is kernel source, not a complete operating system or an installation image. The Exynos 9820 changes are not yet upstream Linux support.
 
 Hardware results below come from **one Galaxy S10+ SM-G975F (`beyond2lte`)**, using a postmarketOS-based system and a custom boot setup. They were measured on development kernels; they do not prove that the current `main` commit or another phone has been boot-tested.
 
@@ -53,6 +53,7 @@ There is no general-purpose installer or verified recovery procedure. Bootloader
 ## Documentation
 
 - [Measured S10+ hardware status and build details](Documentation/beyond2lte/STATUS.md)
+- [Linux 7.3.8 rebase notes and rollback](Documentation/beyond2lte/kernel-7.3-rebase.md)
 - [S10+ bring-up evidence](Documentation/beyond2lte/bringup-evidence.md)
 - [Device-specific recovery material](Documentation/beyond2lte/recovery/)
 - [General Linux kernel README](README)

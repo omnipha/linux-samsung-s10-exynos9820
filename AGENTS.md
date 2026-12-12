@@ -4,7 +4,7 @@ Repository for the Samsung Galaxy S10 series (Exynos 9820: `beyond2lte` / S10+, 
 
 ## Baseline & Tracking
 
-- Track the current upstream Linux base version in `README.md` (`v7.2-rc2` until `#355` promotes `v7.3.8`).
+- Track the current upstream Linux base version in `README.md` (`v7.3.8`; previous `v7.2-rc2` baseline preserved on `main-7.2`).
 - Track the active rebase inventory, commit classification (`drop` / `retain` / `adapt`), replay order, and boot measurements in `Documentation/beyond2lte/kernel-7.3-rebase.md`.
 
 ## Workflow Rules

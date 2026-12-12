@@ -780,6 +780,7 @@ static ssize_t ctl_write(struct file *f, const char __user *ubuf, size_t len,
 	char cmd[64];
 	u32 arg32;
 	int ret = 0;
+	size_t orig_len = len;
 	unsigned int u2val;
 
 	if (!len)
@@ -791,6 +792,8 @@ static ssize_t ctl_write(struct file *f, const char __user *ubuf, size_t len,
 	cmd[len] = 0;
 	while (len && (cmd[len - 1] == '\n' || cmd[len - 1] == ' '))
 		cmd[--len] = 0;
+	if (!len)
+		return orig_len;
 
 	ret = ensure_maps();
 	if (ret)
@@ -875,8 +878,11 @@ static ssize_t ctl_write(struct file *f, const char __user *ubuf, size_t len,
 		do_off();
 	else
 		ret = -EINVAL;
-	pr_info("s10cp: '%s' -> %d\n", cmd, ret);
-	return ret ? ret : len;
+	if (ret || (strncmp(cmd, "irq ", 4) && strncmp(cmd, "ul ", 3)))
+		pr_info("s10cp: '%s' -> %d\n", cmd, ret);
+	else
+		pr_debug("s10cp: '%s' -> %d\n", cmd, ret);
+	return ret ? ret : orig_len;
 }
 
 static const struct file_operations ctl_fops = {

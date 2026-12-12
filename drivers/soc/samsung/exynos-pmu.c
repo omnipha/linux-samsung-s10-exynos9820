@@ -165,8 +165,8 @@ static const struct mfd_cell exynos_pmu_devs[] = {
  */
 struct regmap *exynos_get_pmu_regmap(void)
 {
-	struct device_node *np = of_find_matching_node(NULL,
-						      exynos_pmu_of_device_ids);
+	struct device_node *np __free(device_node) =
+		of_find_matching_node(NULL, exynos_pmu_of_device_ids);
 	if (np)
 		return exynos_get_pmu_regmap_by_phandle(np, NULL);
 	return ERR_PTR(-ENODEV);
@@ -385,25 +385,10 @@ static struct notifier_block exynos_cpupm_reboot_nb = {
 	.notifier_call = exynos_cpupm_reboot_notifier,
 };
 
-static void destroy_cpuhp_and_cpuidle(void)
-{
-	cpu_pm_unregister_notifier(&exynos_cpu_pm_prepare_notifier);
-	cpu_pm_unregister_notifier(&exynos_cpu_pm_restore_notifier);
-	unregister_reboot_notifier(&exynos_cpupm_reboot_nb);
-
-	if (pmu_context->cpuhp_prepare_state != CPUHP_INVALID)
-		cpuhp_remove_state(pmu_context->cpuhp_prepare_state);
-	if (pmu_context->cpuhp_power_up != CPUHP_INVALID)
-		cpuhp_remove_state(pmu_context->cpuhp_power_up);
-	if (pmu_context->cpuhp_power_down != CPUHP_INVALID)
-		cpuhp_remove_state(pmu_context->cpuhp_power_down);
-	if (pmu_context->cpuhp_online_state != CPUHP_INVALID)
-		cpuhp_remove_state(pmu_context->cpuhp_online_state);
-}
-
 static int setup_cpuhp_and_cpuidle(struct device *dev)
 {
-	struct device_node *intr_gen_node;
+	struct device_node *intr_gen_node __free(device_node) =
+		of_parse_phandle(dev->of_node, "google,pmu-intr-gen-syscon", 0);
 	struct resource intrgen_res;
 	void __iomem *virt_addr;
 	int ret;
@@ -414,8 +399,6 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 		return -ENODEV;
 	}
 
-	intr_gen_node = of_parse_phandle(dev->of_node,
-					 "google,pmu-intr-gen-syscon", 0);
 	if (!intr_gen_node) {
 		/*
 		 * To maintain support for older DTs that didn't specify syscon
@@ -431,30 +414,21 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 	 * syscon provided regmap.
 	 */
 	ret = of_address_to_resource(intr_gen_node, 0, &intrgen_res);
-	if (ret) {
-		of_node_put(intr_gen_node);
-		return ret;
-	}
-
 	virt_addr = devm_ioremap(dev, intrgen_res.start,
 				 resource_size(&intrgen_res));
-	if (!virt_addr) {
-		of_node_put(intr_gen_node);
+	if (!virt_addr)
 		return -ENOMEM;
-	}
 
 	pmu_context->pmuintrgen = devm_regmap_init_mmio(dev, virt_addr,
 							&regmap_pmu_intr);
 	if (IS_ERR(pmu_context->pmuintrgen)) {
 		dev_err(dev, "failed to initialize pmu-intr-gen regmap\n");
-		of_node_put(intr_gen_node);
 		return PTR_ERR(pmu_context->pmuintrgen);
 	}
 
 	/* register custom mmio regmap with syscon */
 	ret = of_syscon_register_regmap(intr_gen_node,
 					pmu_context->pmuintrgen);
-	of_node_put(intr_gen_node);
 	if (ret)
 		return ret;
 
@@ -526,6 +500,32 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 	cpu_pm_unregister_notifier(&exynos_cpu_pm_restore_notifier);
 
 clean_cpuhp_states:
+	if (pmu_context->cpuhp_online_state != CPUHP_INVALID) {
+		cpuhp_remove_state(pmu_context->cpuhp_online_state);
+		pmu_context->cpuhp_online_state = CPUHP_INVALID;
+	}
+	if (pmu_context->cpuhp_power_down != CPUHP_INVALID) {
+		cpuhp_remove_state(pmu_context->cpuhp_power_down);
+		pmu_context->cpuhp_power_down = CPUHP_INVALID;
+	}
+	if (pmu_context->cpuhp_power_up != CPUHP_INVALID) {
+		cpuhp_remove_state(pmu_context->cpuhp_power_up);
+		pmu_context->cpuhp_power_up = CPUHP_INVALID;
+	}
+	if (pmu_context->cpuhp_prepare_state != CPUHP_INVALID) {
+		cpuhp_remove_state(pmu_context->cpuhp_prepare_state);
+		pmu_context->cpuhp_prepare_state = CPUHP_INVALID;
+	}
+
+	return ret;
+}
+
+static void destroy_cpuhp_and_cpuidle(void)
+{
+	cpu_pm_unregister_notifier(&exynos_cpu_pm_prepare_notifier);
+	cpu_pm_unregister_notifier(&exynos_cpu_pm_restore_notifier);
+	unregister_reboot_notifier(&exynos_cpupm_reboot_nb);
+
 	if (pmu_context->cpuhp_prepare_state != CPUHP_INVALID)
 		cpuhp_remove_state(pmu_context->cpuhp_prepare_state);
 	if (pmu_context->cpuhp_power_up != CPUHP_INVALID)
@@ -534,8 +534,6 @@ clean_cpuhp_states:
 		cpuhp_remove_state(pmu_context->cpuhp_power_down);
 	if (pmu_context->cpuhp_online_state != CPUHP_INVALID)
 		cpuhp_remove_state(pmu_context->cpuhp_online_state);
-
-	return ret;
 }
 
 static int exynos_pmu_probe(struct platform_device *pdev)
@@ -625,7 +623,9 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE, exynos_pmu_devs,
 				   ARRAY_SIZE(exynos_pmu_devs), NULL, 0, NULL);
 	if (ret) {
-		destroy_cpuhp_and_cpuidle();
+		if (pmu_context->pmu_data && pmu_context->pmu_data->pmu_cpuhp)
+			destroy_cpuhp_and_cpuidle();
+
 		return ret;
 	}
 
