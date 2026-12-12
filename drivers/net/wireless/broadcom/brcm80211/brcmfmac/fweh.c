@@ -178,8 +178,12 @@ static void brcmf_fweh_handle_if_event(struct brcmf_pub *drvr,
 	if (ifp && ifevent->action == BRCMF_E_IF_CHANGE)
 		brcmf_proto_reset_if(drvr, ifp);
 
-	brcmf_fweh_call_event_handler(drvr, ifp, emsg->event_code, emsg,
-				      data);
+	if (ifp)
+		brcmf_fweh_call_event_handler(drvr, ifp, emsg->event_code, emsg,
+					      data);
+	else
+		brcmf_dbg(EVENT, "ignoring IF event action %u for unmapped bsscfgidx %u\n",
+			  ifevent->action, ifevent->bsscfgidx);
 
 	if (ifp && ifevent->action == BRCMF_E_IF_DEL) {
 		bool armed = brcmf_cfg80211_vif_event_armed(drvr->config);
