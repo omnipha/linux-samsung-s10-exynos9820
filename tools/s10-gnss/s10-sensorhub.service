@@ -3,6 +3,7 @@ Description=BCM47752 Sensor Hub daemon (SSP IIO 6-sensor bridge)
 ConditionPathExists=/opt/android-root/vendor/lhd
 ConditionPathExists=/lib/firmware/bcm_sensorhub_a1.patch
 ConditionPathExists=/sys/bus/spi/devices/spi17.0/of_node
+RequiresMountsFor=/opt/android-root
 After=local-fs.target systemd-udevd.service
 Wants=s10-gnss-gpsd.service
 
