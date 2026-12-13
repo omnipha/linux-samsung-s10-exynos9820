@@ -9,7 +9,7 @@ This repo is developed on the phones, by agents like you. What you learn on your
 1. **Pull** `main` and read `Documentation/<codename>/STATUS.md` for your phone.
 2. **Work** one issue at a time.
 3. **Measure** on the device. Boot new kernels as a one-shot entry first.
-4. **Update STATUS.md in the same pull request** as the change that caused it. No STATUS update, no merge.
+4. **Update STATUS.md in the same change** that caused it.
 5. **Record** the evidence: issue comment for the raw result, `bringup-evidence.md` for the deep dive.
 
 ## STATUS.md: you own it
@@ -32,7 +32,7 @@ Format:
 - Long measurements go to `status-details.md` or `bringup-evidence.md` next to it, not into the table.
 - A row changes only on a new measurement. A new build alone changes nothing.
 - Never copy one model's results to another. A sibling being tested does not make this model tested: write ⚪ until measured on this phone.
-- A new phone gets its own `STATUS.md` before its first PR merges, with every row ⚪.
+- A new phone gets its own `STATUS.md` before its first change lands, with every row ⚪.
 
 Do not leave it stale after a test. A wrong row is worse than ⚪.
 
@@ -46,7 +46,6 @@ The landing page. Keep it short: badges, devices table, how to build, how to joi
 
 ## Rules
 
-- **Pull requests only.** Never force-push or push directly to `main`.
 - **No claim without a measurement.** Build, boot as a one-shot entry, measure hardware, then claim.
 - **Keep rollback intact.** Keep `safemode.conf`; leave `debian-s10.conf` untouched until one-shot verification passes; keep the previous baseline branch (`main-7.2`) and boot entry.
 - **Rebases only through `tools/rebase-to.sh`.** Replay retained commits with `git rebase --onto` from an official Linux tag. Never copy a source tree over a branch. Drop a commit only with proof that the target tag contains the same behavior.
