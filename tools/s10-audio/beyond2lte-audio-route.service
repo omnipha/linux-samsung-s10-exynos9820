@@ -1,0 +1,14 @@
+[Unit]
+Description=Samsung Galaxy S10+ (beyond2lte) ALSA mixer route initialization
+ConditionPathExists=/proc/device-tree/soc@0/abox-speaker-card
+ConditionPathExists=/proc/device-tree/soc@0/abox-mic-card
+After=systemd-udevd.service systemd-modules-load.service
+Before=sound.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/beyond2lte-audio-route
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+# gmobile hwdb metadata for Samsung Galaxy S10+ (samsung,beyond2lte)
+# Matched by /usr/lib/udev/rules.d/61-gmobile.rules.
+
+# Volume keys (114 = KEY_VOLUMEDOWN, 115 = KEY_VOLUMEUP) and Bixby/screenlock key
+# (152 = KEY_SCREENLOCK) do not wake the display
+gmobile:name:gpio-keys:dt:samsung,beyond2lte*
+ GM_WAKEUP_KEY_114=0
+ GM_WAKEUP_KEY_115=0
+ GM_WAKEUP_KEY_152=0
+
+# Minimum visible torch brightness on S2MPB02 white:torch (max_brightness = 10)
+gmobile:name:white:torch:dt:samsung,beyond2lte*
+ GM_TORCH_MIN_BRIGHTNESS=1

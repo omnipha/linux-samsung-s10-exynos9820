@@ -1,0 +1,9 @@
+[org.sigxcpu.feedbackd]
+profile='quiet'
+prefer-flash=false
+
+[org.sigxcpu.feedbackd.application]
+profile='quiet'
+
+[org.gnome.desktop.interface:Phosh]
+color-scheme='prefer-dark'

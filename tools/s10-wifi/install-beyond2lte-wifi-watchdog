@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Install beyond2lte NetworkManager Wi-Fi stability config, watchdog, and resume hook.
+# Adapted from omnipha/linux-samsung-s10-exynos9820 Documentation/beyond1lte/install-beyond1lte-wifi-watchdog.
+
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+DESTDIR=${DESTDIR:-}
+NM_CONF_DIR="${DESTDIR}/etc/NetworkManager/conf.d"
+SBIN_DIR="${DESTDIR}/usr/local/sbin"
+SYSTEMD_DIR="${DESTDIR}/etc/systemd/system"
+DT_COMPAT="/sys/firmware/devicetree/base/compatible"
+
+FORCE=0
+NO_ENABLE=0
+
+usage() {
+	cat <<'EOF'
+Usage: install-beyond2lte-wifi-watchdog [--force] [--no-enable]
+
+Installs:
+  - 90-beyond2lte-wifi.conf          -> /etc/NetworkManager/conf.d/
+  - beyond2lte-wifi-watchdog         -> /usr/local/sbin/
+  - beyond2lte-wifi-watchdog.service -> /etc/systemd/system/
+  - beyond2lte-wifi-resume.service   -> /etc/systemd/system/
+
+Options:
+  --force      Skip samsung,beyond2lte Device Tree check
+  --no-enable  Install files without reloading/starting services
+EOF
+}
+
+for arg in "$@"; do
+	case "$arg" in
+	--force)
+		FORCE=1
+		;;
+	--no-enable)
+		NO_ENABLE=1
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown option: $arg" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if [ "$FORCE" -eq 0 ] && [ -z "$DESTDIR" ]; then
+	if [ ! -r "$DT_COMPAT" ] || ! tr '\0' '\n' < "$DT_COMPAT" | grep -qx "samsung,beyond2lte"; then
+		echo "Error: host Device Tree is not samsung,beyond2lte (pass --force to override)" >&2
+		exit 1
+	fi
+fi
+
+install -d -m 0755 "$NM_CONF_DIR" "$SBIN_DIR" "$SYSTEMD_DIR"
+install -m 0644 "$SCRIPT_DIR/90-beyond2lte-wifi.conf" \
+	"$NM_CONF_DIR/90-beyond2lte-wifi.conf"
+rm -f "$NM_CONF_DIR/99-mb007-wifi-powersave.conf"
+install -m 0755 "$SCRIPT_DIR/beyond2lte-wifi-watchdog" \
+	"$SBIN_DIR/beyond2lte-wifi-watchdog"
+install -m 0644 "$SCRIPT_DIR/beyond2lte-wifi-watchdog.service" \
+	"$SYSTEMD_DIR/beyond2lte-wifi-watchdog.service"
+install -m 0644 "$SCRIPT_DIR/beyond2lte-wifi-resume.service" \
+	"$SYSTEMD_DIR/beyond2lte-wifi-resume.service"
+
+if [ -n "$DESTDIR" ] || [ "$NO_ENABLE" -eq 1 ]; then
+	echo "Installed files to ${DESTDIR:-/} (service reload skipped)."
+	exit 0
+fi
+
+nmcli general reload conf || true
+systemctl daemon-reload
+systemctl enable beyond2lte-wifi-resume.service
+systemctl enable --now beyond2lte-wifi-watchdog.service
+systemctl restart beyond2lte-wifi-watchdog.service
+"$SBIN_DIR/beyond2lte-wifi-watchdog" --status

@@ -1,0 +1,134 @@
+#!/bin/bash
+set -u
+
+# One-shot verification: disable immediately so subsequent normal boots of
+# debian-s10.conf stay running in Debian without running probes or rebooting.
+systemctl disable debian-s10-verify.service >/dev/null 2>&1 || true
+
+OUT=/var/log/debian-s10-boot-check
+mkdir -p "$OUT"
+chown debian:debian "$OUT"
+chmod 755 "$OUT"
+REPORT="$OUT/report.txt"
+: > "$REPORT"
+
+section() {
+    echo "" >> "$REPORT"
+    echo "=== $* ===" >> "$REPORT"
+}
+
+# Wait up to 45s for wayland-0, ssh, and wlp1s0 WLAN connection
+for i in $(seq 1 45); do
+    if [ -S /run/user/1000/wayland-0 ] && systemctl is-active --quiet ssh && nmcli -t -f DEVICE,STATE dev status 2>/dev/null | grep -q "^wlp1s0:connected$"; then
+        break
+    fi
+    sleep 1
+done
+sleep 10
+
+section "T0 SYSTEM IDENTITY"
+date -Is >> "$REPORT"
+uname -a >> "$REPORT"
+cat /etc/os-release >> "$REPORT"
+cat /proc/cmdline >> "$REPORT"
+uptime >> "$REPORT"
+findmnt / /boot >> "$REPORT" 2>&1 || true
+
+section "T0 SYSTEMD STATE"
+systemctl is-system-running >> "$REPORT" 2>&1 || true
+systemctl --failed --no-pager >> "$REPORT" 2>&1 || true
+systemctl status greetd ssh NetworkManager wpa_supplicant dnsmasq-usb0 mb007-udc-rebind systemd-timesyncd upower --no-pager >> "$REPORT" 2>&1 || true
+echo "failsafe_timer_status: $(systemctl is-active debian-s10-failsafe.timer 2>&1 || true)" >> "$REPORT"
+echo "failsafe_timer_enabled: $(systemctl is-enabled debian-s10-failsafe.timer 2>&1 || true)" >> "$REPORT"
+
+section "POWER AND TIME"
+upower -d >> "$REPORT" 2>&1 || true
+timedatectl status >> "$REPORT" 2>&1 || true
+
+section "WATCHDOG"
+for f in /sys/class/watchdog/watchdog0/identity /sys/class/watchdog/watchdog0/timeout /sys/class/watchdog/watchdog0/state; do
+    echo "$f: $(cat "$f" 2>&1)" >> "$REPORT"
+done
+journalctl -b --no-pager | grep -iE "watchdog|s3c2410-wdt" >> "$REPORT" 2>&1 || true
+
+section "NETWORK AND SSH"
+ip -br link >> "$REPORT" 2>&1 || true
+ip -br addr >> "$REPORT" 2>&1 || true
+nmcli -t -f DEVICE,TYPE,STATE dev status >> "$REPORT" 2>&1 || true
+ss -tlnp | grep :22 >> "$REPORT" 2>&1 || true
+sshd -T | grep -E "^(passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|authenticationmethods|permitrootlogin) " >> "$REPORT" 2>&1 || true
+
+section "DRM PANFROST AND INPUT"
+ls -la /dev/dri/ /dev/input/ >> "$REPORT" 2>&1 || true
+grep -H "" /sys/class/input/event*/device/name >> "$REPORT" 2>&1 || true
+lsof /dev/dri/* /dev/input/event* >> "$REPORT" 2>&1 || true
+TOUCH_DEV=$(readlink -f /dev/input/by-path/platform-104b0000.i2c-event 2>/dev/null || echo /dev/input/event1)
+udevadm info "$TOUCH_DEV" >> "$REPORT" 2>&1 || true
+libinput list-devices >> "$REPORT" 2>&1 || true
+dmesg | grep -iE "drm|exynos|panfrost|s6sy761|brcmfmac|watchdog|ramoops|simple-framebuffer" >> "$REPORT" 2>&1 || true
+
+section "UI SESSION T0 (keel + deck + rudder)"
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wlr-randr >> "$REPORT" 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible >> "$REPORT" 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-1-boot.png" >> "$REPORT" 2>&1 || true
+ps -o pid,ppid,rss,etime,args -C keel,deck,rudder,phoc,phosh,phosh-osk-stevia >> "$REPORT" 2>&1 || true
+
+section "SYNTHETIC UINPUT TOUCH + OSK PROBE"
+rm -f /tmp/touch-probe.ready /tmp/touch-probe.log
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland python3 /usr/local/libexec/debian-s10-touch-test.py &
+PROBE_PID=$!
+for i in $(seq 1 20); do
+    [ -e /tmp/touch-probe.ready ] && break
+    sleep 0.5
+done
+if [ -e /tmp/touch-probe.ready ]; then
+    python3 /usr/local/libexec/debian-s10-uinput-tap.py >> "$REPORT" 2>&1 || true
+    sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b true >> "$REPORT" 2>&1 || true
+    sleep 1
+    sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-2-touch-osk.png" >> "$REPORT" 2>&1 || true
+fi
+wait "$PROBE_PID" 2>/dev/null || true
+cat /tmp/touch-probe.log >> "$REPORT" 2>&1 || true
+
+section "GNOME CONSOLE (kgx) LAUNCH CHECK"
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus kgx >/tmp/kgx.log 2>&1 &
+KGX_PID=$!
+sleep 3
+ps -o pid,ppid,rss,etime,args -C kgx >> "$REPORT" 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-2b-console.png" >> "$REPORT" 2>&1 || true
+kill "$KGX_PID" 2>/dev/null || true
+wait "$KGX_PID" 2>/dev/null || true
+
+if [ -r /tmp/keel.log ]; then
+    echo "--- keel.log tail ---" >> "$REPORT"
+    tail -n 60 /tmp/keel.log >> "$REPORT" 2>&1 || true
+elif [ -r /tmp/phoc.log ]; then
+    echo "--- phoc.log tail ---" >> "$REPORT"
+    tail -n 60 /tmp/phoc.log >> "$REPORT" 2>&1 || true
+fi
+
+section "STABILITY CHECK AT T+660s (PAST OLD FAIL-SAFE WINDOW)"
+sleep 630
+date -Is >> "$REPORT"
+uptime >> "$REPORT"
+systemctl is-system-running >> "$REPORT" 2>&1 || true
+systemctl --failed --no-pager >> "$REPORT" 2>&1 || true
+nmcli -t -f DEVICE,TYPE,STATE dev status >> "$REPORT" 2>&1 || true
+ip -br addr >> "$REPORT" 2>&1 || true
+ps -o pid,ppid,rss,etime,args -C keel,deck,rudder,phoc,phosh,phosh-osk-stevia >> "$REPORT" 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-3-stable.png" >> "$REPORT" 2>&1 || true
+
+section "JOURNAL ERRORS AND COMPOSITOR LOGS"
+journalctl -b -p err --no-pager >> "$REPORT" 2>&1 || true
+echo "--- greetd/keel/deck/rudder ---" >> "$REPORT"
+journalctl -b -u greetd --no-pager -n 120 >> "$REPORT" 2>&1 || true
+
+section "UBOOTEFI STATUS"
+ls -la /boot/ubootefi.var* >> "$REPORT" 2>&1 || true
+cmp -s /boot/ubootefi.var /boot/ubootefi.var.orig && echo "ubootefi.var == .orig (one-shot consumed)" >> "$REPORT" || echo "ubootefi.var != .orig" >> "$REPORT"
+
+echo "DONE $(date -Is)" > "$OUT/STATUS"
+sync
+
+# Return cleanly to Nura default so the continuation worker resumes
+exec systemctl reboot

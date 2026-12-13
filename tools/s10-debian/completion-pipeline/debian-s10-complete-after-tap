@@ -1,0 +1,945 @@
+#!/bin/bash
+set -u
+
+# Reboot-surviving state machine to complete issue #13 after physical human
+# finger-tap evidence is captured on s6sy761:
+#   WAIT -> ARMED -> DEFAULT -> DEBBOOT -> ROLLBACK -> RESTORE -> COMPLETE
+#
+# Guard rails:
+# - Never writes to /boot/loader/entries/*, /boot/loader/loader.conf, or
+#   safemode.conf and its kernel/initramfs/DTB.
+# - Never reads pinctrl/gpio debugfs.
+# - Never produces audio output.
+# - Leaves live boot state untouched until STATUS=done AND real_tap_ok=1 exist.
+# - On any unexpected state or stage failure, restores Nura default and stops.
+
+DRY_RUN=0
+DRY_RUN_DIR=""
+VAR_SOURCE="/boot/ubootefi.var"
+ROOTFS=""
+ROOTFS_EXPLICIT=0
+
+SIM_FINGER_OK=""
+SIM_OS=""
+SIM_BOOT_ID=""
+SIM_UPTIME=""
+SIM_SYS_RUNNING="running"
+SIM_FAILED_UNITS=0
+SIM_JOURNAL_ERRORS=0
+SIM_COMPOSITOR_OK=1
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --root)
+            ROOTFS="${2%/}"
+            ROOTFS_EXPLICIT=1
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --dry-run-dir)
+            DRY_RUN_DIR="$2"
+            shift 2
+            ;;
+        --var-source)
+            VAR_SOURCE="$2"
+            shift 2
+            ;;
+        --sim-finger-ok)
+            SIM_FINGER_OK="$2"
+            shift 2
+            ;;
+        --sim-os)
+            SIM_OS="$2"
+            shift 2
+            ;;
+        --sim-boot-id)
+            SIM_BOOT_ID="$2"
+            shift 2
+            ;;
+        --sim-uptime)
+            SIM_UPTIME="$2"
+            shift 2
+            ;;
+        --sim-sys-running)
+            SIM_SYS_RUNNING="$2"
+            shift 2
+            ;;
+        --sim-failed-units)
+            SIM_FAILED_UNITS="$2"
+            shift 2
+            ;;
+        --sim-journal-errors)
+            SIM_JOURNAL_ERRORS="$2"
+            shift 2
+            ;;
+        --sim-compositor-ok)
+            SIM_COMPOSITOR_OK="$2"
+            shift 2
+            ;;
+        -h|--help)
+            cat <<'USAGE'
+Usage: debian-s10-complete-after-tap [OPTIONS]
+
+Options:
+  --root <path>               Debian rootfs prefix (auto-detected on Nura)
+  --dry-run                   Run against temporary state and temp ubootefi.var copy
+  --dry-run-dir <dir>         Temp dir for --dry-run (default: mktemp -d)
+  --var-source <path>         Source ubootefi.var for --dry-run
+  --sim-finger-ok <0|1>       Simulate finger evidence in --dry-run
+  --sim-os <debian|nura>      Simulate running OS ID in --dry-run
+  --sim-boot-id <id>          Simulate boot_id in --dry-run
+  --sim-uptime <sec>          Simulate uptime seconds in --dry-run
+  --sim-sys-running <state>   Simulate systemctl is-system-running in --dry-run
+  --sim-failed-units <n>      Simulate failed unit count in --dry-run
+  --sim-journal-errors <n>    Simulate journal error count in --dry-run
+  --sim-compositor-ok <0|1>   Simulate compositor/session state in --dry-run
+USAGE
+            exit 0
+            ;;
+        *)
+            echo "ERROR: unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+# Auto-detect whether we are executing from Nura host or inside Debian rootfs.
+if [ "$ROOTFS_EXPLICIT" -eq 0 ]; then
+    HOST_ID=""
+    if [ -r /etc/os-release ]; then
+        HOST_ID="$(. /etc/os-release && printf '%s' "${ID:-}")"
+    fi
+    if [ "$HOST_ID" != "debian" ] && [ -d /var/lib/machines/debian-s10/usr/local/sbin ]; then
+        ROOTFS="/var/lib/machines/debian-s10"
+    else
+        ROOTFS=""
+    fi
+fi
+
+MAKE_DEFAULT="${ROOTFS}/usr/local/sbin/debian-s10-make-default"
+ROLLBACK_NURA="${ROOTFS}/usr/local/sbin/debian-s10-rollback-nura"
+UBOOT_LIB_DIR="${ROOTFS}/usr/local/lib"
+GPU_PROBE_BIN="/usr/local/bin/debian-s10-gpu-probe"
+LOADER_CONF="/boot/loader/loader.conf"
+ENTRIES_DIR="/boot/loader/entries"
+
+DEBIAN_ENTRY="debian-s10.conf"
+NURA_ENTRY="pmos-s10-prod-c08cce262.conf"
+SAFEMODE_ENTRY="safemode.conf"
+STABILITY_MIN_SEC=600
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    if [ -z "$DRY_RUN_DIR" ]; then
+        DRY_RUN_DIR="$(mktemp -d /tmp/debian-s10-complete-dryrun.XXXXXX)"
+    else
+        mkdir -p "$DRY_RUN_DIR"
+    fi
+    FINGER_DIR="$DRY_RUN_DIR/finger-check"
+    STATE_DIR="$DRY_RUN_DIR/complete"
+    VAR_FILE="$DRY_RUN_DIR/ubootefi.var"
+    if [ ! -f "$VAR_FILE" ]; then
+        cp "$VAR_SOURCE" "$VAR_FILE"
+    fi
+    if [ "$SIM_FINGER_OK" = "1" ]; then
+        mkdir -p "$FINGER_DIR"
+        {
+            echo "STATUS=done"
+            echo "DONE_TAPS 1 2026-12-09T00:00:00+00:00"
+        } > "$FINGER_DIR/STATUS"
+        {
+            echo "=== DECISION AND EVIDENCE SUMMARY (DRY-RUN SIMULATED) ==="
+            echo "real_tap_ok=1"
+        } > "$FINGER_DIR/report.txt"
+    elif [ "$SIM_FINGER_OK" = "0" ]; then
+        rm -rf "$FINGER_DIR"
+    fi
+else
+    FINGER_DIR="${ROOTFS}/var/log/debian-s10-finger-check"
+    STATE_DIR="${ROOTFS}/var/log/debian-s10-complete"
+    VAR_FILE="/boot/ubootefi.var"
+fi
+
+FINGER_STATUS="$FINGER_DIR/STATUS"
+FINGER_REPORT="$FINGER_DIR/report.txt"
+STAGE_FILE="$STATE_DIR/STAGE"
+STATUS_FILE="$STATE_DIR/STATUS"
+REPORT_FILE="$STATE_DIR/report.txt"
+BOOT_STATE_FILE="$STATE_DIR/BOOT_STATE"
+FAILED_REASON_FILE="$STATE_DIR/FAILED_REASON"
+WAIT_LOGGED_FILE="$STATE_DIR/WAIT_LOGGED"
+LOCK_FILE="$STATE_DIR/.lock"
+
+mkdir -p "$STATE_DIR"
+chmod 0755 "$STATE_DIR"
+
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    exit 0
+fi
+
+# Helper: atomic write to a single-line or small state file
+write_atomic() {
+    local target="$1"
+    local content="$2"
+    local tmp="${target}.tmp.$$"
+    printf '%s\n' "$content" > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$target"
+}
+
+append_report() {
+    printf '%s\n' "$*" >> "$REPORT_FILE"
+}
+
+section_report() {
+    append_report ""
+    append_report "=== $1 [$(date -Is)] ==="
+}
+
+read_stage() {
+    if [ -r "$STAGE_FILE" ]; then
+        tr -d '[:space:]' < "$STAGE_FILE"
+    else
+        printf ''
+    fi
+}
+
+record_stage() {
+    local stage="$1"
+    write_atomic "$STAGE_FILE" "$stage"
+    append_report "STAGE_RECORDED=$stage at $(date -Is)"
+}
+
+read_boot_state() {
+    PENDING=""
+    PRE_BOOT_ID=""
+    if [ -r "$BOOT_STATE_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$BOOT_STATE_FILE"
+    fi
+}
+
+write_boot_state() {
+    local pending="$1"
+    local boot_id="$2"
+    local tmp="${BOOT_STATE_FILE}.tmp.$$"
+    {
+        printf 'PENDING=%q\n' "$pending"
+        printf 'PRE_BOOT_ID=%q\n' "$boot_id"
+    } > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$BOOT_STATE_FILE"
+}
+
+clear_boot_state() {
+    rm -f "$BOOT_STATE_FILE" "$WAIT_LOGGED_FILE"
+}
+
+get_boot_id() {
+    if [ "$DRY_RUN" -eq 1 ] && [ -n "$SIM_BOOT_ID" ]; then
+        printf '%s' "$SIM_BOOT_ID"
+    else
+        cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf 'unknown-boot'
+    fi
+}
+
+get_os_id() {
+    if [ "$DRY_RUN" -eq 1 ] && [ -n "$SIM_OS" ]; then
+        printf '%s' "$SIM_OS"
+    elif [ -r /etc/os-release ]; then
+        (. /etc/os-release && printf '%s' "${ID:-unknown}")
+    else
+        printf 'unknown'
+    fi
+}
+
+get_uptime_sec() {
+    if [ "$DRY_RUN" -eq 1 ] && [ -n "$SIM_UPTIME" ]; then
+        printf '%s' "$SIM_UPTIME"
+    else
+        awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || printf '0'
+    fi
+}
+
+get_var_md5() {
+    if [ -r "$VAR_FILE" ]; then
+        md5sum "$VAR_FILE" | awk '{print $1}'
+    else
+        printf 'missing'
+    fi
+}
+
+# Inspect ubootefi.var + loader state via debian_s10_ubootefi.py (read-only)
+query_boot_info() {
+    local key="$1"
+    PYTHONPATH="$UBOOT_LIB_DIR" python3 - "$VAR_FILE" "$LOADER_CONF" "$ENTRIES_DIR" "$key" <<'PY'
+import sys
+from pathlib import Path
+from debian_s10_ubootefi import (
+    effective_default,
+    md5_bytes,
+    parse_varfile,
+    read_loader_state,
+)
+
+var_path = Path(sys.argv[1])
+loader_conf = Path(sys.argv[2])
+entries_dir = Path(sys.argv[3])
+key = sys.argv[4]
+
+blob = var_path.read_bytes()
+_, entries = parse_varfile(blob)
+loader_state = read_loader_state(loader_conf, entries_dir)
+eff = effective_default(entries, loader_state) or ""
+entries_list = list(loader_state.get("entries", []))
+
+if key == "effective_default":
+    print(eff)
+elif key == "entries":
+    print(",".join(entries_list))
+elif key == "md5":
+    print(md5_bytes(blob))
+elif key == "timeout":
+    print(loader_state.get("timeout") or "")
+else:
+    raise SystemExit(2)
+PY
+}
+
+has_finger_evidence() {
+    [ -r "$FINGER_STATUS" ] || return 1
+    [ -r "$FINGER_REPORT" ] || return 1
+    grep -qE '^STATUS=done([[:space:]]|$)' "$FINGER_STATUS" || return 1
+    grep -qE '^real_tap_ok=1([[:space:]]|$)' "$FINGER_REPORT" || return 1
+    return 0
+}
+
+do_reboot() {
+    local reason="$1"
+    sync
+    if [ "$DRY_RUN" -eq 1 ]; then
+        append_report "[DRY-RUN] reboot requested ($reason)"
+        echo "[DRY-RUN] reboot requested ($reason)"
+        return 0
+    fi
+    append_report "Executing systemctl reboot ($reason)"
+    sync
+    if ! systemctl reboot; then
+        append_report "ERROR: systemctl reboot failed ($reason)"
+        return 1
+    fi
+    return 0
+}
+
+restore_nura_and_fail() {
+    local reason="$1"
+    section_report "FAILURE RECOVERY ($reason)"
+    append_report "Attempting to restore Nura default via $ROLLBACK_NURA"
+    if [ -x "$ROLLBACK_NURA" ] && [ -r "$VAR_FILE" ]; then
+        "$ROLLBACK_NURA" --var "$VAR_FILE" --loader-conf "$LOADER_CONF" --entries-dir "$ENTRIES_DIR" >> "$REPORT_FILE" 2>&1 || true
+    fi
+    clear_boot_state
+    {
+        echo "STATUS=failed"
+        echo "REASON=$reason"
+        echo "TIMESTAMP=$(date -Is)"
+    } > "$STATUS_FILE"
+    chmod 0644 "$STATUS_FILE"
+    sync
+    if [ "$(get_os_id)" = "debian" ]; then
+        do_reboot "failure recovery back to Nura: $reason" || true
+    fi
+}
+
+verify_required_entries() {
+    local entries_csv="$1"
+    case ",$entries_csv," in
+        *,"$DEBIAN_ENTRY",*) ;;
+        *) return 1 ;;
+    esac
+    case ",$entries_csv," in
+        *,"$NURA_ENTRY",*) ;;
+        *) return 1 ;;
+    esac
+    case ",$entries_csv," in
+        *,"$SAFEMODE_ENTRY",*) ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+run_as_debian() {
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u debian -- env "$@"
+    elif [ -x /usr/sbin/runuser ]; then
+        /usr/sbin/runuser -u debian -- env "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo -n -u debian env "$@"
+    else
+        return 1
+    fi
+}
+
+collect_gpu_probe_evidence() {
+    local stage_label="${1:-stage}"
+    local stage_slug="stage"
+    case "$stage_label" in
+        *DEBBOOT*) stage_slug="debboot" ;;
+        *RESTORE*) stage_slug="restore" ;;
+        *)
+            stage_slug="$(printf '%s' "$stage_label" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//')"
+            [ -z "$stage_slug" ] && stage_slug="stage"
+            ;;
+    esac
+
+    local probe_file="$STATE_DIR/gpu-probe-${stage_slug}.txt"
+    local tmp_probe="${probe_file}.tmp.$$"
+    local tmp_stdout="${probe_file}.stdout.tmp.$$"
+    local tmp_stderr="${probe_file}.stderr.tmp.$$"
+    local probe_rc="unavailable"
+    local status_line="" status_detail="" frame_ms="" probe_summary=""
+
+    rm -f "$tmp_probe" "$tmp_stdout" "$tmp_stderr"
+
+    if [ ! -x "$GPU_PROBE_BIN" ]; then
+        probe_summary="UNAVAILABLE stage=${stage_slug} reason=binary_missing path=${GPU_PROBE_BIN}"
+    else
+        probe_rc=0
+        if command -v timeout >/dev/null 2>&1; then
+            EGL_PLATFORM=surfaceless timeout 15 "$GPU_PROBE_BIN" >"$tmp_stdout" 2>"$tmp_stderr" || probe_rc=$?
+        else
+            EGL_PLATFORM=surfaceless "$GPU_PROBE_BIN" >"$tmp_stdout" 2>"$tmp_stderr" || probe_rc=$?
+        fi
+
+        status_line="$(grep -E '^STATUS=' "$tmp_stdout" 2>/dev/null | tail -n 1 | tr -d '\r' || true)"
+        frame_ms="$(sed -n 's/^FRAME_TIME_MS=//p' "$tmp_stdout" 2>/dev/null | tail -n 1 | tr -d '\r' || true)"
+
+        if [ "$probe_rc" -eq 0 ] && printf '%s\n' "$status_line" | grep -qE '^STATUS=PASS([[:space:]]|$)'; then
+            status_detail="${status_line#STATUS=PASS}"
+            status_detail="${status_detail# }"
+            probe_summary="PASS stage=${stage_slug} rc=0"
+            [ -n "$status_detail" ] && probe_summary="${probe_summary} ${status_detail}"
+            [ -n "$frame_ms" ] && probe_summary="${probe_summary} frame_ms=${frame_ms}"
+        else
+            case "$status_line" in
+                STATUS=FAIL*)
+                    status_detail="${status_line#STATUS=FAIL}"
+                    status_detail="${status_detail# }"
+                    ;;
+                STATUS=*)
+                    status_detail="${status_line#STATUS=}"
+                    ;;
+                *)
+                    if [ "$probe_rc" -eq 124 ]; then
+                        status_detail="reason=timeout"
+                    elif [ "$probe_rc" -eq 0 ]; then
+                        status_detail="reason=missing_status"
+                    else
+                        status_detail="reason=exit_${probe_rc}"
+                    fi
+                    ;;
+            esac
+            probe_summary="FAIL stage=${stage_slug} rc=${probe_rc}"
+            [ -n "$status_detail" ] && probe_summary="${probe_summary} ${status_detail}"
+            [ -n "$frame_ms" ] && probe_summary="${probe_summary} frame_ms=${frame_ms}"
+        fi
+    fi
+
+    {
+        echo "STAGE=$stage_slug"
+        echo "TIMESTAMP=$(date -Is)"
+        echo "BINARY=$GPU_PROBE_BIN"
+        echo "EGL_PLATFORM=surfaceless"
+        echo "EXIT_CODE=$probe_rc"
+        echo "SUMMARY=$probe_summary"
+        echo "--- STDOUT ---"
+        if [ -s "$tmp_stdout" ]; then
+            cat "$tmp_stdout"
+        fi
+        if [ -s "$tmp_stderr" ]; then
+            echo "--- STDERR ---"
+            cat "$tmp_stderr"
+        fi
+    } > "$tmp_probe"
+    chmod 0644 "$tmp_probe" 2>/dev/null || true
+    mv -f "$tmp_probe" "$probe_file" 2>/dev/null || true
+    rm -f "$tmp_stdout" "$tmp_stderr"
+
+    append_report "gpu_probe=${probe_summary} file=${probe_file}"
+    return 0
+}
+
+collect_kiosk_evidence() {
+    local stage_label="${1:-stage}"
+    local kiosk_unavail=0
+    local idle_delay="" lock_enabled=""
+    local td_out="" td_sync="" td_ntp=""
+    local screenshot_path="$STATE_DIR/screen-kiosk-unlocked.png"
+    local tmp_png="${screenshot_path}.tmp.$$"
+    local screenshot_bytes=""
+
+    if id debian >/dev/null 2>&1 && [ -S /run/user/1000/bus ] && command -v gsettings >/dev/null 2>&1; then
+        idle_delay="$(run_as_debian XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus gsettings get org.gnome.desktop.session idle-delay 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+        lock_enabled="$(run_as_debian XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus gsettings get org.gnome.desktop.screensaver lock-enabled 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+    fi
+
+    if [ -n "$idle_delay" ]; then
+        append_report "kiosk_gsettings_idle_delay=$idle_delay"
+    else
+        append_report "kiosk_gsettings_idle_delay=unavailable"
+        kiosk_unavail=1
+    fi
+
+    if [ -n "$lock_enabled" ]; then
+        append_report "kiosk_gsettings_lock_enabled=$lock_enabled"
+    else
+        append_report "kiosk_gsettings_lock_enabled=unavailable"
+        kiosk_unavail=1
+    fi
+
+    if command -v timedatectl >/dev/null 2>&1; then
+        td_out="$(timedatectl 2>/dev/null || true)"
+        td_sync="$(printf '%s\n' "$td_out" | sed -n 's/^[[:space:]]*\(System clock synchronized:.*\)$/\1/p' | head -n 1 | tr -d '\r')"
+        td_ntp="$(printf '%s\n' "$td_out" | sed -n 's/^[[:space:]]*\(NTP service:.*\)$/\1/p' | head -n 1 | tr -d '\r')"
+    fi
+
+    if [ -n "$td_sync" ]; then
+        append_report "timedatectl_clock_sync=$td_sync"
+    else
+        append_report "timedatectl_clock_sync=unavailable"
+        kiosk_unavail=1
+    fi
+
+    if [ -n "$td_ntp" ]; then
+        append_report "timedatectl_ntp_service=$td_ntp"
+    else
+        append_report "timedatectl_ntp_service=unavailable"
+        kiosk_unavail=1
+    fi
+
+    rm -f "$tmp_png"
+    if id debian >/dev/null 2>&1 \
+        && [ -S /run/user/1000/wayland-0 ] \
+        && command -v grim >/dev/null 2>&1 \
+        && run_as_debian XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim - > "$tmp_png" 2>/dev/null \
+        && [ -s "$tmp_png" ]; then
+        chmod 0644 "$tmp_png" 2>/dev/null || true
+        mv -f "$tmp_png" "$screenshot_path" 2>/dev/null || true
+        screenshot_bytes="$(wc -c < "$screenshot_path" 2>/dev/null | tr -dc '0-9')"
+        [ -z "$screenshot_bytes" ] && screenshot_bytes=0
+        append_report "kiosk_screenshot=$screenshot_path (${screenshot_bytes} bytes)"
+    else
+        rm -f "$tmp_png"
+        append_report "kiosk_screenshot=unavailable"
+        kiosk_unavail=1
+    fi
+
+    if [ "$kiosk_unavail" -eq 1 ]; then
+        append_report "kiosk evidence: unavailable"
+    else
+        append_report "kiosk_evidence=ok"
+    fi
+    collect_gpu_probe_evidence "$stage_label" || true
+    return 0
+}
+
+measure_debian_stability() {
+    local label="$1"
+    local uptime_sec sys_running failed_out failed_count journal_out journal_err_count
+    local greetd_state phoc_pids phosh_pids osk_pids compositor_ok eff_default var_md5
+
+    uptime_sec="$(get_uptime_sec)"
+    eff_default="$(query_boot_info effective_default 2>/dev/null || printf 'error')"
+    var_md5="$(get_var_md5)"
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        sys_running="$SIM_SYS_RUNNING"
+        failed_count="$SIM_FAILED_UNITS"
+        journal_err_count="$SIM_JOURNAL_ERRORS"
+        compositor_ok="$SIM_COMPOSITOR_OK"
+        failed_out="(dry-run simulated failed_count=$failed_count)"
+        journal_out="(dry-run simulated journal_err_count=$journal_err_count)"
+        greetd_state="active (dry-run)"
+        phoc_pids="sim"
+        phosh_pids="sim"
+        osk_pids="sim"
+    else
+        sys_running="$(systemctl is-system-running 2>&1 || true)"
+        failed_out="$(systemctl --failed --no-pager --plain --no-legend 2>&1 || true)"
+        if [ -z "$failed_out" ]; then
+            failed_count=0
+        else
+            failed_count="$(printf '%s\n' "$failed_out" | grep -c . || true)"
+        fi
+        journal_out="$(journalctl -b -p err --no-pager -q 2>&1 || true)"
+        if [ -z "$journal_out" ]; then
+            journal_err_count=0
+        else
+            journal_err_count="$(printf '%s\n' "$journal_out" | grep -c . || true)"
+        fi
+        greetd_state="$(systemctl is-active greetd 2>&1 || true)"
+        keel_pids="$(pgrep -u 1000 -x keel 2>/dev/null || pgrep -u 1000 -x phoc 2>/dev/null || true)"
+        keel_pids="$(printf '%s' "$keel_pids" | tr '\n' ' ')"
+        deck_pids="$(pgrep -u 1000 -x deck 2>/dev/null || pgrep -u 1000 -x phosh 2>/dev/null || true)"
+        deck_pids="$(printf '%s' "$deck_pids" | tr '\n' ' ')"
+        osk_pids="$(pgrep -u 1000 -x rudder 2>/dev/null || pgrep -u 1000 -f 'phosh-osk-stevia' 2>/dev/null || true)"
+        osk_pids="$(printf '%s' "$osk_pids" | tr '\n' ' ')"
+        phoc_pids="$keel_pids"
+        phosh_pids="$deck_pids"
+        compositor_ok=0
+        if [ "$greetd_state" = "active" ] && [ -n "$keel_pids" ] && [ -n "$deck_pids" ] && [ -S /run/user/1000/wayland-0 ]; then
+            compositor_ok=1
+        fi
+    fi
+
+    section_report "$label STABILITY MEASUREMENT"
+    append_report "os_id=$(get_os_id)"
+    append_report "boot_id=$(get_boot_id)"
+    append_report "uptime_sec=$uptime_sec"
+    append_report "uptime_pretty=$(uptime 2>&1 || true)"
+    append_report "effective_default=$eff_default"
+    append_report "ubootefi_md5=$var_md5"
+    append_report "systemctl_is_system_running=$sys_running"
+    append_report "failed_units_count=$failed_count"
+    [ -n "$failed_out" ] && append_report "failed_units_detail=$failed_out"
+    append_report "journal_err_count=$journal_err_count"
+    [ -n "$journal_out" ] && append_report "journal_err_detail=$journal_out"
+    append_report "greetd_state=$greetd_state"
+    append_report "phoc_pids=${phoc_pids:-none} phosh_pids=${phosh_pids:-none} osk_pids=${osk_pids:-none}"
+    append_report "compositor_session_ok=$compositor_ok"
+    collect_kiosk_evidence "$label" || true
+
+    if [ "$uptime_sec" -ge "$STABILITY_MIN_SEC" ] \
+        && [ "$sys_running" = "running" ] \
+        && [ "$failed_count" -eq 0 ] \
+        && [ "$journal_err_count" -eq 0 ] \
+        && [ "$compositor_ok" -eq 1 ] \
+        && [ "$eff_default" = "$DEBIAN_ENTRY" ]; then
+        append_report "stability_result=PASS"
+        return 0
+    fi
+    append_report "stability_result=FAIL"
+    return 1
+}
+
+# --- Idempotency guard: once terminal status or COMPLETE stage is recorded, do nothing ---
+CURRENT_STAGE="$(read_stage)"
+if [ -r "$STATUS_FILE" ] && grep -qE '^STATUS=(complete|failed)([[:space:]]|$)' "$STATUS_FILE"; then
+    exit 0
+fi
+if [ "$CURRENT_STAGE" = "COMPLETE" ]; then
+    exit 0
+fi
+
+# --- Stage 1: WAIT (no action, check only) ---
+if [ -z "$CURRENT_STAGE" ]; then
+    section_report "STAGE 1: WAIT"
+    append_report "Initialized completion pipeline state machine (check only, no boot mutation)."
+    record_stage "WAIT"
+    CURRENT_STAGE="WAIT"
+fi
+
+# --- Stage 2: ARMED (verify finger evidence exists) ---
+if [ "$CURRENT_STAGE" = "WAIT" ]; then
+    if ! has_finger_evidence; then
+        # Exit 0 silently; leave live boot state untouched.
+        exit 0
+    fi
+    if [ "$DRY_RUN" -eq 0 ] && [ "$(get_os_id)" = "debian" ]; then
+        if systemctl is-active --quiet debian-s10-finger-verify.service 2>/dev/null; then
+            # Let finger-verify finish syncing and rebooting cleanly first.
+            exit 0
+        fi
+    fi
+    section_report "STAGE 2: ARMED"
+    append_report "Finger evidence verified:"
+    append_report "  STATUS: $(tr '\n' '; ' < "$FINGER_STATUS")"
+    append_report "  real_tap_ok: $(grep -E '^real_tap_ok=' "$FINGER_REPORT" | head -n 1)"
+    record_stage "ARMED"
+    CURRENT_STAGE="ARMED"
+fi
+
+# --- Stage 3: DEFAULT (run debian-s10-make-default) ---
+if [ "$CURRENT_STAGE" = "ARMED" ]; then
+    section_report "STAGE 3: DEFAULT"
+    BEFORE_MD5="$(get_var_md5)"
+    BEFORE_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+    ENTRIES_CSV="$(query_boot_info entries 2>/dev/null || printf '')"
+    append_report "before_ubootefi_md5=$BEFORE_MD5"
+    append_report "before_effective_default=$BEFORE_DEF"
+    append_report "entries_list=$ENTRIES_CSV"
+
+    if ! verify_required_entries "$ENTRIES_CSV"; then
+        restore_nura_and_fail "missing required loader entries ($ENTRIES_CSV)"
+        exit 1
+    fi
+
+    if ! "$MAKE_DEFAULT" --var "$VAR_FILE" --loader-conf "$LOADER_CONF" --entries-dir "$ENTRIES_DIR" >> "$REPORT_FILE" 2>&1; then
+        restore_nura_and_fail "debian-s10-make-default failed at STAGE=DEFAULT"
+        exit 1
+    fi
+
+    AFTER_MD5="$(get_var_md5)"
+    AFTER_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+    ENTRIES_AFTER="$(query_boot_info entries 2>/dev/null || printf '')"
+    append_report "after_ubootefi_md5=$AFTER_MD5"
+    append_report "after_effective_default=$AFTER_DEF"
+    append_report "after_entries_list=$ENTRIES_AFTER"
+
+    if [ "$AFTER_DEF" != "$DEBIAN_ENTRY" ] || ! verify_required_entries "$ENTRIES_AFTER"; then
+        restore_nura_and_fail "DEFAULT verification failed (effective_default=$AFTER_DEF entries=$ENTRIES_AFTER)"
+        exit 1
+    fi
+
+    record_stage "DEFAULT"
+    CURRENT_STAGE="DEFAULT"
+fi
+
+# --- Stage 4: DEBBOOT (reboot into Debian as default, measure >= 600s stability) ---
+if [ "$CURRENT_STAGE" = "DEFAULT" ]; then
+    read_boot_state
+    CUR_BOOT_ID="$(get_boot_id)"
+
+    if [ "$PENDING" != "DEBBOOT" ]; then
+        section_report "STAGE 4: DEBBOOT (REBOOT TRIGGER)"
+        write_boot_state "DEBBOOT" "$CUR_BOOT_ID"
+        append_report "Scheduled DEBBOOT check from boot_id=$CUR_BOOT_ID os_id=$(get_os_id)"
+        if ! do_reboot "DEBBOOT: boot into Debian default"; then
+            restore_nura_and_fail "systemctl reboot failed at DEBBOOT trigger"
+            exit 1
+        fi
+        exit 0
+    fi
+
+    if [ "$CUR_BOOT_ID" = "$PRE_BOOT_ID" ]; then
+        exit 0
+    fi
+
+    CUR_OS="$(get_os_id)"
+    CUR_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+    if [ "$CUR_OS" != "debian" ] || [ "$CUR_DEF" != "$DEBIAN_ENTRY" ]; then
+        section_report "STAGE 4: DEBBOOT (MEASURED FAILURE)"
+        append_report "ERROR: Debian default did not take effect on boot_id=$CUR_BOOT_ID (os_id=$CUR_OS effective_default=$CUR_DEF)"
+        write_atomic "$FAILED_REASON_FILE" "debboot_default_not_effective"
+        clear_boot_state
+        record_stage "DEBBOOT"
+        CURRENT_STAGE="DEBBOOT"
+    else
+        UPTIME_SEC="$(get_uptime_sec)"
+        if [ "$UPTIME_SEC" -lt "$STABILITY_MIN_SEC" ]; then
+            if [ "$DRY_RUN" -eq 0 ] && [ "$UPTIME_SEC" -ge 580 ]; then
+                sleep "$((STABILITY_MIN_SEC - UPTIME_SEC + 2))"
+                UPTIME_SEC="$(get_uptime_sec)"
+            else
+                if [ ! -f "$WAIT_LOGGED_FILE" ] || [ "$(cat "$WAIT_LOGGED_FILE" 2>/dev/null)" != "$CUR_BOOT_ID" ]; then
+                    append_report "DEBBOOT: Debian booted as default (boot_id=$CUR_BOOT_ID, uptime=${UPTIME_SEC}s < ${STABILITY_MIN_SEC}s); waiting for timer at T+>=${STABILITY_MIN_SEC}s"
+                    write_atomic "$WAIT_LOGGED_FILE" "$CUR_BOOT_ID"
+                fi
+                exit 0
+            fi
+        fi
+
+        if measure_debian_stability "STAGE 4: DEBBOOT"; then
+            clear_boot_state
+            record_stage "DEBBOOT"
+            CURRENT_STAGE="DEBBOOT"
+        else
+            append_report "ERROR: DEBBOOT stability check failed; transitioning to ROLLBACK"
+            write_atomic "$FAILED_REASON_FILE" "debboot_stability_failed"
+            clear_boot_state
+            record_stage "DEBBOOT"
+            CURRENT_STAGE="DEBBOOT"
+        fi
+    fi
+fi
+
+# --- Stage 5: ROLLBACK (run debian-s10-rollback-nura, reboot into Nura, record Nura boot) ---
+if [ "$CURRENT_STAGE" = "DEBBOOT" ]; then
+    read_boot_state
+    CUR_BOOT_ID="$(get_boot_id)"
+
+    if [ "$PENDING" != "ROLLBACK" ]; then
+        section_report "STAGE 5: ROLLBACK (EXECUTION)"
+        BEFORE_MD5="$(get_var_md5)"
+        append_report "before_ubootefi_md5=$BEFORE_MD5"
+        if ! "$ROLLBACK_NURA" --var "$VAR_FILE" --loader-conf "$LOADER_CONF" --entries-dir "$ENTRIES_DIR" >> "$REPORT_FILE" 2>&1; then
+            restore_nura_and_fail "debian-s10-rollback-nura failed at STAGE=ROLLBACK"
+            exit 1
+        fi
+        AFTER_MD5="$(get_var_md5)"
+        AFTER_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+        append_report "after_ubootefi_md5=$AFTER_MD5"
+        append_report "after_effective_default=$AFTER_DEF"
+        if [ "$AFTER_DEF" != "$NURA_ENTRY" ]; then
+            restore_nura_and_fail "rollback did not restore Nura default (effective_default=$AFTER_DEF)"
+            exit 1
+        fi
+        write_boot_state "ROLLBACK" "$CUR_BOOT_ID"
+        if ! do_reboot "ROLLBACK: boot into Nura default"; then
+            restore_nura_and_fail "systemctl reboot failed at ROLLBACK trigger"
+            exit 1
+        fi
+        exit 0
+    fi
+
+    if [ "$CUR_BOOT_ID" = "$PRE_BOOT_ID" ]; then
+        exit 0
+    fi
+
+    CUR_OS="$(get_os_id)"
+    CUR_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        SYS_RUNNING="$SIM_SYS_RUNNING"
+        FAILED_COUNT="$SIM_FAILED_UNITS"
+        FAILED_OUT="(dry-run simulated failed_count=$FAILED_COUNT)"
+    else
+        SYS_RUNNING="$(systemctl is-system-running 2>&1 || true)"
+        if [ "$SYS_RUNNING" = "starting" ]; then
+            for _ in $(seq 1 15); do
+                sleep 2
+                SYS_RUNNING="$(systemctl is-system-running 2>&1 || true)"
+                [ "$SYS_RUNNING" != "starting" ] && break
+            done
+        fi
+        if [ "$SYS_RUNNING" = "starting" ] && [ "$(get_uptime_sec)" -lt 120 ]; then
+            exit 0
+        fi
+        FAILED_OUT="$(systemctl --failed --no-pager --plain --no-legend 2>&1 || true)"
+        if [ -z "$FAILED_OUT" ]; then
+            FAILED_COUNT=0
+        else
+            FAILED_COUNT="$(printf '%s\n' "$FAILED_OUT" | grep -c . || true)"
+        fi
+    fi
+
+    section_report "STAGE 5: ROLLBACK (NURA BOOT VERIFIED)"
+    append_report "os_id=$CUR_OS"
+    append_report "uname_r=$(uname -r)"
+    append_report "boot_id=$CUR_BOOT_ID"
+    append_report "uptime_sec=$(get_uptime_sec)"
+    append_report "effective_default=$CUR_DEF"
+    append_report "ubootefi_md5=$(get_var_md5)"
+    append_report "systemctl_is_system_running=$SYS_RUNNING"
+    append_report "failed_units_count=$FAILED_COUNT"
+    [ -n "$FAILED_OUT" ] && append_report "failed_units_detail=$FAILED_OUT"
+
+    if [ "$CUR_OS" != "nura" ] || [ "$CUR_DEF" != "$NURA_ENTRY" ] || [ "$FAILED_COUNT" -ne 0 ]; then
+        restore_nura_and_fail "Nura rollback boot check failed (os_id=$CUR_OS effective_default=$CUR_DEF failed=$FAILED_COUNT)"
+        exit 1
+    fi
+
+    clear_boot_state
+    record_stage "ROLLBACK"
+    CURRENT_STAGE="ROLLBACK"
+
+    if [ -r "$FAILED_REASON_FILE" ]; then
+        REASON="$(cat "$FAILED_REASON_FILE")"
+        section_report "PIPELINE STOPPED AFTER NURA ROLLBACK ($REASON)"
+        {
+            echo "STATUS=failed"
+            echo "REASON=$REASON"
+            echo "NURA_ROLLBACK_OK=1"
+            echo "TIMESTAMP=$(date -Is)"
+        } > "$STATUS_FILE"
+        chmod 0644 "$STATUS_FILE"
+        sync
+        exit 0
+    fi
+fi
+
+# --- Stage 6: RESTORE (re-apply debian-s10-make-default, reboot into Debian, measure >= 600s) ---
+if [ "$CURRENT_STAGE" = "ROLLBACK" ]; then
+    read_boot_state
+    CUR_BOOT_ID="$(get_boot_id)"
+
+    if [ "$PENDING" != "RESTORE" ]; then
+        section_report "STAGE 6: RESTORE (RE-APPLY DEFAULT)"
+        BEFORE_MD5="$(get_var_md5)"
+        append_report "before_ubootefi_md5=$BEFORE_MD5"
+        if ! "$MAKE_DEFAULT" --var "$VAR_FILE" --loader-conf "$LOADER_CONF" --entries-dir "$ENTRIES_DIR" >> "$REPORT_FILE" 2>&1; then
+            restore_nura_and_fail "debian-s10-make-default failed at STAGE=RESTORE"
+            exit 1
+        fi
+        AFTER_MD5="$(get_var_md5)"
+        AFTER_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+        ENTRIES_AFTER="$(query_boot_info entries 2>/dev/null || printf '')"
+        append_report "after_ubootefi_md5=$AFTER_MD5"
+        append_report "after_effective_default=$AFTER_DEF"
+        append_report "after_entries_list=$ENTRIES_AFTER"
+        if [ "$AFTER_DEF" != "$DEBIAN_ENTRY" ] || ! verify_required_entries "$ENTRIES_AFTER"; then
+            restore_nura_and_fail "RESTORE make-default verification failed (effective_default=$AFTER_DEF)"
+            exit 1
+        fi
+        write_boot_state "RESTORE" "$CUR_BOOT_ID"
+        if ! do_reboot "RESTORE: boot into restored Debian default"; then
+            restore_nura_and_fail "systemctl reboot failed at RESTORE trigger"
+            exit 1
+        fi
+        exit 0
+    fi
+
+    if [ "$CUR_BOOT_ID" = "$PRE_BOOT_ID" ]; then
+        exit 0
+    fi
+
+    CUR_OS="$(get_os_id)"
+    CUR_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+    if [ "$CUR_OS" != "debian" ] || [ "$CUR_DEF" != "$DEBIAN_ENTRY" ]; then
+        restore_nura_and_fail "RESTORE Debian boot failed (os_id=$CUR_OS effective_default=$CUR_DEF)"
+        exit 1
+    fi
+
+    UPTIME_SEC="$(get_uptime_sec)"
+    if [ "$UPTIME_SEC" -lt "$STABILITY_MIN_SEC" ]; then
+        if [ "$DRY_RUN" -eq 0 ] && [ "$UPTIME_SEC" -ge 580 ]; then
+            sleep "$((STABILITY_MIN_SEC - UPTIME_SEC + 2))"
+            UPTIME_SEC="$(get_uptime_sec)"
+        else
+            if [ ! -f "$WAIT_LOGGED_FILE" ] || [ "$(cat "$WAIT_LOGGED_FILE" 2>/dev/null)" != "$CUR_BOOT_ID" ]; then
+                append_report "RESTORE: Debian booted as default (boot_id=$CUR_BOOT_ID, uptime=${UPTIME_SEC}s < ${STABILITY_MIN_SEC}s); waiting for timer at T+>=${STABILITY_MIN_SEC}s"
+                write_atomic "$WAIT_LOGGED_FILE" "$CUR_BOOT_ID"
+            fi
+            exit 0
+        fi
+    fi
+
+    if measure_debian_stability "STAGE 6: RESTORE"; then
+        clear_boot_state
+        record_stage "RESTORE"
+        CURRENT_STAGE="RESTORE"
+    else
+        restore_nura_and_fail "RESTORE stability check failed"
+        exit 1
+    fi
+fi
+
+# --- Stage 7: COMPLETE (record STATUS=complete + summary; no further action on later boots) ---
+if [ "$CURRENT_STAGE" = "RESTORE" ]; then
+    FINAL_DEF="$(query_boot_info effective_default 2>/dev/null || printf 'unknown')"
+    FINAL_MD5="$(get_var_md5)"
+    FINAL_ENTRIES="$(query_boot_info entries 2>/dev/null || printf '')"
+
+    section_report "STAGE 7: COMPLETE"
+    append_report "STATUS=complete"
+    append_report "effective_default=$FINAL_DEF"
+    append_report "ubootefi_md5=$FINAL_MD5"
+    append_report "entries_list=$FINAL_ENTRIES"
+    append_report "summary: finger evidence verified, Debian default switch + >=600s boot #1 verified, Nura rollback + boot verified, Debian default restore + >=600s boot #2 verified."
+
+    {
+        echo "STATUS=complete"
+        echo "COMPLETED_AT=$(date -Is)"
+        echo "EFFECTIVE_DEFAULT=$FINAL_DEF"
+        echo "UBOOTEFI_MD5=$FINAL_MD5"
+        echo "ENTRIES=$FINAL_ENTRIES"
+        echo "STAGES=WAIT,ARMED,DEFAULT,DEBBOOT,ROLLBACK,RESTORE,COMPLETE"
+    } > "$STATUS_FILE"
+    chmod 0644 "$STATUS_FILE"
+    record_stage "COMPLETE"
+    sync
+fi
+
+exit 0

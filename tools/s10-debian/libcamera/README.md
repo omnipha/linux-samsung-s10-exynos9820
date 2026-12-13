@@ -1,0 +1,46 @@
+# `libcamera` `simple` Pipeline & SoftISP for Galaxy S10+ (`samsung,beyond2lte`)
+
+Debian `trixie` packages `libcamera` `0.4.0-7` (`LGPL-2.1-or-later`). The upstream `SimplePipelineHandler` (`src/libcamera/pipeline/simple/simple.cpp`) uses an explicit `supportedDevices[]` list, so `exynos9820-csis` (`/dev/media0`–`/dev/media3`) was ignored and `cam`, `libcamerasrc`, PipeWire (`libspa-0.2-libcamera`), and GNOME `snapshot` saw zero cameras.
+
+## Patches
+
+1. **`libcamera-softisp-stop-fix.patch`** (upstream `libcamera` `LGPL-2.1-or-later` commits `9bc8b6a573a6`, `b72d78947557`, `ba4715ffedea`, `cd32e069ecf2`, `72a890e11ada`, `86ffaf936dc6`, `ebe53fdbe64e`, and `8c30369119f4`):
+   - Makes `SoftwareIsp` inherit `Object` so its signals dispatch on the `CameraManager` thread, tracks `queuedInputBuffers_` / `queuedOutputBuffers_` across `SoftwareIsp::queueBuffers()` and `stop()`, adds `Thread::dispatchMessages(..., Object *receiver)` and public `Thread::removeMessages()`, and drains/cancels in-flight SoftISP buffers before `PipelineHandler::stop()` asserts `queuedRequests_.empty()`.
+   - Fixes `pipewire` crashing with `SIGABRT` (`FATAL default pipeline_handler.cpp:375 assertion "data->queuedRequests_.empty()" failed in stop()`) when `snapshot` or a PipeWire `libcamera` stream disconnects mid-frame.
+2. **`libcamera-exynos9820-beyond2lte.patch`**:
+   - **`src/libcamera/pipeline/simple/simple.cpp`**:
+     - Registers `{ "exynos9820-csis", {}, true }` in `supportedDevices[]` with `swIspEnabled = true`, enabling CPU SoftISP (`debayer_cpu` + `IPASoftSimple` AE/AWB/BLC) over `/dev/udmabuf` (accessible to the active seat user via Debian's `70-uaccess.rules`).
+   - **`src/ipa/libipa/camera_sensor_helper.cpp`**:
+     - Adds `CameraSensorHelperS5kCis` (`blackLevel_ = 4096` for 10-bit black pedestal `64`, `AnalogueGainLinear{ 1, 0, 0, 32 }` matching `S5K_GAIN_MIN = 0x20` `1.0x` in `s5k-cis.c`) and registers all five `s5k-cis` sensors (`s5k2l4`, `s5k3j1`, `s5k3m3`, `s5k3p9`, `s5k4ha`).
+   - **`src/libcamera/sensor/camera_sensor_properties.cpp`**:
+     - Adds `unitCellSize` and `sensorDelays` (`{ 2, 2, 2, 2 }`) for `s5k2l4`, `s5k3j1`, `s5k3m3`, `s5k3p9`, and `s5k4ha`.
+   - **`src/libcamera/software_isp/software_isp.cpp`**:
+     - Removes `DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap` from `SoftwareIsp::SoftwareIsp()` (`SystemHeap | UDmaBuf` only) so SoftISP processed output buffers allocate from `/dev/dma_heap/system` or `/dev/udmabuf` rather than exhausting the `192 MiB` CMA pool (`/dev/dma_heap/reserved`) needed by `exynos9820-csis` raw V4L2 buffers (e.g., `4604x3456-ABGR8888` `63.6 MiB`/frame on `s5k3p9`).
+3. **`s5k-simple-ipa.yaml`**:
+   - Baseline SoftISP IPA tuning file (`BlackLevel`, `Awb`, `Lut`, `Agc`, matching `uncalibrated.yaml`) installed as `s5k2l4.yaml`, `s5k3j1.yaml`, `s5k3m3.yaml`, `s5k3p9.yaml`, and `s5k4ha.yaml` under `/usr/local/share/libcamera/ipa/simple/` so `IPAProxy` does not emit `Configuration file '<sensor>.yaml' not found` warnings.
+4. **`52-beyond2lte-camera.conf`**:
+   - WirePlumber `monitor.libcamera.rules` drop-in installed to `/etc/wireplumber/wireplumber.conf.d/52-beyond2lte-camera.conf` so all five sensors carry distinct descriptions (`Rear Camera (Main)`, `Rear Camera (Ultrawide)`, `Rear Camera (Telephoto)`, `Front Camera`, `Front Camera (Secondary)`) and `s5k2l4` (`Rear Camera (Main)`) is selected as the default PipeWire camera (`priority.session = 900`).
+
+## Apply, Build & Install
+
+Built against Debian `trixie` `libcamera` `0.4.0-7` (`libyaml-dev`, `libgnutls28-dev`, `python3-jinja2`, `python3-ply`, `libdrm-dev`, `libjpeg-dev`, `libtiff-dev`, `libyuv-dev`, `libevent-dev`, `libgstreamer-plugins-base1.0-dev`):
+
+```sh
+patch -p1 < libcamera-softisp-stop-fix.patch
+patch -p1 < libcamera-exynos9820-beyond2lte.patch
+meson setup _build --prefix=/usr/local --libdir=lib/aarch64-linux-gnu \
+  -Dgstreamer=enabled -Dtracing=disabled -Dpycamera=disabled \
+  -Dqcam=disabled -Dtest=false -Dv4l2=false -Ddocumentation=disabled \
+  -Dpipelines=simple -Dipas=simple
+ninja -C _build -j6
+sudo ninja -C _build install
+for s in s5k2l4 s5k3j1 s5k3m3 s5k3p9 s5k4ha; do
+  sudo install -m 0644 s5k-simple-ipa.yaml "/usr/local/share/libcamera/ipa/simple/${s}.yaml"
+done
+sudo ldconfig
+sudo dpkg-divert --local --rename \
+  --divert /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibcamera.so.distrib \
+  --add /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibcamera.so
+sudo ln -sfn /usr/local/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibcamera.so \
+  /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibcamera.so
+```

@@ -1,0 +1,757 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""
+beyond2lte-wifi-watchdog - Recover brcmfmac Wi-Fi on scan failures and post-resume
+stalls on Samsung Galaxy S10+ (beyond2lte, SM-G975F).
+
+Adapted from omnipha/linux-samsung-s10-exynos9820 Documentation/beyond1lte/beyond1lte-wifi-watchdog
+(commit fd8f69f63). On BCM4375/5 PCIe (brcmfmac), scan MAC randomization or firmware
+stalls can trigger brcmf_escan_timeout, sched_scan failures, or commonring -12 errors.
+"""
+
+import argparse
+from collections import deque
+from contextlib import contextmanager
+import fcntl
+import os
+import re
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+PROG = "beyond2lte-wifi-watchdog"
+
+DEFAULT_DT_COMPAT = "/sys/firmware/devicetree/base/compatible"
+DEFAULT_PROC_MODULES = "/proc/modules"
+DEFAULT_SYSFS_NET = "/sys/class/net"
+DEFAULT_NM_CONF = "/etc/NetworkManager/conf.d/90-beyond2lte-wifi.conf"
+DEFAULT_LOCK_FILE = "/run/beyond2lte-wifi-watchdog.lock"
+DEFAULT_MODPROBE = "modprobe"
+DEFAULT_JOURNALCTL = "journalctl"
+DEFAULT_NMCLI = "nmcli"
+DEFAULT_PING = "ping"
+DEFAULT_PING_TARGET = "1.1.1.1"
+DEFAULT_IFACE = "wlp1s0"
+DEFAULT_JOURNAL_MATCHES = (
+    "_TRANSPORT=kernel",
+    "+",
+    "_SYSTEMD_UNIT=wpa_supplicant.service",
+    "+",
+    "_SYSTEMD_UNIT=NetworkManager.service",
+)
+
+DEFAULT_THRESHOLD = 3
+DEFAULT_WINDOW_SEC = 180.0
+DEFAULT_COOLDOWN_SEC = 180.0
+DEFAULT_COALESCE_SEC = 1.5
+DEFAULT_RESUME_TIMEOUT_SEC = 60.0
+DEFAULT_POLL_INTERVAL_SEC = 1.0
+DEFAULT_SETTLE_SEC = 1.0
+DEFAULT_NM_TOGGLE_SETTLE_SEC = 1.0
+DEFAULT_WAIT_IFACE_SEC = 15.0
+DEFAULT_CONNECT_TIMEOUT_SEC = 30.0
+DEFAULT_RESTORE_ATTEMPTS = 2
+
+VENDOR_SUBMODULES = ("brcmfmac_wcc", "brcmfmac_bca", "brcmfmac_cyw")
+
+SCAN_FAIL_PATTERNS = (
+    re.compile(r"\bCTRL-EVENT-SCAN-FAILED\b"),
+    re.compile(r"\bbrcmf_cfg80211_scan:\s+scan error\s+\(-?\d+\)"),
+    re.compile(r"\bbrcmf_escan_timeout:\s+timer expired\b"),
+    re.compile(r"\bFailed to initiate sched scan\b"),
+    re.compile(r"\bbrcmf_msgbuf_tx_ioctl:\s+Failed to reserve space in commonring\b"),
+)
+SCAN_RECOVERY_PATTERNS = (
+    re.compile(r"\bCTRL-EVENT-SCAN-RESULTS\b"),
+    re.compile(r"\bCTRL-EVENT-CONNECTED\b"),
+)
+CONNECTED_PATTERN = re.compile(r"\bCTRL-EVENT-CONNECTED\b")
+RESUME_PATTERNS = (
+    re.compile(r"\bPM:\s+suspend exit\b"),
+    re.compile(r"\bPM:\s+resume from suspend-to-idle\b"),
+)
+
+_STOP = False
+
+
+def _handle_signal(_signum, _frame):
+    global _STOP
+    _STOP = True
+
+
+def log(msg):
+    print(f"{PROG}: {msg}", flush=True)
+
+
+def err(msg):
+    print(f"{PROG}: ERROR: {msg}", file=sys.stderr, flush=True)
+
+
+def is_beyond2lte_dt(dt_compat_path):
+    try:
+        with open(dt_compat_path, "rb") as fh:
+            compat = fh.read().split(b"\x00")
+        return b"samsung,beyond2lte" in compat
+    except OSError:
+        return False
+
+
+def loaded_modules(proc_modules_path):
+    mods = []
+    try:
+        with open(proc_modules_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if parts:
+                    mods.append(parts[0])
+    except OSError:
+        return []
+    return mods
+
+
+def detect_brcmf_iface(sysfs_net_dir, fallback=DEFAULT_IFACE):
+    """Find the active brcmfmac wireless interface name (e.g. wlp1s0 or wlan0)."""
+    try:
+        entries = sorted(os.listdir(sysfs_net_dir))
+    except OSError:
+        return fallback
+
+    for entry in entries:
+        driver_link = os.path.join(sysfs_net_dir, entry, "device", "driver")
+        try:
+            if os.path.basename(os.path.realpath(driver_link)) == "brcmfmac":
+                return entry
+        except OSError:
+            continue
+
+    for candidate in (fallback, "wlp1s0", "wlan0"):
+        if candidate and os.path.isdir(os.path.join(sysfs_net_dir, candidate)):
+            return candidate
+    return fallback
+
+
+def iface_exists(sysfs_net_dir, ifname=DEFAULT_IFACE):
+    return os.path.isdir(os.path.join(sysfs_net_dir, ifname))
+
+
+def read_iface_operstate(sysfs_net_dir, ifname=DEFAULT_IFACE):
+    path = os.path.join(sysfs_net_dir, ifname, "operstate")
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return "missing"
+
+
+def check_nm_conf(nm_conf_path):
+    if not os.path.isfile(nm_conf_path):
+        return "missing"
+    try:
+        with open(nm_conf_path, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.read()
+    except OSError:
+        return "unreadable"
+    has_rand = bool(re.search(r"^\s*wifi\.scan-rand-mac-address\s*=\s*(no|false|0)\s*$", content, re.M))
+    has_ps = bool(re.search(r"^\s*wifi\.powersave\s*=\s*2\s*$", content, re.M))
+    if has_rand and has_ps:
+        return "configured"
+    return "incomplete"
+
+
+class ScanStallDetector:
+    """Sliding-window detector for scan failures and post-resume link stalls."""
+
+    def __init__(
+        self,
+        threshold=DEFAULT_THRESHOLD,
+        window_sec=DEFAULT_WINDOW_SEC,
+        cooldown_sec=DEFAULT_COOLDOWN_SEC,
+        coalesce_sec=DEFAULT_COALESCE_SEC,
+        resume_timeout_sec=DEFAULT_RESUME_TIMEOUT_SEC,
+    ):
+        self.threshold = threshold
+        self.window_sec = window_sec
+        self.cooldown_sec = cooldown_sec
+        self.coalesce_sec = coalesce_sec
+        self.resume_timeout_sec = resume_timeout_sec
+        self.events = deque()
+        self.last_event_ts = None
+        self.last_reload_ts = None
+        self.resume_pending_since = None
+        self.connected_since_resume = False
+
+    def reset(self):
+        self.events.clear()
+        self.last_event_ts = None
+
+    def _in_cooldown(self, now):
+        return self.last_reload_ts is not None and (now - self.last_reload_ts) < self.cooldown_sec
+
+    def _trigger_reload(self, now):
+        self.reset()
+        self.resume_pending_since = None
+        self.last_reload_ts = now
+        return True
+
+    def process_line(self, line, now):
+        """Process one log line at monotonic time `now`. Return True if reload needed."""
+        if any(pat.search(line) for pat in RESUME_PATTERNS):
+            if self.resume_pending_since is None or (now - self.resume_pending_since) > self.coalesce_sec:
+                self.resume_pending_since = now
+                self.connected_since_resume = False
+            return False
+
+        if CONNECTED_PATTERN.search(line):
+            self.connected_since_resume = True
+            self.resume_pending_since = None
+            self.reset()
+            return False
+
+        for pat in SCAN_RECOVERY_PATTERNS:
+            if pat.search(line):
+                self.reset()
+                return False
+
+        matched = any(pat.search(line) for pat in SCAN_FAIL_PATTERNS)
+        if not matched:
+            return False
+
+        if self._in_cooldown(now):
+            return False
+
+        if self.last_event_ts is not None and (now - self.last_event_ts) < self.coalesce_sec:
+            return False
+
+        self.last_event_ts = now
+        self.events.append(now)
+
+        cutoff = now - self.window_sec
+        while self.events and self.events[0] < cutoff:
+            self.events.popleft()
+
+        if len(self.events) >= self.threshold:
+            return self._trigger_reload(now)
+
+        return False
+
+    def check_resume_timeout(self, now, operstate):
+        """Return True if Wi-Fi stayed down without CONNECTED past resume_timeout_sec."""
+        if self.resume_pending_since is None:
+            return False
+
+        if self.connected_since_resume:
+            self.resume_pending_since = None
+            return False
+
+        if (now - self.resume_pending_since) <= self.resume_timeout_sec:
+            return False
+
+        if operstate == "up":
+            self.resume_pending_since = None
+            return False
+
+        if self._in_cooldown(now):
+            return False
+
+        return self._trigger_reload(now)
+
+
+def reload_brcmfmac(
+    modprobe_bin=DEFAULT_MODPROBE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    ifname=DEFAULT_IFACE,
+    settle_sec=DEFAULT_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Unload brcmfmac (and vendor submodules) and reload brcmfmac."""
+    mods = loaded_modules(proc_modules_path)
+    unload_list = [m for m in VENDOR_SUBMODULES if m in mods]
+    if "brcmfmac" in mods:
+        unload_list.append("brcmfmac")
+
+    if unload_list:
+        log(f"unloading modules: {' '.join(unload_list)}")
+        res = run_cmd(
+            [modprobe_bin, "-r", *unload_list],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err(f"modprobe -r {' '.join(unload_list)} failed (rc={res.returncode}): {res.stderr.strip()}")
+            return False
+    else:
+        log("brcmfmac not currently loaded; loading directly")
+
+    if settle_sec > 0:
+        sleep_fn(settle_sec)
+
+    log("loading module: brcmfmac")
+    res = run_cmd(
+        [modprobe_bin, "brcmfmac"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        err(f"modprobe brcmfmac failed (rc={res.returncode}): {res.stderr.strip()}")
+        return False
+
+    deadline = monotonic_fn() + wait_iface_sec
+    while monotonic_fn() < deadline:
+        resolved = detect_brcmf_iface(sysfs_net_dir, fallback=ifname)
+        if iface_exists(sysfs_net_dir, resolved):
+            log(f"{resolved} reappeared after brcmfmac reload")
+            return True
+        sleep_fn(0.25)
+
+    err(f"timed out waiting {wait_iface_sec}s for {ifname} after brcmfmac reload")
+    return False
+
+
+def _nmcli_available(nmcli_bin):
+    return bool(nmcli_bin) and (os.path.isabs(nmcli_bin) and os.access(nmcli_bin, os.X_OK) or shutil.which(nmcli_bin))
+
+
+@contextmanager
+def recovery_lock(lock_path):
+    """Serialize brcmfmac reload/NM cycle across --watch and --restore."""
+    if not lock_path:
+        yield
+        return
+    fh = None
+    try:
+        parent = os.path.dirname(lock_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fh = open(lock_path, "a+", encoding="utf-8")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if fh is not None:
+            fh.close()
+            fh = None
+    try:
+        yield
+    finally:
+        if fh is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            fh.close()
+
+
+def set_nm_wifi_radio(state, nmcli_bin=DEFAULT_NMCLI, run_cmd=subprocess.run):
+    """Set NetworkManager Wi-Fi radio 'on' or 'off'."""
+    if not _nmcli_available(nmcli_bin):
+        err(f"nmcli binary not available: {nmcli_bin}")
+        return False
+
+    log(f"setting NetworkManager Wi-Fi radio {state}")
+    res = run_cmd([nmcli_bin, "radio", "wifi", state], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        err(f"nmcli radio wifi {state} failed (rc={res.returncode}): {res.stderr.strip()}")
+        return False
+    return True
+
+
+def nm_device_connected(nmcli_bin=DEFAULT_NMCLI, ifname=DEFAULT_IFACE, run_cmd=subprocess.run):
+    """Return True if NetworkManager reports `ifname` in connected state."""
+    if not _nmcli_available(nmcli_bin):
+        return True
+    res = run_cmd([nmcli_bin, "-t", "-f", "DEVICE,STATE", "device"], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        return False
+    for line in res.stdout.splitlines():
+        parts = line.split(":", 1)
+        if len(parts) == 2 and parts[0] == ifname and parts[1].strip() == "connected":
+            return True
+    return False
+
+
+def wait_for_connection(
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nmcli_bin=DEFAULT_NMCLI,
+    ping_bin=DEFAULT_PING,
+    ping_target=DEFAULT_PING_TARGET,
+    ifname=DEFAULT_IFACE,
+    connect_timeout_sec=DEFAULT_CONNECT_TIMEOUT_SEC,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Wait until Wi-Fi is operstate up, NM connected, and optional ping succeeds."""
+    start = monotonic_fn()
+    deadline = start + connect_timeout_sec
+    connected = False
+    active_iface = ifname
+
+    while monotonic_fn() < deadline:
+        active_iface = detect_brcmf_iface(sysfs_net_dir, fallback=ifname)
+        oper = read_iface_operstate(sysfs_net_dir, active_iface)
+        if oper == "up" and nm_device_connected(nmcli_bin=nmcli_bin, ifname=active_iface, run_cmd=run_cmd):
+            connected = True
+            break
+        sleep_fn(0.5)
+
+    if not connected:
+        oper = read_iface_operstate(sysfs_net_dir, active_iface)
+        err(f"timed out after {connect_timeout_sec:.0f}s waiting for {active_iface} connection (operstate={oper})")
+        return False
+
+    elapsed = monotonic_fn() - start
+    log(f"{active_iface} connected in {elapsed:.1f}s")
+
+    if ping_target:
+        while monotonic_fn() < deadline:
+            res = run_cmd([ping_bin, "-c", "1", "-W", "2", ping_target], capture_output=True, text=True, check=False)
+            if res.returncode == 0:
+                log(f"uplink ping {ping_target} OK")
+                return True
+            sleep_fn(0.5)
+        err(f"uplink ping {ping_target} failed after {active_iface} connected")
+        return False
+
+    return True
+
+
+def _connection_healthy(
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nmcli_bin=DEFAULT_NMCLI,
+    ping_bin=DEFAULT_PING,
+    ping_target=DEFAULT_PING_TARGET,
+    ifname=DEFAULT_IFACE,
+    run_cmd=subprocess.run,
+):
+    active_iface = detect_brcmf_iface(sysfs_net_dir, fallback=ifname)
+    if read_iface_operstate(sysfs_net_dir, active_iface) != "up":
+        return False
+    if not nm_device_connected(nmcli_bin=nmcli_bin, ifname=active_iface, run_cmd=run_cmd):
+        return False
+    if ping_target:
+        res = run_cmd([ping_bin, "-c", "1", "-W", "2", ping_target], capture_output=True, text=True, check=False)
+        return res.returncode == 0
+    return True
+
+
+def _reload_with_nm(
+    modprobe_bin=DEFAULT_MODPROBE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nmcli_bin=DEFAULT_NMCLI,
+    ifname=DEFAULT_IFACE,
+    settle_sec=DEFAULT_SETTLE_SEC,
+    nm_toggle_settle_sec=DEFAULT_NM_TOGGLE_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
+    require_nmcli=False,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Disable NM Wi-Fi radio before reload and re-enable after to avoid mid-scan aborts."""
+    has_nmcli = _nmcli_available(nmcli_bin)
+    if require_nmcli and not has_nmcli:
+        err(f"nmcli binary not available: {nmcli_bin}")
+        return False
+
+    if has_nmcli:
+        if not set_nm_wifi_radio("off", nmcli_bin=nmcli_bin, run_cmd=run_cmd):
+            return False
+        if nm_toggle_settle_sec > 0:
+            sleep_fn(nm_toggle_settle_sec)
+
+    ok = reload_brcmfmac(
+        modprobe_bin=modprobe_bin,
+        proc_modules_path=proc_modules_path,
+        sysfs_net_dir=sysfs_net_dir,
+        ifname=ifname,
+        settle_sec=settle_sec,
+        wait_iface_sec=wait_iface_sec,
+        run_cmd=run_cmd,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+
+    if has_nmcli:
+        if not set_nm_wifi_radio("on", nmcli_bin=nmcli_bin, run_cmd=run_cmd):
+            return False
+
+    return ok
+
+
+def restore_wifi(
+    modprobe_bin=DEFAULT_MODPROBE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nmcli_bin=DEFAULT_NMCLI,
+    ping_bin=DEFAULT_PING,
+    ping_target=DEFAULT_PING_TARGET,
+    ifname=DEFAULT_IFACE,
+    settle_sec=DEFAULT_SETTLE_SEC,
+    nm_toggle_settle_sec=DEFAULT_NM_TOGGLE_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
+    connect_timeout_sec=DEFAULT_CONNECT_TIMEOUT_SEC,
+    attempts=DEFAULT_RESTORE_ATTEMPTS,
+    lock_path=None,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Reload brcmfmac, toggle nmcli radio wifi off/on, and verify restoration."""
+    total_attempts = max(1, attempts)
+    for attempt in range(1, total_attempts + 1):
+        if attempt > 1:
+            if _connection_healthy(
+                sysfs_net_dir=sysfs_net_dir,
+                nmcli_bin=nmcli_bin,
+                ping_bin=ping_bin,
+                ping_target=ping_target,
+                ifname=ifname,
+                run_cmd=run_cmd,
+            ):
+                log(f"{ifname} already recovered before restore retry {attempt}/{total_attempts}")
+                return True
+            log(f"restore attempt {attempt}/{total_attempts}")
+
+        with recovery_lock(lock_path):
+            if not _reload_with_nm(
+                modprobe_bin=modprobe_bin,
+                proc_modules_path=proc_modules_path,
+                sysfs_net_dir=sysfs_net_dir,
+                nmcli_bin=nmcli_bin,
+                ifname=ifname,
+                settle_sec=settle_sec,
+                nm_toggle_settle_sec=nm_toggle_settle_sec,
+                wait_iface_sec=wait_iface_sec,
+                require_nmcli=True,
+                run_cmd=run_cmd,
+                sleep_fn=sleep_fn,
+                monotonic_fn=monotonic_fn,
+            ):
+                continue
+
+        if wait_for_connection(
+            sysfs_net_dir=sysfs_net_dir,
+            nmcli_bin=nmcli_bin,
+            ping_bin=ping_bin,
+            ping_target=ping_target,
+            ifname=ifname,
+            connect_timeout_sec=connect_timeout_sec,
+            run_cmd=run_cmd,
+            sleep_fn=sleep_fn,
+            monotonic_fn=monotonic_fn,
+        ):
+            return True
+
+    return False
+
+
+def print_status(
+    dt_compat_path=DEFAULT_DT_COMPAT,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nm_conf_path=DEFAULT_NM_CONF,
+    ifname=None,
+):
+    resolved = ifname or detect_brcmf_iface(sysfs_net_dir)
+    mods = [m for m in loaded_modules(proc_modules_path) if m.startswith("brcm")]
+    print(f"beyond2lte_dt={'yes' if is_beyond2lte_dt(dt_compat_path) else 'no'}")
+    print(f"nm_conf={check_nm_conf(nm_conf_path)}")
+    print(f"brcm_modules={','.join(mods) if mods else 'none'}")
+    print(f"iface={resolved}")
+    print(f"iface_present={'yes' if iface_exists(sysfs_net_dir, resolved) else 'no'}")
+    print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, resolved)}")
+
+
+def watch_journal(
+    detector,
+    journalctl_bin=DEFAULT_JOURNALCTL,
+    reload_fn=reload_brcmfmac,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    ifname=DEFAULT_IFACE,
+    poll_interval_sec=DEFAULT_POLL_INTERVAL_SEC,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Stream journalctl output and trigger reload_fn on scan or post-resume stalls."""
+    log(
+        f"watching journal (iface={ifname}, threshold={detector.threshold}, "
+        f"window={detector.window_sec:.0f}s, cooldown={detector.cooldown_sec:.0f}s, "
+        f"resume_timeout={detector.resume_timeout_sec:.0f}s)"
+    )
+    while not _STOP:
+        proc = subprocess.Popen(
+            [journalctl_bin, "-f", "-n", "0", "-o", "cat", "--no-pager", *DEFAULT_JOURNAL_MATCHES],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        sel = selectors.DefaultSelector()
+        try:
+            assert proc.stdout is not None
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
+            sel.register(fd, selectors.EVENT_READ)
+            buf = ""
+            while not _STOP:
+                events = sel.select(timeout=poll_interval_sec)
+                eof = False
+                if events:
+                    while True:
+                        try:
+                            chunk = os.read(fd, 4096)
+                        except BlockingIOError:
+                            break
+                        if not chunk:
+                            eof = True
+                            break
+                        buf += chunk.decode("utf-8", errors="replace")
+                        while "\n" in buf:
+                            line, buf = buf.split("\n", 1)
+                            if detector.process_line(line, monotonic_fn()):
+                                log("scan failure threshold reached; reloading brcmfmac")
+                                reload_fn()
+                active_iface = detect_brcmf_iface(sysfs_net_dir, fallback=ifname)
+                if detector.check_resume_timeout(
+                    monotonic_fn(), read_iface_operstate(sysfs_net_dir, active_iface)
+                ):
+                    log(f"{active_iface} remained down after resume; reloading brcmfmac")
+                    reload_fn()
+                if eof:
+                    break
+        finally:
+            sel.close()
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        if not _STOP:
+            err("journalctl stream exited unexpectedly; restarting in 2s")
+            sleep_fn(2.0)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Monitor for brcmfmac scan/resume stalls and recover Wi-Fi on beyond2lte.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--watch", action="store_true", help="Watch journal stream continuously (default)")
+    mode.add_argument("--status", action="store_true", help="Print status and exit")
+    mode.add_argument("--reload", action="store_true", help="Reload brcmfmac once and exit")
+    mode.add_argument(
+        "--restore",
+        action="store_true",
+        help="Reload brcmfmac, cycle nmcli radio wifi off/on, and verify connection restored",
+    )
+    parser.add_argument("--no-ping", action="store_true", help="Skip uplink ping check in --restore")
+    parser.add_argument("--force", action="store_true", help="Skip samsung,beyond2lte DT check")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    args = parse_args(argv)
+    dt_compat = os.environ.get("BEYOND2LTE_DT_COMPAT", DEFAULT_DT_COMPAT)
+    proc_modules = os.environ.get("BEYOND2LTE_PROC_MODULES", DEFAULT_PROC_MODULES)
+    sysfs_net = os.environ.get("BEYOND2LTE_SYSFS_NET", DEFAULT_SYSFS_NET)
+    nm_conf = os.environ.get("BEYOND2LTE_NM_CONF", DEFAULT_NM_CONF)
+    lock_file = os.environ.get("BEYOND2LTE_LOCK_FILE", DEFAULT_LOCK_FILE)
+    ifname_env = os.environ.get("BEYOND2LTE_IFACE")
+    ifname = ifname_env or detect_brcmf_iface(sysfs_net)
+    modprobe_bin = os.environ.get("BEYOND2LTE_MODPROBE", DEFAULT_MODPROBE)
+    journalctl_bin = os.environ.get("BEYOND2LTE_JOURNALCTL", DEFAULT_JOURNALCTL)
+    nmcli_bin = os.environ.get("BEYOND2LTE_NMCLI", DEFAULT_NMCLI)
+    ping_bin = os.environ.get("BEYOND2LTE_PING", DEFAULT_PING)
+    ping_target = "" if args.no_ping else os.environ.get("BEYOND2LTE_PING_TARGET", DEFAULT_PING_TARGET)
+
+    threshold = int(os.environ.get("BEYOND2LTE_THRESHOLD", DEFAULT_THRESHOLD))
+    window_sec = float(os.environ.get("BEYOND2LTE_WINDOW", DEFAULT_WINDOW_SEC))
+    cooldown_sec = float(os.environ.get("BEYOND2LTE_COOLDOWN", DEFAULT_COOLDOWN_SEC))
+    coalesce_sec = float(os.environ.get("BEYOND2LTE_COALESCE", DEFAULT_COALESCE_SEC))
+    resume_timeout_sec = float(os.environ.get("BEYOND2LTE_RESUME_TIMEOUT", DEFAULT_RESUME_TIMEOUT_SEC))
+    poll_interval_sec = float(os.environ.get("BEYOND2LTE_POLL_INTERVAL", DEFAULT_POLL_INTERVAL_SEC))
+    settle_sec = float(os.environ.get("BEYOND2LTE_SETTLE", DEFAULT_SETTLE_SEC))
+    nm_toggle_settle_sec = float(os.environ.get("BEYOND2LTE_NM_SETTLE", DEFAULT_NM_TOGGLE_SETTLE_SEC))
+    wait_iface_sec = float(os.environ.get("BEYOND2LTE_WAIT_IFACE", DEFAULT_WAIT_IFACE_SEC))
+    connect_timeout_sec = float(os.environ.get("BEYOND2LTE_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT_SEC))
+    restore_attempts = int(os.environ.get("BEYOND2LTE_RESTORE_ATTEMPTS", DEFAULT_RESTORE_ATTEMPTS))
+
+    if args.status:
+        print_status(
+            dt_compat_path=dt_compat,
+            proc_modules_path=proc_modules,
+            sysfs_net_dir=sysfs_net,
+            nm_conf_path=nm_conf,
+            ifname=ifname_env,
+        )
+        return 0
+
+    if not args.force and not is_beyond2lte_dt(dt_compat):
+        err("host Device Tree is not samsung,beyond2lte (pass --force to override)")
+        return 1
+
+    def _do_reload():
+        with recovery_lock(lock_file):
+            return _reload_with_nm(
+                modprobe_bin=modprobe_bin,
+                proc_modules_path=proc_modules,
+                sysfs_net_dir=sysfs_net,
+                nmcli_bin=nmcli_bin,
+                ifname=ifname,
+                settle_sec=settle_sec,
+                nm_toggle_settle_sec=nm_toggle_settle_sec,
+                wait_iface_sec=wait_iface_sec,
+            )
+
+    if args.reload:
+        return 0 if _do_reload() else 1
+
+    if args.restore:
+        return 0 if restore_wifi(
+            modprobe_bin=modprobe_bin,
+            proc_modules_path=proc_modules,
+            sysfs_net_dir=sysfs_net,
+            nmcli_bin=nmcli_bin,
+            ping_bin=ping_bin,
+            ping_target=ping_target,
+            ifname=ifname,
+            settle_sec=settle_sec,
+            nm_toggle_settle_sec=nm_toggle_settle_sec,
+            wait_iface_sec=wait_iface_sec,
+            connect_timeout_sec=connect_timeout_sec,
+            attempts=restore_attempts,
+            lock_path=lock_file,
+        ) else 1
+
+    detector = ScanStallDetector(
+        threshold=threshold,
+        window_sec=window_sec,
+        cooldown_sec=cooldown_sec,
+        coalesce_sec=coalesce_sec,
+        resume_timeout_sec=resume_timeout_sec,
+    )
+    watch_journal(
+        detector,
+        journalctl_bin=journalctl_bin,
+        reload_fn=_do_reload,
+        sysfs_net_dir=sysfs_net,
+        ifname=ifname,
+        poll_interval_sec=poll_interval_sec,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

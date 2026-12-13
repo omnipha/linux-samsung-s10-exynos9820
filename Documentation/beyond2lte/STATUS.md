@@ -57,6 +57,6 @@
 
 ## 🔗 Evidence
 
-[Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
+[Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Debian userspace](debian/) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
 Reconciled on Linux `7.3.8` (`7.3.8-ga1d739876e72`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.

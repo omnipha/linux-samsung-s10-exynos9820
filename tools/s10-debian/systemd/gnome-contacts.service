@@ -1,0 +1,12 @@
+[Unit]
+Description=GNOME Contacts service
+ConditionUser=!user
+PartOf=graphical-session.target
+Requires=dbus.service
+After=dbus.service evolution-source-registry.service evolution-addressbook-factory.service
+
+[Service]
+Type=dbus
+BusName=org.gnome.Contacts
+ExecStart=/usr/bin/gnome-contacts --gapplication-service
+Slice=app.slice

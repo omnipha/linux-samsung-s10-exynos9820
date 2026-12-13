@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Reload brcmfmac on scan failures and post-resume stalls on beyond2lte
+After=systemd-journald.service NetworkManager.service wpa_supplicant.service
+Wants=systemd-journald.service
+ConditionPathExists=/sys/firmware/devicetree/base/compatible
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/beyond2lte-wifi-watchdog --watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

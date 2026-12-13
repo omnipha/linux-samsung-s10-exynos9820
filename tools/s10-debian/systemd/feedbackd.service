@@ -1,0 +1,13 @@
+[Unit]
+Description=Feedback daemon
+ConditionUser=!user
+PartOf=graphical-session-pre.target
+Requires=dbus.service
+After=dbus.service graphical-session-pre.target
+Before=gnome-session-manager.target gnome-session-shutdown.target
+
+[Service]
+Type=dbus
+BusName=org.sigxcpu.Feedback
+ExecStart=/usr/libexec/feedbackd
+Slice=app.slice

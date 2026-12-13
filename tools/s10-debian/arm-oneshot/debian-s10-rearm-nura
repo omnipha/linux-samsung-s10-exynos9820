@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Guarded self-healing one-shot re-arm gate for debian-s10 on Nura (#13/#25).
+
+Evaluates whether the issue #13 physical finger-tap window is still unfinished.
+Only when the gate allows does it invoke debian-s10-arm-oneshot to re-arm
+LoaderEntryOneShot=debian-s10.conf, and it skips any write whenever
+ubootefi.var already matches the exact armed MD5 predicted by --dry-run.
+
+Never reboots, never schedules reboots, never writes loader.conf or
+LoaderEntryDefault, and never modifies /var/lib/machines/debian-s10 or
+safemode.conf.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+DEFAULT_ROOTFS = Path("/var/lib/machines/debian-s10")
+DEFAULT_STATE_DIR = Path("/run/debian-s10-rearm-nura")
+DEFAULT_VAR_PATH = Path("/boot/ubootefi.var")
+DEFAULT_LOADER_CONF = Path("/boot/loader/loader.conf")
+DEFAULT_ENTRIES_DIR = Path("/boot/loader/entries")
+
+
+def _load_ubootefi_lib(rootfs: Path):
+    """Import debian_s10_ubootefi from rootfs, repo sibling, or Nura default."""
+    candidates = [
+        rootfs / "usr/local/lib",
+        Path(__file__).resolve().parent.parent / "lib",
+        DEFAULT_ROOTFS / "usr/local/lib",
+    ]
+    for cand in candidates:
+        if (cand / "debian_s10_ubootefi.py").is_file():
+            if str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+            break
+    import debian_s10_ubootefi  # type: ignore[import-not-found]
+
+    return debian_s10_ubootefi
+
+
+def _resolve_arm_helper(rootfs: Path, explicit: Path | None) -> Path | None:
+    """Locate the existing guarded debian-s10-arm-oneshot helper."""
+    if explicit is not None:
+        return explicit if explicit.is_file() else None
+    candidates = [
+        rootfs / "usr/local/sbin/debian-s10-arm-oneshot",
+        Path(__file__).resolve().parent / "debian-s10-arm-oneshot",
+        DEFAULT_ROOTFS / "usr/local/sbin/debian-s10-arm-oneshot",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Guarded Nura re-arm gate for LoaderEntryOneShot=debian-s10.conf "
+            "while #13 tap window is pending."
+        )
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=DEFAULT_ROOTFS,
+        help=f"Debian rootfs prefix (default: {DEFAULT_ROOTFS})",
+    )
+    parser.add_argument(
+        "--var",
+        type=Path,
+        default=DEFAULT_VAR_PATH,
+        help=f"Path to ubootefi.var (default: {DEFAULT_VAR_PATH})",
+    )
+    parser.add_argument(
+        "--loader-conf",
+        type=Path,
+        default=DEFAULT_LOADER_CONF,
+        help=f"Read-only path to loader.conf (default: {DEFAULT_LOADER_CONF})",
+    )
+    parser.add_argument(
+        "--entries-dir",
+        type=Path,
+        default=DEFAULT_ENTRIES_DIR,
+        help=f"Read-only path to loader entries dir (default: {DEFAULT_ENTRIES_DIR})",
+    )
+    parser.add_argument(
+        "--arm-helper",
+        type=Path,
+        default=None,
+        help="Optional explicit path to debian-s10-arm-oneshot",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=DEFAULT_STATE_DIR,
+        help=f"State/lock directory on Nura (default: {DEFAULT_STATE_DIR})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Evaluate gate and run helper --dry-run; write nothing.",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Only log when arming occurs or gate/MD5 state changes.",
+    )
+    return parser.parse_args(argv)
+
+
+def _read_status_token(status_file: Path) -> str | None:
+    """Return the STATUS=<value> token from a status file, or None."""
+    text = status_file.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        m = re.match(r"^STATUS=(\S+)", line.strip())
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _is_finger_verify_enabled(rootfs: Path) -> tuple[bool, str]:
+    """Check that debian-s10-finger-verify.service exists and is enabled."""
+    unit = rootfs / "etc/systemd/system/debian-s10-finger-verify.service"
+    wants = rootfs / "etc/systemd/system/graphical.target.wants/debian-s10-finger-verify.service"
+
+    if unit.is_symlink() and os.readlink(unit) == "/dev/null":
+        return False, "masked"
+    if not unit.is_file():
+        return False, "unit_missing"
+    if not os.path.lexists(wants):
+        return False, "not_enabled_in_graphical_target"
+    if wants.is_symlink():
+        target = os.readlink(wants)
+        if target == "/dev/null" or not target.endswith("debian-s10-finger-verify.service"):
+            return False, f"unexpected_wants_target({target})"
+    elif not wants.is_file():
+        return False, "wants_not_symlink_or_file"
+    return True, "enabled"
+
+
+def evaluate_gate(
+    rootfs: Path,
+    var_path: Path,
+    loader_conf: Path,
+    entries_dir: Path,
+    lib,
+) -> tuple[bool, str, dict[str, str]]:
+    """Evaluate all gate preconditions; fail-closed on any finished or unexpected state."""
+    details: dict[str, str] = {}
+
+    complete_status_file = rootfs / "var/log/debian-s10-complete/STATUS"
+    complete_stage_file = rootfs / "var/log/debian-s10-complete/STAGE"
+    finger_status_file = rootfs / "var/log/debian-s10-finger-check/STATUS"
+    finger_report_file = rootfs / "var/log/debian-s10-finger-check/report.txt"
+
+    if os.path.lexists(complete_status_file):
+        c_status = _read_status_token(complete_status_file) if complete_status_file.is_file() else "nonfile"
+        details["complete_status"] = c_status or "present"
+        return False, f"complete_status={details['complete_status']}", details
+    details["complete_status"] = "absent"
+
+    stage = ""
+    if complete_stage_file.is_file():
+        stage = complete_stage_file.read_text(encoding="utf-8", errors="replace").strip()
+    details["complete_stage"] = stage or "absent"
+    if stage not in ("", "WAIT"):
+        return False, f"complete_stage={stage}", details
+
+    if os.path.lexists(finger_status_file):
+        if not finger_status_file.is_file():
+            details["finger_status"] = "nonfile"
+            return False, "finger_status=nonfile", details
+        f_status = _read_status_token(finger_status_file)
+        details["finger_status"] = f_status or "empty"
+        if f_status != "timeout":
+            return False, f"finger_status={details['finger_status']}", details
+    else:
+        details["finger_status"] = "absent"
+
+    if finger_report_file.is_file():
+        report_text = finger_report_file.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"^real_tap_ok=1(?:\s|$)", report_text, flags=re.MULTILINE):
+            details["finger_real_tap_ok"] = "1"
+            return False, "finger_report_real_tap_ok=1", details
+    details["finger_real_tap_ok"] = "0"
+
+    fv_ok, fv_state = _is_finger_verify_enabled(rootfs)
+    details["finger_verify"] = fv_state
+    if not fv_ok:
+        return False, f"finger_verify={fv_state}", details
+
+    if not var_path.is_file():
+        return False, f"missing_var={var_path}", details
+    if not loader_conf.is_file():
+        return False, f"missing_loader_conf={loader_conf}", details
+    if not entries_dir.is_dir():
+        return False, f"missing_entries_dir={entries_dir}", details
+
+    loader_state = lib.read_loader_state(loader_conf, entries_dir)
+    entries_list = list(loader_state["entries"])
+    for required in (lib.DEBIAN_ENTRY, lib.NURA_PROD_ENTRY, lib.SAFEMODE_ENTRY):
+        if required not in entries_list:
+            return False, f"missing_required_entry={required}", details
+
+    orig_bytes = var_path.read_bytes()
+    _, var_entries = lib.parse_varfile(orig_bytes)
+    details["current_md5"] = lib.md5_bytes(orig_bytes)
+    details["current_size"] = str(len(orig_bytes))
+
+    var_default = lib.get_var(var_entries, "LoaderEntryDefault", lib.SD_LOADER_GUID)
+    if var_default is not None:
+        def_val = lib.decode_utf16_str(var_default.data)
+        details["loader_entry_default"] = def_val
+        return False, f"loader_entry_default_set={def_val}", details
+    details["loader_entry_default"] = "absent"
+
+    eff_default = lib.effective_default(var_entries, loader_state)
+    details["effective_default"] = eff_default or "none"
+    if eff_default != lib.NURA_PROD_ENTRY:
+        return False, f"effective_default={eff_default}", details
+
+    var_oneshot = lib.get_var(var_entries, "LoaderEntryOneShot", lib.SD_LOADER_GUID)
+    details["current_oneshot"] = (
+        f"present({lib.decode_utf16_str(var_oneshot.data)})"
+        if var_oneshot is not None
+        else "absent"
+    )
+
+    return (
+        True,
+        (
+            f"unfinished(stage={details['complete_stage']},"
+            f"finger_status={details['finger_status']},"
+            f"finger_verify={fv_state})"
+        ),
+        details,
+    )
+
+
+def _run_arm_helper(
+    arm_helper: Path,
+    var_path: Path,
+    loader_conf: Path,
+    entries_dir: Path,
+    dry_run: bool,
+) -> dict[str, str]:
+    """Invoke debian-s10-arm-oneshot and parse its key=value / colon fields."""
+    cmd = [
+        sys.executable,
+        str(arm_helper),
+        "--var",
+        str(var_path),
+        "--loader-conf",
+        str(loader_conf),
+        "--entries-dir",
+        str(entries_dir),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"{arm_helper} exited {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+
+    parsed: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if ":" in line and not line.startswith("SUMMARY:"):
+            k, v = line.split(":", 1)
+            key = k.strip()
+            val = v.strip()
+            if key in {"before_md5", "predicted_md5", "after_md5"}:
+                val = val.split()[0]
+            parsed[key] = val
+    return parsed
+
+
+def _acquire_lock(state_dir: Path, dry_run: bool):
+    """Acquire non-blocking state-dir lock when writable; return open file or None."""
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        fh = open(state_dir / ".lock", "w", encoding="utf-8")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        if dry_run:
+            return None
+        raise
+
+
+def _read_prev_sig(state_dir: Path) -> str | None:
+    sig_file = state_dir / "last_state"
+    try:
+        if sig_file.is_file():
+            return sig_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    return None
+
+
+def _write_prev_sig(state_dir: Path, sig: str) -> None:
+    sig_file = state_dir / "last_state"
+    tmp = state_dir / f".last_state.tmp.{os.getpid()}"
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(sig + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, sig_file)
+    except OSError:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    lib = _load_ubootefi_lib(args.root)
+    arm_helper = _resolve_arm_helper(args.root, args.arm_helper)
+    if arm_helper is None:
+        print("ERROR: debian-s10-arm-oneshot helper not found", file=sys.stderr)
+        return 2
+
+    lock_fh = None
+    try:
+        lock_fh = _acquire_lock(args.state_dir, args.dry_run)
+    except BlockingIOError:
+        return 0
+
+    try:
+        allowed, reason, details = evaluate_gate(
+            args.root, args.var, args.loader_conf, args.entries_dir, lib
+        )
+        current_md5 = details.get("current_md5", "unknown")
+        predicted_md5 = ""
+        after_md5 = current_md5
+        after_oneshot = details.get("current_oneshot", "unknown")
+        backup_path = "none"
+
+        if not allowed:
+            action = "blocked"
+        else:
+            dry_info = _run_arm_helper(
+                arm_helper, args.var, args.loader_conf, args.entries_dir, dry_run=True
+            )
+            predicted_md5 = dry_info.get("predicted_md5", "")
+            before_oneshot = dry_info.get("before_oneshot", "")
+            if not predicted_md5:
+                raise RuntimeError("arm helper --dry-run did not return predicted_md5")
+
+            if current_md5 == predicted_md5 and before_oneshot == f"present({lib.DEBIAN_ENTRY})":
+                action = "noop_already_armed"
+            elif args.dry_run:
+                action = "dry_run_would_arm"
+            else:
+                write_info = _run_arm_helper(
+                    arm_helper, args.var, args.loader_conf, args.entries_dir, dry_run=False
+                )
+                after_bytes = args.var.read_bytes()
+                after_md5 = lib.md5_bytes(after_bytes)
+                _, after_entries = lib.parse_varfile(after_bytes)
+                var_oneshot = lib.get_var(after_entries, "LoaderEntryOneShot", lib.SD_LOADER_GUID)
+                var_default = lib.get_var(after_entries, "LoaderEntryDefault", lib.SD_LOADER_GUID)
+                if var_oneshot is None or lib.decode_utf16_str(var_oneshot.data) != lib.DEBIAN_ENTRY:
+                    raise RuntimeError("post-write LoaderEntryOneShot verification failed")
+                if var_default is not None:
+                    raise RuntimeError("post-write LoaderEntryDefault unexpectedly present")
+                if after_md5 != predicted_md5:
+                    raise RuntimeError(
+                        f"post-write md5 mismatch: after={after_md5} predicted={predicted_md5}"
+                    )
+                after_oneshot = f"present({lib.DEBIAN_ENTRY})"
+                backup_path = write_info.get("backup_path", "created")
+                action = "armed"
+
+        sig = f"{action}|{reason}|{after_md5}"
+        prev_sig = _read_prev_sig(args.state_dir)
+        if not args.dry_run:
+            _write_prev_sig(args.state_dir, sig)
+
+        if args.quiet:
+            if action == "armed" or sig != prev_sig:
+                print(
+                    f"debian-s10-rearm-nura: action={action} reason={reason} "
+                    f"md5={after_md5} oneshot={after_oneshot}"
+                )
+        else:
+            print(f"mode:             {'dry-run' if args.dry_run else 'live'}")
+            print(f"gate_allowed:     {allowed}")
+            print(f"gate_reason:      {reason}")
+            print(f"action:           {action}")
+            print(f"var_path:         {args.var}")
+            print(f"before_md5:       {current_md5}")
+            if predicted_md5:
+                print(f"predicted_md5:    {predicted_md5}")
+            print(f"after_md5:        {after_md5}")
+            print(f"oneshot:          {after_oneshot}")
+            print(f"effective_default:{details.get('effective_default', 'unknown')}")
+            if backup_path != "none":
+                print(f"backup_path:      {backup_path}")
+            print(
+                f"SUMMARY: gate_allowed={allowed} action={action} "
+                f"reason={reason} md5={after_md5} oneshot={after_oneshot}"
+            )
+        return 0
+    finally:
+        if lock_fh is not None:
+            lock_fh.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

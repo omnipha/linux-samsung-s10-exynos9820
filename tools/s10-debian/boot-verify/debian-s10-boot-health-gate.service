@@ -1,0 +1,19 @@
+[Unit]
+Description=Debian boot health gate safety net for debian-s10 (#29, Refs #13, #11)
+After=graphical.target greetd.service local-fs.target boot.mount
+Wants=graphical.target
+RequiresMountsFor=/boot
+ConditionPathExists=/usr/local/sbin/debian-s10-boot-health-gate
+ConditionPathExists=/usr/local/sbin/debian-s10-rollback-nura
+ConditionPathExists=/etc/os-release
+ConditionPathExists=!/var/lib/machines/debian-s10
+
+[Service]
+Type=simple
+TimeoutStopSec=30
+ExecStart=/usr/local/sbin/debian-s10-boot-health-gate
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical.target

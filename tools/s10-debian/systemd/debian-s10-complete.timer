@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic resume timer for debian-s10 completion pipeline
+After=graphical.target
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=debian-s10-complete.service
+
+[Install]
+WantedBy=timers.target

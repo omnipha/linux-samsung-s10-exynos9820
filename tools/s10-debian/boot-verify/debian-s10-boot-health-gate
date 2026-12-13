@@ -1,0 +1,766 @@
+#!/usr/bin/env python3
+"""Debian-side boot health gate safety net for debian-s10 (#29, Refs #13, #11).
+
+Runs on Debian boots after graphical.target. When debian-s10.conf is the
+effective default loader entry, checks three criteria within a bounded window:
+  1. Session processes up (greetd active, phoc, phosh, phosh-osk-stevia, wayland-0)
+  2. DRM/DSI output present and enabled (sysfs card*-DSI-* connected & enabled)
+  3. Systemd healthy (systemctl is-system-running == running, 0 failed units)
+
+Healthy boots record healthy and do nothing (no boot count limit, no reset of
+default entry, no /boot write). Only after CONSECUTIVE unhealthy boots reach the
+generous safety-net threshold (default: 5) while Debian is the default entry does
+this gate invoke debian-s10-rollback-nura and reboot once back to Nura.
+
+Never modifies /boot/loader/*, safemode.conf, or any #13 scripts, and exits as
+a no-op on non-Debian hosts or when Debian is not the effective default entry.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+for _cand in (LIB_DIR, Path("/usr/local/lib")):
+    if (_cand / "debian_s10_ubootefi.py").is_file():
+        if str(_cand) not in sys.path:
+            sys.path.insert(0, str(_cand))
+        break
+
+from debian_s10_ubootefi import (  # noqa: E402
+    DEBIAN_ENTRY,
+    DEFAULT_ENTRIES_DIR,
+    DEFAULT_LOADER_CONF,
+    DEFAULT_VAR_PATH,
+    NURA_PROD_ENTRY,
+    effective_default,
+    parse_varfile,
+    read_loader_state,
+)
+
+DEFAULT_THRESHOLD = 5
+DEFAULT_WINDOW_SEC = 120
+DEFAULT_POLL_INTERVAL_SEC = 5
+DEFAULT_SESSION_UID = 1000
+DEFAULT_WAYLAND_SOCKET = Path("/run/user/1000/wayland-0")
+DEFAULT_DRM_SYSFS_DIR = Path("/sys/class/drm")
+DEFAULT_OS_RELEASE = Path("/etc/os-release")
+DEFAULT_BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
+DEFAULT_STATE_DIR = Path("/var/lib/debian-s10-boot-health-gate")
+DEFAULT_LOG_DIR = Path("/var/log/debian-s10-boot-health-gate")
+DEFAULT_ROLLBACK_HELPER = Path("/usr/local/sbin/debian-s10-rollback-nura")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _atomic_write_text(path: Path, payload: str, mode: int = 0o644) -> None:
+    """Atomically write UTF-8 text with fsync on file and parent directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _append_log(log_file: Path, line: str) -> None:
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_file, "a", encoding="utf-8") as fh:
+        fh.write(line.rstrip("\n") + "\n")
+        fh.flush()
+
+
+def read_os_id(os_release_path: Path) -> str:
+    """Return lowercase ID field from os-release, or 'unknown'."""
+    if not os_release_path.is_file():
+        return "unknown"
+    for raw_line in os_release_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if line.startswith("ID="):
+            val = line.split("=", 1)[1].strip().strip('"').strip("'")
+            return val.lower() or "unknown"
+    return "unknown"
+
+
+def read_boot_id(boot_id_file: Path) -> str:
+    """Return current kernel boot_id string."""
+    try:
+        val = boot_id_file.read_text(encoding="utf-8", errors="replace").strip()
+        return val or "unknown-boot"
+    except OSError:
+        return "unknown-boot"
+
+
+def _run_cmd(cmd: list[str], timeout_sec: int = 10) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, "", str(exc)
+
+
+def _pgrep_pids(uid: int, pattern: str, exact: bool) -> list[str]:
+    flag = "-x" if exact else "-f"
+    rc, out, _ = _run_cmd(["pgrep", "-u", str(uid), flag, pattern])
+    if rc != 0:
+        return []
+    return [p.strip() for p in out.splitlines() if p.strip()]
+
+
+def _pgrep_any_pids(uid: int, specs: list[tuple[str, bool]]) -> list[str]:
+    for pattern, exact in specs:
+        pids = _pgrep_pids(uid, pattern, exact=exact)
+        if pids:
+            return pids
+    return []
+
+
+def check_session_health(session_uid: int, wayland_socket: Path) -> tuple[bool, dict[str, object]]:
+    """Verify keel (or phoc), deck (or phosh), rudder (or phosh-osk-stevia), greetd, and wayland-0."""
+    rc_greetd, out_greetd, _ = _run_cmd(["systemctl", "is-active", "greetd"])
+    greetd_state = out_greetd.strip() or f"rc={rc_greetd}"
+    greetd_ok = rc_greetd == 0 and greetd_state == "active"
+
+    keel_pids = _pgrep_any_pids(session_uid, [("keel", True), ("phoc", True)])
+    deck_pids = _pgrep_any_pids(session_uid, [("deck", True), ("phosh", True)])
+    rudder_pids = _pgrep_any_pids(session_uid, [("rudder", True), ("phosh-osk-stevia", False)])
+
+    socket_ok = False
+    try:
+        st = os.stat(wayland_socket)
+        socket_ok = stat.S_ISSOCK(st.st_mode)
+    except OSError:
+        socket_ok = False
+
+    session_ok = bool(
+        greetd_ok and keel_pids and deck_pids and rudder_pids and socket_ok
+    )
+    details: dict[str, object] = {
+        "ok": session_ok,
+        "greetd_state": greetd_state,
+        "keel_pids": keel_pids,
+        "deck_pids": deck_pids,
+        "rudder_pids": rudder_pids,
+        "wayland_socket": str(wayland_socket),
+        "wayland_socket_ok": socket_ok,
+    }
+    return session_ok, details
+
+
+def check_drm_dsi_health(drm_sysfs_dir: Path) -> tuple[bool, dict[str, object]]:
+    """Verify at least one DRM DSI connector is connected, enabled, and has modes."""
+    connectors: list[dict[str, object]] = []
+    any_active = False
+
+    if drm_sysfs_dir.is_dir():
+        for entry in sorted(drm_sysfs_dir.iterdir(), key=lambda p: p.name):
+            if not re.match(r"^card\d+-DSI-\d+$", entry.name):
+                continue
+            status = ""
+            enabled = ""
+            modes: list[str] = []
+            dpms = ""
+            try:
+                status = (entry / "status").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                pass
+            try:
+                enabled = (entry / "enabled").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                pass
+            try:
+                modes = [
+                    m.strip()
+                    for m in (entry / "modes").read_text(encoding="utf-8", errors="replace").splitlines()
+                    if m.strip()
+                ]
+            except OSError:
+                pass
+            try:
+                dpms = (entry / "dpms").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                pass
+
+            active = status == "connected" and enabled == "enabled" and bool(modes)
+            if active:
+                any_active = True
+            connectors.append(
+                {
+                    "name": entry.name,
+                    "status": status or "missing",
+                    "enabled": enabled or "missing",
+                    "dpms": dpms or "missing",
+                    "modes": modes,
+                    "active": active,
+                }
+            )
+
+    details: dict[str, object] = {
+        "ok": any_active,
+        "drm_sysfs_dir": str(drm_sysfs_dir),
+        "dsi_connectors": connectors,
+    }
+    return any_active, details
+
+
+def check_systemd_health() -> tuple[bool, dict[str, object]]:
+    """Verify systemd is running with zero failed units."""
+    rc_run, out_run, err_run = _run_cmd(["systemctl", "is-system-running"])
+    sys_running = out_run.strip() or err_run.strip() or f"rc={rc_run}"
+
+    rc_fail, out_fail, err_fail = _run_cmd(
+        ["systemctl", "--failed", "--no-pager", "--plain", "--no-legend"]
+    )
+    if rc_fail != 0:
+        failed_units = [f"systemctl_failed_cmd_rc={rc_fail}:{err_fail.strip()}"]
+    else:
+        failed_units = [line.strip() for line in out_fail.splitlines() if line.strip()]
+
+    systemd_ok = sys_running == "running" and len(failed_units) == 0
+    details: dict[str, object] = {
+        "ok": systemd_ok,
+        "is_system_running": sys_running,
+        "failed_units_count": len(failed_units),
+        "failed_units": failed_units,
+    }
+    return systemd_ok, details
+
+
+def evaluate_once(
+    session_uid: int,
+    wayland_socket: Path,
+    drm_sysfs_dir: Path,
+) -> dict[str, object]:
+    """Evaluate all three health criteria once."""
+    session_ok, session_info = check_session_health(session_uid, wayland_socket)
+    drm_ok, drm_info = check_drm_dsi_health(drm_sysfs_dir)
+    systemd_ok, systemd_info = check_systemd_health()
+
+    failed_reasons: list[str] = []
+    if not session_ok:
+        failed_reasons.append("session_not_up")
+    if not drm_ok:
+        failed_reasons.append("drm_dsi_not_active")
+    if not systemd_ok:
+        failed_reasons.append("systemd_unhealthy")
+
+    return {
+        "healthy": session_ok and drm_ok and systemd_ok,
+        "failed_reasons": failed_reasons,
+        "session": session_info,
+        "drm_dsi": drm_info,
+        "systemd": systemd_info,
+    }
+
+
+def _default_state() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "consecutive_unhealthy": 0,
+        "healthy_boots_total": 0,
+        "unhealthy_boots_total": 0,
+        "rollback_count": 0,
+        "last_boot_id": "",
+        "last_result": "",
+        "last_action": "",
+        "last_reason": "",
+        "last_checked_at": "",
+        "last_rollback_boot_id": "",
+        "last_rollback_at": "",
+    }
+
+
+def load_state(state_file: Path) -> dict[str, object]:
+    """Load persisted gate state JSON, returning clean defaults if absent."""
+    state = _default_state()
+    if not state_file.is_file():
+        return state
+    raw = json.loads(state_file.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        state.update(raw)
+    return state
+
+
+def save_state(state_file: Path, state: dict[str, object]) -> None:
+    _atomic_write_text(state_file, json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+
+def _resolve_rollback_helper(explicit: Path | None) -> Path | None:
+    if explicit is not None:
+        return explicit if explicit.is_file() else None
+    candidates = [
+        DEFAULT_ROLLBACK_HELPER,
+        Path(__file__).resolve().parent.parent / "completion-pipeline/debian-s10-rollback-nura",
+        Path(__file__).resolve().parent / "debian-s10-rollback-nura",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _inspect_effective_default(
+    var_path: Path, loader_conf: Path, entries_dir: Path
+) -> tuple[bool, str, str]:
+    """Read-only inspection of current effective default loader entry."""
+    if not var_path.is_file():
+        return False, "", f"missing_var:{var_path}"
+    try:
+        blob = var_path.read_bytes()
+        _, entries = parse_varfile(blob)
+        loader_state = read_loader_state(loader_conf, entries_dir)
+        eff = effective_default(entries, loader_state) or ""
+        return True, eff, "ok"
+    except Exception as exc:  # noqa: BLE001
+        return False, "", f"var_parse_error:{exc}"
+
+
+def _acquire_lock(lock_file: Path):
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_file, "w", encoding="utf-8")
+    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fh
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Debian boot health gate long safety net for debian-s10 (#29)."
+    )
+    parser.add_argument(
+        "--threshold",
+        type=int,
+        default=DEFAULT_THRESHOLD,
+        help=f"Consecutive unhealthy default-boot threshold before rollback (default: {DEFAULT_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--window-sec",
+        type=int,
+        default=DEFAULT_WINDOW_SEC,
+        help=f"Bounded wait window in seconds for health criteria (default: {DEFAULT_WINDOW_SEC})",
+    )
+    parser.add_argument(
+        "--poll-interval-sec",
+        type=int,
+        default=DEFAULT_POLL_INTERVAL_SEC,
+        help=f"Polling interval in seconds inside window (default: {DEFAULT_POLL_INTERVAL_SEC})",
+    )
+    parser.add_argument(
+        "--session-uid",
+        type=int,
+        default=DEFAULT_SESSION_UID,
+        help=f"Session UID to inspect for compositor/shell processes (default: {DEFAULT_SESSION_UID})",
+    )
+    parser.add_argument(
+        "--wayland-socket",
+        type=Path,
+        default=DEFAULT_WAYLAND_SOCKET,
+        help=f"Wayland socket path (default: {DEFAULT_WAYLAND_SOCKET})",
+    )
+    parser.add_argument(
+        "--drm-sysfs-dir",
+        type=Path,
+        default=DEFAULT_DRM_SYSFS_DIR,
+        help=f"DRM sysfs class directory (default: {DEFAULT_DRM_SYSFS_DIR})",
+    )
+    parser.add_argument(
+        "--os-release",
+        type=Path,
+        default=DEFAULT_OS_RELEASE,
+        help=f"Path to os-release (default: {DEFAULT_OS_RELEASE})",
+    )
+    parser.add_argument(
+        "--boot-id-file",
+        type=Path,
+        default=DEFAULT_BOOT_ID_FILE,
+        help=f"Path to kernel boot_id file (default: {DEFAULT_BOOT_ID_FILE})",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=DEFAULT_STATE_DIR,
+        help=f"Persistent state directory (default: {DEFAULT_STATE_DIR})",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=DEFAULT_LOG_DIR,
+        help=f"Report/log directory (default: {DEFAULT_LOG_DIR})",
+    )
+    parser.add_argument(
+        "--var",
+        type=Path,
+        default=DEFAULT_VAR_PATH,
+        help=f"Path to ubootefi.var (default: {DEFAULT_VAR_PATH})",
+    )
+    parser.add_argument(
+        "--loader-conf",
+        type=Path,
+        default=DEFAULT_LOADER_CONF,
+        help=f"Read-only path to loader.conf (default: {DEFAULT_LOADER_CONF})",
+    )
+    parser.add_argument(
+        "--entries-dir",
+        type=Path,
+        default=DEFAULT_ENTRIES_DIR,
+        help=f"Read-only path to loader entries dir (default: {DEFAULT_ENTRIES_DIR})",
+    )
+    parser.add_argument(
+        "--rollback-helper",
+        type=Path,
+        default=None,
+        help=f"Optional explicit path to debian-s10-rollback-nura (default: {DEFAULT_ROLLBACK_HELPER})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Never write /boot/* or reboot; when threshold is reached print the exact rollback command.",
+    )
+    parser.add_argument(
+        "--no-reboot",
+        action="store_true",
+        help="Skip systemctl reboot after rollback (only permitted when --var is not /boot/ubootefi.var).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.threshold < 1:
+        print("ERROR: --threshold must be >= 1", file=sys.stderr)
+        return 2
+    if args.window_sec < 0 or args.poll_interval_sec < 0:
+        print("ERROR: --window-sec and --poll-interval-sec must be >= 0", file=sys.stderr)
+        return 2
+
+    # Safety guard: --no-reboot must never be used against live /boot/ubootefi.var.
+    if args.no_reboot and not args.dry_run:
+        if args.var.resolve() == DEFAULT_VAR_PATH.resolve():
+            print(
+                "ERROR: --no-reboot without --dry-run refuses live /boot/ubootefi.var",
+                file=sys.stderr,
+            )
+            return 2
+
+    # Safety guard: --dry-run against default live state/log dirs must not mutate live files.
+    persist_state = True
+    if args.dry_run and (
+        args.state_dir.resolve() == DEFAULT_STATE_DIR.resolve()
+        or args.log_dir.resolve() == DEFAULT_LOG_DIR.resolve()
+    ):
+        persist_state = False
+
+    os_id = read_os_id(args.os_release)
+    if os_id != "debian":
+        print(
+            f"SUMMARY: os_id={os_id} action=noop_non_debian consecutive_unhealthy=0/{args.threshold}"
+        )
+        return 0
+
+    boot_id = read_boot_id(args.boot_id_file)
+    state_file = args.state_dir / "state.json"
+    status_file = args.log_dir / "STATUS"
+    history_log = args.log_dir / "history.log"
+
+    lock_fh = None
+    if persist_state:
+        try:
+            lock_fh = _acquire_lock(args.state_dir / ".lock")
+        except BlockingIOError:
+            print("SUMMARY: action=noop_lock_busy")
+            return 0
+
+    try:
+        state = load_state(state_file) if state_file.is_file() else _default_state()
+        var_ok, eff_default, var_status = _inspect_effective_default(
+            args.var, args.loader_conf, args.entries_dir
+        )
+        if not var_ok:
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} action=noop_boot_state_unavailable "
+                f"reason={var_status} consecutive_unhealthy={state['consecutive_unhealthy']}/{args.threshold}"
+            )
+            return 0
+
+        if eff_default != DEBIAN_ENTRY:
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} effective_default={eff_default} "
+                f"action=noop_not_default consecutive_unhealthy={state['consecutive_unhealthy']}/{args.threshold}"
+            )
+            return 0
+
+        if state.get("last_boot_id") == boot_id and state.get("last_action"):
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} effective_default={eff_default} "
+                f"action=noop_already_checked_this_boot last_result={state.get('last_result')} "
+                f"consecutive_unhealthy={state['consecutive_unhealthy']}/{args.threshold}"
+            )
+            return 0
+
+        start_mono = time.monotonic()
+        deadline = start_mono + args.window_sec
+        polls = 0
+        snapshot: dict[str, object] = {}
+        while True:
+            polls += 1
+            snapshot = evaluate_once(args.session_uid, args.wayland_socket, args.drm_sysfs_dir)
+            if snapshot["healthy"]:
+                break
+            now_mono = time.monotonic()
+            if now_mono >= deadline:
+                break
+            sleep_for = min(float(args.poll_interval_sec), deadline - now_mono)
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+            else:
+                break
+
+        checked_at = _utc_now_iso()
+        elapsed_sec = round(time.monotonic() - start_mono, 3)
+
+        if snapshot["healthy"]:
+            state["consecutive_unhealthy"] = 0
+            state["healthy_boots_total"] = int(state.get("healthy_boots_total", 0)) + 1
+            state["last_boot_id"] = boot_id
+            state["last_result"] = "healthy"
+            state["last_action"] = "healthy_noop"
+            state["last_reason"] = "all_criteria_passed"
+            state["last_checked_at"] = checked_at
+            if persist_state:
+                save_state(state_file, state)
+                _atomic_write_text(
+                    status_file,
+                    (
+                        f"STATUS=healthy\n"
+                        f"BOOT_ID={boot_id}\n"
+                        f"EFFECTIVE_DEFAULT={eff_default}\n"
+                        f"CONSECUTIVE_UNHEALTHY=0\n"
+                        f"THRESHOLD={args.threshold}\n"
+                        f"CHECKED_AT={checked_at}\n"
+                    ),
+                )
+                _append_log(
+                    history_log,
+                    f"{checked_at} boot_id={boot_id} result=healthy action=healthy_noop "
+                    f"consecutive_unhealthy=0/{args.threshold} polls={polls} elapsed_sec={elapsed_sec}",
+                )
+            print(json.dumps({"snapshot": snapshot, "state": state}, sort_keys=True))
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} effective_default={eff_default} "
+                f"result=healthy action=healthy_noop consecutive_unhealthy=0/{args.threshold} "
+                f"polls={polls} elapsed_sec={elapsed_sec}"
+            )
+            return 0
+
+        # Unhealthy boot within bounded window
+        failed_reasons = list(snapshot.get("failed_reasons", []))
+        reason_str = ",".join(str(r) for r in failed_reasons) or "unknown"
+        new_count = int(state.get("consecutive_unhealthy", 0)) + 1
+        state["consecutive_unhealthy"] = new_count
+        state["unhealthy_boots_total"] = int(state.get("unhealthy_boots_total", 0)) + 1
+        state["last_boot_id"] = boot_id
+        state["last_result"] = "unhealthy"
+        state["last_reason"] = reason_str
+        state["last_checked_at"] = checked_at
+
+        if new_count < args.threshold:
+            state["last_action"] = "recorded_unhealthy_below_threshold"
+            if persist_state:
+                save_state(state_file, state)
+                _atomic_write_text(
+                    status_file,
+                    (
+                        f"STATUS=unhealthy\n"
+                        f"BOOT_ID={boot_id}\n"
+                        f"EFFECTIVE_DEFAULT={eff_default}\n"
+                        f"CONSECUTIVE_UNHEALTHY={new_count}\n"
+                        f"THRESHOLD={args.threshold}\n"
+                        f"REASON={reason_str}\n"
+                        f"CHECKED_AT={checked_at}\n"
+                    ),
+                )
+                _append_log(
+                    history_log,
+                    f"{checked_at} boot_id={boot_id} result=unhealthy "
+                    f"action=recorded_unhealthy_below_threshold "
+                    f"consecutive_unhealthy={new_count}/{args.threshold} "
+                    f"reason={reason_str} polls={polls} elapsed_sec={elapsed_sec}",
+                )
+            print(json.dumps({"snapshot": snapshot, "state": state}, sort_keys=True))
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} effective_default={eff_default} "
+                f"result=unhealthy action=recorded_unhealthy_below_threshold "
+                f"consecutive_unhealthy={new_count}/{args.threshold} reason={reason_str} "
+                f"polls={polls} elapsed_sec={elapsed_sec}"
+            )
+            return 0
+
+        # Threshold reached: prepare exact rollback helper invocation
+        rollback_helper = _resolve_rollback_helper(args.rollback_helper)
+        if rollback_helper is None:
+            state["last_action"] = "rollback_helper_missing"
+            if persist_state:
+                save_state(state_file, state)
+                _append_log(
+                    history_log,
+                    f"{checked_at} boot_id={boot_id} result=unhealthy action=rollback_helper_missing "
+                    f"consecutive_unhealthy={new_count}/{args.threshold}",
+                )
+            print("ERROR: debian-s10-rollback-nura helper not found", file=sys.stderr)
+            return 2
+
+        rollback_cmd = [
+            str(rollback_helper),
+            "--var",
+            str(args.var),
+            "--loader-conf",
+            str(args.loader_conf),
+            "--entries-dir",
+            str(args.entries_dir),
+        ]
+
+        if args.dry_run:
+            state["last_action"] = "dry_run_would_rollback"
+            if persist_state:
+                save_state(state_file, state)
+                _atomic_write_text(
+                    status_file,
+                    (
+                        f"STATUS=dry_run_threshold_reached\n"
+                        f"BOOT_ID={boot_id}\n"
+                        f"EFFECTIVE_DEFAULT={eff_default}\n"
+                        f"CONSECUTIVE_UNHEALTHY={new_count}\n"
+                        f"THRESHOLD={args.threshold}\n"
+                        f"REASON={reason_str}\n"
+                        f"ROLLBACK_CMD={' '.join(rollback_cmd)}\n"
+                        f"CHECKED_AT={checked_at}\n"
+                    ),
+                )
+                _append_log(
+                    history_log,
+                    f"{checked_at} boot_id={boot_id} result=unhealthy "
+                    f"action=dry_run_would_rollback "
+                    f"consecutive_unhealthy={new_count}/{args.threshold} "
+                    f"reason={reason_str} cmd={' '.join(rollback_cmd)}",
+                )
+            print(json.dumps({"snapshot": snapshot, "state": state}, sort_keys=True))
+            print(f"[DRY-RUN] would invoke: {' '.join(rollback_cmd)}")
+            print("[DRY-RUN] would execute: systemctl reboot")
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} effective_default={eff_default} "
+                f"result=unhealthy action=dry_run_would_rollback "
+                f"consecutive_unhealthy={new_count}/{args.threshold} reason={reason_str}"
+            )
+            return 0
+
+        # Execute rollback helper
+        proc = subprocess.run(rollback_cmd, capture_output=True, text=True, check=False)
+        if proc.stdout:
+            print(proc.stdout.rstrip())
+        if proc.stderr:
+            print(proc.stderr.rstrip(), file=sys.stderr)
+        if proc.returncode != 0:
+            state["last_action"] = f"rollback_failed_rc_{proc.returncode}"
+            if persist_state:
+                save_state(state_file, state)
+                _append_log(
+                    history_log,
+                    f"{checked_at} boot_id={boot_id} result=unhealthy "
+                    f"action={state['last_action']} consecutive_unhealthy={new_count}/{args.threshold}",
+                )
+            return proc.returncode or 1
+
+        post_ok, post_default, post_status = _inspect_effective_default(
+            args.var, args.loader_conf, args.entries_dir
+        )
+        if not post_ok or post_default != NURA_PROD_ENTRY:
+            state["last_action"] = "rollback_postcheck_failed"
+            if persist_state:
+                save_state(state_file, state)
+            print(
+                f"ERROR: post-rollback effective_default check failed "
+                f"(ok={post_ok} default={post_default!r} status={post_status})",
+                file=sys.stderr,
+            )
+            return 1
+
+        # Rollback verified on disk: reset consecutive_unhealthy for the next Debian default cycle.
+        state["consecutive_unhealthy"] = 0
+        state["rollback_count"] = int(state.get("rollback_count", 0)) + 1
+        state["last_result"] = "rollback_triggered"
+        state["last_action"] = "rollback_to_nura_no_reboot" if args.no_reboot else "rollback_and_reboot"
+        state["last_rollback_boot_id"] = boot_id
+        state["last_rollback_at"] = checked_at
+        if persist_state:
+            save_state(state_file, state)
+            _atomic_write_text(
+                status_file,
+                (
+                    f"STATUS=rollback_triggered\n"
+                    f"BOOT_ID={boot_id}\n"
+                    f"BEFORE_DEFAULT={eff_default}\n"
+                    f"RESULTING_DEFAULT={post_default}\n"
+                    f"TRIGGERED_AT_COUNT={new_count}\n"
+                    f"THRESHOLD={args.threshold}\n"
+                    f"REASON={reason_str}\n"
+                    f"CHECKED_AT={checked_at}\n"
+                ),
+            )
+            _append_log(
+                history_log,
+                f"{checked_at} boot_id={boot_id} result=unhealthy "
+                f"action={state['last_action']} triggered_at={new_count}/{args.threshold} "
+                f"resulting_default={post_default} reason={reason_str}",
+            )
+        os.sync()
+
+        if args.no_reboot:
+            print(f"[NO-REBOOT] rollback complete (resulting_default={post_default}); skipping systemctl reboot")
+            print(
+                f"SUMMARY: os_id={os_id} boot_id={boot_id} before_default={eff_default} "
+                f"resulting_default={post_default} action=rollback_to_nura_no_reboot "
+                f"triggered_at={new_count}/{args.threshold} reason={reason_str}"
+            )
+            return 0
+
+        print(
+            f"SUMMARY: os_id={os_id} boot_id={boot_id} before_default={eff_default} "
+            f"resulting_default={post_default} action=rollback_and_reboot "
+            f"triggered_at={new_count}/{args.threshold} reason={reason_str}"
+        )
+        rc_reb, _, err_reb = _run_cmd(["systemctl", "reboot"], timeout_sec=30)
+        if rc_reb != 0:
+            print(f"ERROR: systemctl reboot failed (rc={rc_reb}): {err_reb}", file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        if lock_fh is not None:
+            lock_fh.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,215 @@
+#!/bin/bash
+set -u
+
+OUT="/var/log/debian-s10-finger-check"
+STATUS_FILE="$OUT/STATUS"
+WINDOW_SEC=1800
+TARGET_TAPS=5
+MIN_TAPS=1
+
+# Re-run on every Debian boot until STATUS=done is recorded under $OUT.
+# On timeout (e.g. blind reboot without a human at the screen), STATUS is NOT
+# marked done and the unit stays enabled so the next Debian boot tries again.
+if [ -f "$STATUS_FILE" ] && grep -qE '^STATUS=done([[:space:]]|$)' "$STATUS_FILE"; then
+    exit 0
+fi
+
+if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
+    PREV="${OUT}.prev-$(date -u +%Y%m%dT%H%M%SZ)"
+    [ -e "$PREV" ] && PREV="${PREV}.$$"
+    mv "$OUT" "$PREV"
+fi
+mkdir -p "$OUT"
+chown 1000:1000 "$OUT"
+REPORT="$OUT/report.txt"
+
+section() {
+    echo "" >> "$REPORT"
+    echo "=== $1 ===" >> "$REPORT"
+}
+
+echo "debian-s10 finger touch verification started at $(date -Is)" > "$REPORT"
+
+# Wait for keel/deck Wayland session
+for i in $(seq 1 60); do
+    if [ -S /run/user/1000/wayland-0 ] && [ -S /run/user/1000/bus ] && { pgrep -u 1000 -x deck >/dev/null 2>&1 || pgrep -u 1000 -x phosh >/dev/null 2>&1; }; then
+        break
+    fi
+    sleep 0.5
+done
+sleep 2
+
+# Keep display awake & unlocked while waiting for human finger
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    gsettings set org.gnome.desktop.session idle-delay 0 >/dev/null 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    gsettings set org.gnome.desktop.screensaver lock-enabled false >/dev/null 2>&1 || true
+
+# Resolve real s6sy761 digitizer node
+TOUCH_DEV=""
+for p in /sys/class/input/event*/device/name; do
+    if [ -r "$p" ] && [ "$(cat "$p" 2>/dev/null)" = "s6sy761" ]; then
+        ev="${p%/device/name}"
+        TOUCH_DEV="/dev/input/${ev##*/}"
+        break
+    fi
+done
+if [ -z "$TOUCH_DEV" ]; then
+    TOUCH_DEV="$(readlink -f /dev/input/by-path/platform-104b0000.i2c-event 2>/dev/null || echo /dev/input/event1)"
+fi
+
+section "SYSTEM AND SESSION"
+date -Is >> "$REPORT"
+uname -a >> "$REPORT"
+cat /etc/os-release >> "$REPORT"
+echo "TOUCH_DEV=$TOUCH_DEV" >> "$REPORT"
+echo "WINDOW_SEC=$WINDOW_SEC MIN_TAPS=$MIN_TAPS TARGET_TAPS=$TARGET_TAPS" >> "$REPORT"
+systemctl is-system-running >> "$REPORT" 2>&1 || true
+systemctl --failed --no-pager >> "$REPORT" 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wlr-randr >> "$REPORT" 2>&1 || true
+ps -o pid,ppid,rss,etime,args -C keel,deck,rudder,phoc,phosh,phosh-osk-stevia >> "$REPORT" 2>&1 || true
+
+section "TOUCH DEVICE METADATA"
+udevadm info "$TOUCH_DEV" >> "$REPORT" 2>&1 || true
+libinput list-devices >> "$REPORT" 2>&1 || true
+lsof /dev/input/event* >> "$REPORT" 2>&1 || true
+
+# Start raw evtest + libinput capture on s6sy761
+stdbuf -oL -eL evtest "$TOUCH_DEV" </dev/null > "$OUT/evtest-s6sy761.log" 2>&1 &
+EVTEST_PID=$!
+stdbuf -oL -eL libinput debug-events --device "$TOUCH_DEV" </dev/null > "$OUT/libinput-s6sy761.log" 2>&1 &
+LIBINPUT_PID=$!
+
+# Start GTK3 visible touch overlay (5 targets shown, >=1 tap sufficient, 1800s window)
+sudo -u debian env \
+    XDG_RUNTIME_DIR=/run/user/1000 \
+    WAYLAND_DISPLAY=wayland-0 \
+    GDK_BACKEND=wayland \
+    /usr/local/libexec/debian-s10-finger-overlay "$OUT" "$TARGET_TAPS" "$WINDOW_SEC" > "$OUT/overlay-stdout.log" 2>&1 &
+OVERLAY_PID=$!
+
+# Wait for overlay ready and capture screenshots at key milestones
+for i in $(seq 1 40); do
+    [ -e "$OUT/overlay_ready" ] && break
+    sleep 0.25
+done
+sleep 0.6
+if [ -e "$OUT/overlay_ready" ]; then
+    sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-1-ready.png" >> "$REPORT" 2>&1 || true
+fi
+
+SNAPPED_TAP1=0
+SNAPPED_TAP3=0
+SNAPPED_DONE=0
+while kill -0 "$OVERLAY_PID" 2>/dev/null; do
+    TAPS=0
+    if [ -r "$OUT/tap_count" ]; then
+        TAPS="$(cat "$OUT/tap_count" 2>/dev/null | tr -dc '0-9')"
+        [ -z "$TAPS" ] && TAPS=0
+    fi
+    if [ "$SNAPPED_TAP1" -eq 0 ] && [ "$TAPS" -ge 1 ]; then
+        sleep 0.35
+        sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-2-tap1.png" >> "$REPORT" 2>&1 || true
+        SNAPPED_TAP1=1
+    fi
+    if [ "$SNAPPED_TAP3" -eq 0 ] && [ "$TAPS" -ge 3 ]; then
+        sleep 0.35
+        sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-2b-tap3.png" >> "$REPORT" 2>&1 || true
+        SNAPPED_TAP3=1
+    fi
+    if [ "$SNAPPED_DONE" -eq 0 ] && [ -e "$OUT/taps_done" ]; then
+        sleep 0.45
+        sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-3-taps-complete.png" >> "$REPORT" 2>&1 || true
+        SNAPPED_DONE=1
+    fi
+    if [ "$SNAPPED_DONE" -eq 0 ] && [ -e "$OUT/taps_timeout" ]; then
+        sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim "$OUT/screen-3-timeout.png" >> "$REPORT" 2>&1 || true
+        SNAPPED_DONE=1
+    fi
+    sleep 0.25
+done
+
+wait "$OVERLAY_PID" 2>/dev/null || true
+sleep 0.5
+kill -INT "$EVTEST_PID" "$LIBINPUT_PID" 2>/dev/null || true
+sleep 0.3
+kill -TERM "$EVTEST_PID" "$LIBINPUT_PID" 2>/dev/null || true
+wait "$EVTEST_PID" "$LIBINPUT_PID" 2>/dev/null || true
+
+# Preserve kiosk idle/lock gsettings at the end of the window (never re-enable
+# idle-delay 300 / lock-enabled true; debian password is locked).
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    gsettings set org.gnome.desktop.session idle-delay 0 >/dev/null 2>&1 || true
+sudo -u debian env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    gsettings set org.gnome.desktop.screensaver lock-enabled false >/dev/null 2>&1 || true
+
+FINAL_TAPS="$(cat "$OUT/tap_count" 2>/dev/null | tr -dc '0-9')"
+[ -z "$FINAL_TAPS" ] && FINAL_TAPS=0
+
+count_matches() {
+    local pattern="$1"
+    local file="$2"
+    local n=""
+    if [ -r "$file" ]; then
+        n="$(grep -c "$pattern" "$file" 2>/dev/null || true)"
+        n="$(printf '%s' "$n" | tr -dc '0-9')"
+    fi
+    [ -z "$n" ] && n=0
+    printf '%s' "$n"
+}
+
+EVTEST_ABS_MT="$(count_matches 'ABS_MT_POSITION_X' "$OUT/evtest-s6sy761.log")"
+LIBINPUT_TOUCH="$(count_matches 'TOUCH_DOWN' "$OUT/libinput-s6sy761.log")"
+GDK_BEGIN="$(count_matches 'GDK_TOUCH_BEGIN' "$OUT/gdk-events.log")"
+GDK_END="$(count_matches 'GDK_TOUCH_END' "$OUT/gdk-events.log")"
+
+REAL_TAP_OK=0
+if [ "$FINAL_TAPS" -ge "$MIN_TAPS" ] && [ "$GDK_BEGIN" -ge 1 ] && [ "$GDK_END" -ge 1 ] && { [ "$EVTEST_ABS_MT" -ge 1 ] || [ "$LIBINPUT_TOUCH" -ge 1 ]; }; then
+    REAL_TAP_OK=1
+fi
+
+section "CAPTURED GDK EVENTS"
+cat "$OUT/gdk-events.log" >> "$REPORT" 2>&1 || true
+
+section "CAPTURED LIBINPUT EVENTS (s6sy761)"
+cat "$OUT/libinput-s6sy761.log" >> "$REPORT" 2>&1 || true
+
+section "CAPTURED EVTEST EVENTS (s6sy761, first 120 + last 80 lines)"
+head -n 120 "$OUT/evtest-s6sy761.log" >> "$REPORT" 2>&1 || true
+echo "... (total lines: $(wc -l < "$OUT/evtest-s6sy761.log" 2>/dev/null || echo 0)) ..." >> "$REPORT"
+tail -n 80 "$OUT/evtest-s6sy761.log" >> "$REPORT" 2>&1 || true
+
+section "JOURNAL ERRORS AND WATCHDOG"
+journalctl -b -p err --no-pager >> "$REPORT" 2>&1 || true
+for f in /sys/class/watchdog/watchdog0/identity /sys/class/watchdog/watchdog0/timeout /sys/class/watchdog/watchdog0/state; do
+    echo "$f: $(cat "$f" 2>&1)" >> "$REPORT"
+done
+
+section "UBOOTEFI STATUS"
+ls -la /boot/ubootefi.var* >> "$REPORT" 2>&1 || true
+cmp -s /boot/ubootefi.var /boot/ubootefi.var.orig && echo "ubootefi.var == .orig (one-shot consumed)" >> "$REPORT" || echo "ubootefi.var != .orig" >> "$REPORT"
+
+section "DECISION AND EVIDENCE SUMMARY"
+{
+    echo "policy: >=1 real tap on s6sy761 ($TOUCH_DEV) is sufficient evidence for issue #13 (5 targets remain displayed and all taps are recorded, but 5 taps are no longer a precondition)."
+    echo "window_sec: $WINDOW_SEC (widened from 300s); service remains enabled and re-runs on Debian boot until STATUS=done, while still rebooting back to Nura default on timeout so a blind reboot self-heals."
+    echo "kiosk_session: idle-delay=0 lock-enabled=false preserved at end of window (not reverted to 300/true)"
+    echo "final_taps=$FINAL_TAPS gdk_touch_begin=$GDK_BEGIN gdk_touch_end=$GDK_END evtest_abs_mt_x=$EVTEST_ABS_MT libinput_touch_down=$LIBINPUT_TOUCH"
+    echo "real_tap_ok=$REAL_TAP_OK"
+} >> "$REPORT"
+
+if [ "$REAL_TAP_OK" -eq 1 ]; then
+    {
+        echo "STATUS=done"
+        echo "DONE_TAPS $FINAL_TAPS $(date -Is)"
+    } > "$STATUS_FILE"
+else
+    {
+        echo "STATUS=timeout"
+        echo "TIMEOUT_TAPS $FINAL_TAPS $(date -Is)"
+    } > "$STATUS_FILE"
+fi
+sync
+
+# Return to Nura default (both after verified capture and on blind-reboot timeout)
+exec systemctl reboot

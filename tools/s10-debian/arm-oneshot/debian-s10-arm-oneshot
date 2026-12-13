@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Guarded one-shot re-arm helper for debian-s10.conf via /boot/ubootefi.var.
+
+Creates a dated backup of /boot/ubootefi.var first, then sets
+LoaderEntryOneShot=debian-s10.conf (UTF-16LE) in /boot/ubootefi.var.
+Hard-refuses any target other than debian-s10.conf and never touches
+safemode.conf, /boot/loader/entries/*, /boot/loader/loader.conf, or
+/boot/ubootefi.var.orig.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+FALLBACK_LIB_DIR = Path("/var/lib/machines/debian-s10/usr/local/lib")
+for _cand in (LIB_DIR, FALLBACK_LIB_DIR):
+    if (_cand / "debian_s10_ubootefi.py").is_file() and str(_cand) not in sys.path:
+        sys.path.insert(0, str(_cand))
+        break
+
+from debian_s10_ubootefi import (  # noqa: E402
+    DEBIAN_ENTRY,
+    DEFAULT_ENTRIES_DIR,
+    DEFAULT_LOADER_CONF,
+    DEFAULT_VAR_PATH,
+    EFI_VAR_NV_BS_RT,
+    NURA_PROD_ENTRY,
+    SAFEMODE_ENTRY,
+    SD_LOADER_GUID,
+    atomic_write_bytes,
+    decode_utf16_str,
+    effective_default,
+    encode_utf16_str,
+    format_var_summary,
+    get_var,
+    make_dated_backup,
+    md5_bytes,
+    parse_varfile,
+    read_loader_state,
+    serialize_varfile,
+    set_var,
+)
+
+ONESHOT_VAR_NAME = "LoaderEntryOneShot"
+EXPECTED_ENTRY_PATH = DEFAULT_ENTRIES_DIR / DEBIAN_ENTRY
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Backup ubootefi.var and arm LoaderEntryOneShot=debian-s10.conf "
+            "with strict guardrails."
+        )
+    )
+    parser.add_argument(
+        "--var",
+        type=Path,
+        default=DEFAULT_VAR_PATH,
+        help=f"Path to ubootefi.var (default: {DEFAULT_VAR_PATH})",
+    )
+    parser.add_argument(
+        "--entry",
+        default=str(EXPECTED_ENTRY_PATH),
+        help=(
+            "Target loader entry; must be "
+            f"{EXPECTED_ENTRY_PATH} or {DEBIAN_ENTRY}"
+        ),
+    )
+    parser.add_argument(
+        "--loader-conf",
+        type=Path,
+        default=DEFAULT_LOADER_CONF,
+        help=f"Read-only path to loader.conf (default: {DEFAULT_LOADER_CONF})",
+    )
+    parser.add_argument(
+        "--entries-dir",
+        type=Path,
+        default=DEFAULT_ENTRIES_DIR,
+        help=f"Read-only path to loader entries dir (default: {DEFAULT_ENTRIES_DIR})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Parse and serialize in memory, print resulting md5/size, write nothing.",
+    )
+    return parser.parse_args(argv)
+
+
+def _validate_target_entry(entry_arg: str, entries_dir: Path) -> str | None:
+    """Return canonical entry filename (debian-s10.conf) or None if refused."""
+    allowed = {
+        DEBIAN_ENTRY,
+        str(DEFAULT_ENTRIES_DIR / DEBIAN_ENTRY),
+        str(entries_dir / DEBIAN_ENTRY),
+    }
+    if entry_arg not in allowed:
+        return None
+    return DEBIAN_ENTRY
+
+
+def _validate_var_path(var_path: Path, loader_conf: Path, entries_dir: Path) -> str | None:
+    """Return an error reason if var_path targets a protected/forbidden location."""
+    if var_path.is_symlink():
+        return f"refusing symlink var target: {var_path}"
+
+    raw_str = str(var_path)
+    if SAFEMODE_ENTRY in var_path.name or ".orig" in var_path.name:
+        return f"refusing protected var target: {var_path}"
+
+    resolved_var = var_path.resolve()
+    resolved_boot = Path("/boot").resolve()
+    resolved_loader_dir = Path("/boot/loader").resolve()
+    resolved_entries = entries_dir.resolve()
+    resolved_loader_conf = loader_conf.resolve()
+    resolved_live_var = DEFAULT_VAR_PATH.resolve()
+    resolved_live_orig = Path("/boot/ubootefi.var.orig").resolve()
+
+    if resolved_var == resolved_live_orig:
+        return f"refusing protected file: {resolved_var}"
+    if resolved_var == resolved_loader_conf or resolved_var == Path("/boot/loader/loader.conf").resolve():
+        return f"refusing loader.conf target: {resolved_var}"
+    if resolved_var == resolved_entries or resolved_entries in resolved_var.parents:
+        return f"refusing loader entries target: {resolved_var}"
+    if resolved_var == resolved_loader_dir or resolved_loader_dir in resolved_var.parents:
+        return f"refusing /boot/loader target: {resolved_var}"
+    if (resolved_var == resolved_boot or resolved_boot in resolved_var.parents) and resolved_var != resolved_live_var:
+        return f"refusing non-ubootefi.var path under /boot: {resolved_var}"
+    if raw_str.endswith(".orig"):
+        return f"refusing .orig file: {var_path}"
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    var_path: Path = args.var
+
+    target_entry = _validate_target_entry(args.entry, args.entries_dir)
+    if target_entry is None:
+        print(
+            f"ERROR: refusing entry {args.entry!r}; only "
+            f"{EXPECTED_ENTRY_PATH} ({DEBIAN_ENTRY}) is permitted",
+            file=sys.stderr,
+        )
+        return 2
+
+    var_err = _validate_var_path(var_path, args.loader_conf, args.entries_dir)
+    if var_err is not None:
+        print(f"ERROR: {var_err}", file=sys.stderr)
+        return 2
+
+    if not var_path.is_file():
+        print(f"ERROR: ubootefi.var not found: {var_path}", file=sys.stderr)
+        return 2
+
+    if not args.loader_conf.is_file():
+        print(f"ERROR: loader.conf not found: {args.loader_conf}", file=sys.stderr)
+        return 2
+
+    if not args.entries_dir.is_dir():
+        print(f"ERROR: loader entries dir not found: {args.entries_dir}", file=sys.stderr)
+        return 2
+
+    loader_state = read_loader_state(args.loader_conf, args.entries_dir)
+    entries_list: list[str] = list(loader_state["entries"])  # type: ignore[arg-type]
+    for required in (DEBIAN_ENTRY, NURA_PROD_ENTRY, SAFEMODE_ENTRY):
+        if required not in entries_list:
+            print(
+                f"ERROR: required entry {required!r} missing from {args.entries_dir}: {entries_list}",
+                file=sys.stderr,
+            )
+            return 2
+
+    # 1. Parse original ubootefi.var
+    orig_bytes = var_path.read_bytes()
+    reserved, orig_entries = parse_varfile(orig_bytes)
+    before_default = effective_default(orig_entries, loader_state)
+    existing_oneshot = get_var(orig_entries, ONESHOT_VAR_NAME, SD_LOADER_GUID)
+    before_oneshot = (
+        f"present({decode_utf16_str(existing_oneshot.data)})"
+        if existing_oneshot is not None
+        else "absent"
+    )
+
+    # 2. Mutate LoaderEntryOneShot in memory (preserve all other variables verbatim)
+    mutated_entries = set_var(
+        orig_entries,
+        name=ONESHOT_VAR_NAME,
+        data=encode_utf16_str(target_entry),
+        guid=SD_LOADER_GUID,
+        attr=EFI_VAR_NV_BS_RT,
+    )
+    new_bytes = serialize_varfile(reserved, mutated_entries)
+
+    # 3. Re-parse and re-serialize in memory to verify CRC32 & byte-level roundtrip
+    reparsed_reserved, reparsed_entries = parse_varfile(new_bytes)
+    if reparsed_reserved != reserved:
+        print("ERROR: header reserved mismatch after in-memory re-parse", file=sys.stderr)
+        return 2
+    if serialize_varfile(reparsed_reserved, reparsed_entries) != new_bytes:
+        print("ERROR: re-serialized bytes differ after in-memory re-parse", file=sys.stderr)
+        return 2
+    var_oneshot = get_var(reparsed_entries, ONESHOT_VAR_NAME, SD_LOADER_GUID)
+    if var_oneshot is None or decode_utf16_str(var_oneshot.data) != target_entry:
+        print("ERROR: LoaderEntryOneShot verification failed after re-parse", file=sys.stderr)
+        return 2
+    for orig_e in orig_entries:
+        if orig_e.name == ONESHOT_VAR_NAME and orig_e.guid == SD_LOADER_GUID:
+            continue
+        if get_var(reparsed_entries, orig_e.name, orig_e.guid) != orig_e:
+            print(f"ERROR: existing variable {orig_e.name} altered unexpectedly", file=sys.stderr)
+            return 2
+    after_mem_default = effective_default(reparsed_entries, loader_state)
+    if after_mem_default != before_default:
+        print(
+            f"ERROR: effective default changed unexpectedly ({before_default} -> {after_mem_default})",
+            file=sys.stderr,
+        )
+        return 2
+
+    new_md5 = md5_bytes(new_bytes)
+    new_size = len(new_bytes)
+
+    if args.dry_run:
+        print(f"mode:             dry-run (no files written)")
+        print(f"var_path:         {var_path}")
+        print(f"target_entry:     {args.entries_dir / target_entry}")
+        print(f"before_md5:       {md5_bytes(orig_bytes)} ({len(orig_bytes)} bytes)")
+        print(f"before_oneshot:   {before_oneshot}")
+        print(f"predicted_md5:    {new_md5} ({new_size} bytes)")
+        print(f"effective_default:{after_mem_default} (unchanged={after_mem_default == before_default})")
+        print(
+            f"SUMMARY: mode=dry-run md5={new_md5} size={new_size} "
+            f"LoaderEntryOneShot=present({target_entry}) "
+            f"effective_default={after_mem_default} unchanged=True"
+        )
+        return 0
+
+    # 4. Dated backup BEFORE any write
+    backup_path = make_dated_backup(var_path)
+    if backup_path.read_bytes() != orig_bytes:
+        print("ERROR: backup verification failed (bytes differ)", file=sys.stderr)
+        return 2
+
+    # 5. Atomic write, then re-read and re-parse from disk to prove CRC32 & roundtrip
+    atomic_write_bytes(var_path, new_bytes)
+    disk_bytes = var_path.read_bytes()
+    if disk_bytes != new_bytes:
+        print("ERROR: disk bytes differ from written bytes", file=sys.stderr)
+        return 2
+    disk_reserved, disk_entries = parse_varfile(disk_bytes)
+    disk_reserialized = serialize_varfile(disk_reserved, disk_entries)
+    if disk_reserialized != new_bytes:
+        print("ERROR: re-serialized disk parse differs from written bytes", file=sys.stderr)
+        return 2
+
+    disk_oneshot = get_var(disk_entries, ONESHOT_VAR_NAME, SD_LOADER_GUID)
+    oneshot_state = (
+        f"present({decode_utf16_str(disk_oneshot.data)})"
+        if disk_oneshot is not None
+        else "absent"
+    )
+    after_default = effective_default(disk_entries, loader_state)
+    default_unchanged = after_default == before_default
+
+    disk_md5 = md5_bytes(disk_bytes)
+    disk_size = len(disk_bytes)
+
+    print(f"mode:             write")
+    print(f"var_path:         {var_path}")
+    print(f"backup_path:      {backup_path}")
+    print(f"target_entry:     {args.entries_dir / target_entry}")
+    print(f"before_md5:       {md5_bytes(orig_bytes)} ({len(orig_bytes)} bytes)")
+    print(f"after_md5:        {disk_md5} ({disk_size} bytes)")
+    print(f"reparse_crc_ok:   True")
+    print(f"roundtrip_ok:     {disk_reserialized == disk_bytes}")
+    print(f"before_oneshot:   {before_oneshot}")
+    print(f"after_oneshot:    {oneshot_state}")
+    print(f"before_default:   {before_default}")
+    print(f"effective_default:{after_default}")
+    print(f"timeout:          {loader_state['timeout']}")
+    print(f"entries_count:    {len(entries_list)}")
+    print(f"entries:          {', '.join(entries_list)}")
+    print("parsed_vars_after:")
+    for line in format_var_summary(disk_entries):
+        print(line)
+    print(
+        f"SUMMARY: mode=write md5={disk_md5} size={disk_size} "
+        f"LoaderEntryOneShot={oneshot_state} "
+        f"effective_default={after_default} unchanged={default_unchanged}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,11 @@
+[mobi.phosh.shell:Phosh]
+enable-suspend=false
+favorites=['org.gnome.Calls.desktop', 'sm.puri.Chatty.desktop', 'me.gapixels.Megapixels.desktop', 'org.gnome.Console.desktop', 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', 'chromium.desktop']
+force-adaptive=['org.gnome.Calendar.desktop', 'org.gnome.Loupe.desktop', 'org.gnome.Showtime.desktop', 'org.gnome.Evince.desktop', 'org.gnome.SystemMonitor.desktop']
+
+[mobi.phosh.shell.plugins:Phosh]
+quick-settings=['dark-mode-quick-setting', 'screenshot-quick-setting', 'caffeine-quick-setting', 'wifi-hotspot-quick-setting', 'location-quick-setting', 'mobile-data-quick-setting', 'night-light-quick-setting']
+lock-screen=['media-players', 'upcoming-events']
+
+[sm.puri.phoc]
+scale-to-fit=true

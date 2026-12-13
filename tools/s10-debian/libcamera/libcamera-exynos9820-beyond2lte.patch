@@ -1,0 +1,117 @@
+diff -ruN a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+--- a/src/ipa/libipa/camera_sensor_helper.cpp	2024-12-23 20:18:23.000000000 +0000
++++ b/src/ipa/libipa/camera_sensor_helper.cpp	2026-12-13 20:11:39.711332651 +0000
+@@ -745,6 +745,29 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
+ 
++class CameraSensorHelperS5kCis : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5kCis()
++	{
++		/* 10-bit black pedestal 64 -> 64 << 6 in 16-bit normalized units. */
++		blackLevel_ = 4096;
++		/* s5k-cis: S5K_GAIN_MIN=0x20 (1.0x), gain = code / 32.0. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++
++#define REGISTER_S5K_CIS_HELPER(name, suffix)			\
++class CameraSensorHelper##suffix : public CameraSensorHelperS5kCis {}; \
++REGISTER_CAMERA_SENSOR_HELPER(name, CameraSensorHelper##suffix)
++
++REGISTER_S5K_CIS_HELPER("s5k2l4", S5k2l4)
++REGISTER_S5K_CIS_HELPER("s5k3j1", S5k3j1)
++REGISTER_S5K_CIS_HELPER("s5k3m3", S5k3m3)
++REGISTER_S5K_CIS_HELPER("s5k3p9", S5k3p9)
++REGISTER_S5K_CIS_HELPER("s5k4ha", S5k4ha)
++#undef REGISTER_S5K_CIS_HELPER
++
+ #endif /* __DOXYGEN__ */
+ 
+ } /* namespace ipa */
+diff -ruN a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+--- a/src/libcamera/pipeline/simple/simple.cpp	2026-12-13 20:11:39.589025810 +0000
++++ b/src/libcamera/pipeline/simple/simple.cpp	2026-12-13 20:11:39.712082152 +0000
+@@ -200,6 +200,7 @@
+ 
+ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "dcmipp", {}, false },
++	{ "exynos9820-csis", {}, true },
+ 	{ "imx7-csi", { { "pxp", 1 } }, false },
+ 	{ "intel-ipu6", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
+diff -ruN a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp	2024-12-23 20:18:23.000000000 +0000
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp	2026-12-13 20:11:39.712518076 +0000
+@@ -451,6 +451,56 @@
+ 			},
+ 			.sensorDelays = { },
+ 		} },
++		{ "s5k2l4", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k3j1", {
++			.unitCellSize = { 1220, 1220 },
++			.testPatternModes = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k3m3", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k3p9", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k4ha", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 	};
+ 
+ 	const auto it = sensorProps.find(sensor);
+diff -ruN a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+--- a/src/libcamera/software_isp/software_isp.cpp	2026-12-13 20:11:39.589277580 +0000
++++ b/src/libcamera/software_isp/software_isp.cpp	2026-12-13 20:12:26.821262443 +0000
+@@ -70,8 +70,7 @@
+  */
+ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 			 ControlInfoMap *ipaControls)
+-	: dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
+-		   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
++	: dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
+ {
+ 	/*

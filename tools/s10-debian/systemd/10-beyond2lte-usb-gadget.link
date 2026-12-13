@@ -1,0 +1,6 @@
+[Match]
+Type=gadget
+
+[Link]
+NamePolicy=keep kernel
+MACAddressPolicy=none

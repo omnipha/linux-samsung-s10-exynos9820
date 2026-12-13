@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Unit and GUI tests for beyond2lte-screencast-chooser."""
+
+from __future__ import annotations
+
+import atexit
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+# Isolate the GTK/Adwaita test run from any ambient headless session bus
+# (e.g. user@10000) so it does not trigger host portal/AT-SPI activation.
+os.environ.setdefault("NO_AT_BRIDGE", "1")
+if shutil.which("dbus-daemon"):
+    _dbus_proc = subprocess.Popen(
+        ["dbus-daemon", "--session", "--nofork", "--nopidfile", "--print-address=1"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert _dbus_proc.stdout is not None
+    _dbus_addr = _dbus_proc.stdout.readline().strip()
+    if _dbus_addr:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = _dbus_addr
+
+    def _stop_dbus() -> None:
+        if _dbus_proc.poll() is None:
+            _dbus_proc.terminate()
+            try:
+                _dbus_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                _dbus_proc.kill()
+                _dbus_proc.wait()
+
+    atexit.register(_stop_dbus)
+
+CHOOSER_PATH = Path(__file__).resolve().parent / "beyond2lte-screencast-chooser"
+
+
+def load_chooser():
+    loader = importlib.machinery.SourceFileLoader("screencast_chooser", str(CHOOSER_PATH))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+chooser = load_chooser()
+
+
+class TestScreencastChooser(unittest.TestCase):
+    def test_parse_outputs_deduplicates_and_strips(self) -> None:
+        self.assertEqual(chooser.parse_outputs(""), [])
+        self.assertEqual(chooser.parse_outputs("\n  \n"), [])
+        self.assertEqual(
+            chooser.parse_outputs("DSI-1\nHDMI-A-1\nDSI-1\n\n"),
+            ["DSI-1", "HDMI-A-1"],
+        )
+
+    def test_format_output_label(self) -> None:
+        self.assertEqual(chooser.format_output_label("DSI-1"), "Built-in Display (DSI-1)")
+        self.assertEqual(chooser.format_output_label("HDMI-A-1"), "External Display (HDMI-A-1)")
+
+    def test_choose_output_empty(self) -> None:
+        self.assertIsNone(chooser.choose_output([]))
+
+    def test_choose_output_share_and_cancel(self) -> None:
+        self.assertEqual(chooser.choose_output(["DSI-1"], auto_action="share"), "DSI-1")
+        self.assertEqual(chooser.choose_output(["DSI-1", "HDMI-A-1"], auto_action="share"), "DSI-1")
+        self.assertIsNone(chooser.choose_output(["DSI-1"], auto_action="cancel"))
+
+
+if __name__ == "__main__":
+    unittest.main()
