@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: CC0-1.0
+# Baseline SoftISP IPA tuning for Samsung S5K CIS sensors on beyond2lte
+# (s5k2l4, s5k3j1, s5k3m3, s5k3p9, s5k4ha), matching libcamera simple uncalibrated.yaml.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Lut:
+  - Agc:
+...

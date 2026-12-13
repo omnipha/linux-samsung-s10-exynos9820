@@ -1,0 +1,1179 @@
+diff --git a/meson.build b/meson.build
+index ee97456..5f8e4c5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -31,7 +31,7 @@ subdir('data')
+ 
+ conf = configuration_data()
+ conf.set_quoted('DATADIR', join_paths(get_option('prefix'), get_option('datadir')))
+-conf.set_quoted('SYSCONFDIR', get_option('sysconfdir'))
++conf.set_quoted('SYSCONFDIR', join_paths('/', get_option('sysconfdir')))
+ configure_file(
+   output: 'config.h',
+   configuration: conf)
+diff --git a/src/camera.c b/src/camera.c
+index 08c0c68..d97011c 100644
+--- a/src/camera.c
++++ b/src/camera.c
+@@ -374,7 +374,7 @@ mp_camera_capture_buffer(MPCamera *camera, MPBuffer *buffer)
+         if (xioctl(camera->camera->video_fd, VIDIOC_DQBUF, &buf) == -1) {
+                 switch (errno) {
+                 case EAGAIN:
+-                        return true;
++                        return false;
+                 case EIO:
+                         /* Could ignore EIO, see spec. */
+                         /* fallthrough */
+diff --git a/src/camera.h b/src/camera.h
+index 542058e..8952ae6 100644
+--- a/src/camera.h
++++ b/src/camera.h
+@@ -6,10 +6,11 @@
+ #include <stdint.h>
+ #include <sys/wait.h>
+ 
+-#define MAX_VIDEO_BUFFERS 20
++#define MAX_VIDEO_BUFFERS 4
+ #define MAX_BG_TASKS 8
+ typedef struct {
+         uint32_t index;
++        uint64_t stream_id;
+ 
+         uint8_t *data;
+         int fd;
+diff --git a/src/dcp.c b/src/dcp.c
+index bfd7d6f..17937a9 100644
+--- a/src/dcp.c
++++ b/src/dcp.c
+@@ -1,5 +1,6 @@
+ #include "dcp.h"
+ 
++#include <glib.h>
+ #include <libdng.h>
+ #include <libmegapixels.h>
+ #include <malloc.h>
+@@ -73,29 +74,50 @@ find_calibration_by_model(size_t maxlen,
+                 fch = 1;
+         }
+         // Check in XDG_CONFIG_HOME/megapixels/config
+-        snprintf(conffile,
+-                 maxlen,
+-                 "%s/megapixels/config/%s.conf",
+-                 config_home,
+-                 model);
+-        if (access(conffile, F_OK) != -1) {
++        if (config_home != NULL) {
++                snprintf(conffile,
++                         maxlen,
++                         "%s/megapixels/config/%s,%s.dcp",
++                         config_home,
++                         model,
++                         sensor);
++                if (access(conffile, F_OK) != -1) {
++                        if (fch) {
++                                free(config_home);
++                        }
++                        printf("Found calibration file at %s\n", conffile);
++                        return true;
++                }
+                 if (fch) {
+                         free(config_home);
+                 }
+-                return true;
+         }
+ 
+-        static const char *paths[] = { "config/%s,%s.dcp",
+-                                       SYSCONFDIR "/megapixels/config/%s,%s.dcp",
+-                                       DATADIR "/megapixels/config/%s,%s.dcp",
+-                                       NULL };
+-        for (const char *fmt = paths[0]; fmt; fmt++) {
+-                snprintf(conffile, maxlen, fmt, model, sensor);
++        static const char * const paths[] = {
++                "config/%s,%s.dcp",
++                SYSCONFDIR "/megapixels/config/%s,%s.dcp",
++                "/etc/megapixels/config/%s,%s.dcp",
++                DATADIR "/megapixels/config/%s,%s.dcp",
++                NULL
++        };
++        char *lower_sensor = g_ascii_strdown(sensor, -1);
++        for (size_t i = 0; paths[i] != NULL; i++) {
++                snprintf(conffile, maxlen, paths[i], model, sensor);
+                 if (access(conffile, F_OK) != -1) {
+                         printf("Found calibration file at %s\n", conffile);
++                        g_free(lower_sensor);
+                         return true;
+                 }
++                if (lower_sensor && strcmp(lower_sensor, sensor) != 0) {
++                        snprintf(conffile, maxlen, paths[i], model, lower_sensor);
++                        if (access(conffile, F_OK) != -1) {
++                                printf("Found calibration file at %s\n", conffile);
++                                g_free(lower_sensor);
++                                return true;
++                        }
++                }
+         }
++        g_free(lower_sensor);
+         return false;
+ }
+ 
+@@ -134,9 +156,13 @@ parse_calibration_file(const char *path)
+         memcpy(result.forward_matrix_1, temp.forward_matrix_1, 9 * sizeof(float));
+         memcpy(result.forward_matrix_2, temp.forward_matrix_2, 9 * sizeof(float));
+         result.tone_curve_length = temp.tone_curve_length;
+-        result.tone_curve = malloc(temp.tone_curve_length * sizeof(float));
+-        memcpy(result.tone_curve,
+-               temp.tone_curve,
+-               temp.tone_curve_length * sizeof(float));
++        if (temp.tone_curve_length > 0 && temp.tone_curve != NULL) {
++                result.tone_curve = malloc(temp.tone_curve_length * sizeof(float));
++                memcpy(result.tone_curve,
++                       temp.tone_curve,
++                       temp.tone_curve_length * sizeof(float));
++        } else {
++                result.tone_curve = NULL;
++        }
+         return result;
+ }
+diff --git a/src/io_pipeline.c b/src/io_pipeline.c
+index 5aeebf2..b988de7 100644
+--- a/src/io_pipeline.c
++++ b/src/io_pipeline.c
+@@ -23,6 +23,8 @@ MPCamera *mpcamera = NULL;
+ static MPPipeline *pipeline;
+ static GSource *capture_source;
+ static bool pipeline_changed = true;
++static uint64_t stream_generation = 0;
++static bool shutting_down = false;
+ 
+ typedef struct invoke_set_control {
+         MPControl *control;
+@@ -39,19 +41,53 @@ setup(MPPipeline *pipeline, const void *data)
+ void
+ mp_io_pipeline_start()
+ {
++        shutting_down = false;
+         mp_process_pipeline_start();
+         pipeline = mp_pipeline_new();
+         mp_pipeline_invoke(pipeline, setup, NULL, 0);
+ }
+ 
+-void
+-mp_io_pipeline_stop()
++static void
++quiesce_capture(MPPipeline *pipeline, const void *data)
+ {
++        shutting_down = true;
+         if (capture_source) {
+                 g_source_destroy(capture_source);
++                capture_source = NULL;
+         }
+-        mp_pipeline_free(pipeline);
++}
++
++static void
++shutdown_camera(MPPipeline *pipeline, const void *data)
++{
++        ++stream_generation;
++        if (mpcamera) {
++                if (mp_camera_is_capturing(mpcamera)) {
++                        mp_camera_stop_capture(mpcamera);
++                }
++                mp_camera_wait_bg_tasks(mpcamera);
++                free(mpcamera);
++                mpcamera = NULL;
++        }
++        if (state_io.camera) {
++                libmegapixels_close(state_io.camera);
++                state_io.camera = NULL;
++        }
++}
++
++void
++mp_io_pipeline_stop()
++{
++        if (!pipeline) {
++                return;
++        }
++        mp_pipeline_invoke(pipeline, quiesce_capture, NULL, 0);
++        mp_pipeline_sync(pipeline);
+         mp_process_pipeline_stop();
++        mp_pipeline_invoke(pipeline, shutdown_camera, NULL, 0);
++        mp_pipeline_sync(pipeline);
++        mp_pipeline_free(pipeline);
++        pipeline = NULL;
+ }
+ 
+ /*
+@@ -116,14 +152,17 @@ update_process_pipeline()
+                 .exposure.control = state_io.exposure.control,
+                 .exposure.auto_control = state_io.exposure.auto_control,
+                 .exposure.value = state_io.exposure.value,
++                .exposure.min = state_io.exposure.min,
+                 .exposure.max = state_io.exposure.max,
+                 .exposure.manual = state_io.exposure.manual,
+ 
+                 .focus.control = state_io.focus.control,
+                 .focus.auto_control = state_io.focus.auto_control,
+                 .focus.value = state_io.focus.value,
++                .focus.min = state_io.focus.min,
+                 .focus.max = state_io.focus.max,
+                 .focus.manual = state_io.focus.manual,
++                .can_af_trigger = state_io.can_af_trigger,
+ 
+                 .balance = { balance_red, 1.0f, balance_blue },
+ 
+@@ -149,12 +188,40 @@ static void
+ set_control_int32(MPPipeline *pipeline, const void *data)
+ {
+         const invoke_set_control *control_data = (const invoke_set_control *)data;
+-        mp_camera_control_set_int32(control_data->control, control_data->int_value);
++        const MPControl *ctrl = control_data->control;
++        int32_t val = (int32_t)control_data->int_value;
++
++        if (!state_io.camera || !ctrl || ctrl->id == 0 || ctrl->fd <= 0)
++                return;
++
++        mp_camera_control_set_int32(ctrl, control_data->int_value);
++
++        /* Keep io state synchronized so subsequent pipeline updates don't revert AF/AE. */
++        if (ctrl->id == state_io.focus.control.id &&
++            ctrl->fd == state_io.focus.control.fd) {
++                state_io.focus.value = val;
++                state_io.focus.value_req = val;
++        } else if (ctrl->id == state_io.exposure.control.id &&
++                   ctrl->fd == state_io.exposure.control.fd) {
++                state_io.exposure.value = val;
++                state_io.exposure.value_req = val;
++        } else if (ctrl->id == state_io.gain.control.id &&
++                   ctrl->fd == state_io.gain.control.fd) {
++                state_io.gain.value = val;
++                state_io.gain.value_req = val;
++        } else if (ctrl->id == state_io.dgain.control.id &&
++                   ctrl->fd == state_io.dgain.control.fd) {
++                state_io.dgain.value = val;
++                state_io.dgain.value_req = val;
++        }
+ }
+ 
+ void
+ mp_io_pipeline_set_control_int32(MPControl *control, uint32_t value)
+ {
++        if (shutting_down || !pipeline) {
++                return;
++        }
+         invoke_set_control data = { 0 };
+         data.control = control;
+         data.int_value = value;
+@@ -186,6 +253,7 @@ capture(MPPipeline *pipeline, const void *data)
+ 
+         // Change camera mode for capturing
+         mp_process_pipeline_sync();
++        ++stream_generation;
+         mp_camera_stop_capture(mpcamera);
+         struct v4l2_format format = { 0 };
+         libmegapixels_select_mode(state_io.camera, state_io.mode_capture, &format);
+@@ -198,6 +266,7 @@ capture(MPPipeline *pipeline, const void *data)
+                 mp_flash_enable(state_io.camera);
+         }
+ 
++        pipeline_changed = true;
+         update_process_pipeline();
+ 
+         mp_process_pipeline_capture();
+@@ -209,19 +278,35 @@ mp_io_pipeline_capture()
+         mp_pipeline_invoke(pipeline, capture, NULL, 0);
+ }
+ 
++typedef struct invoke_release_buffer {
++        uint32_t buffer_index;
++        uint64_t stream_id;
++} invoke_release_buffer;
++
+ static void
+-release_buffer(MPPipeline *pipeline, const uint32_t *buffer_index)
++release_buffer(MPPipeline *pipeline, const invoke_release_buffer *data)
+ {
+-        mp_camera_release_buffer(mpcamera, *buffer_index);
++        if (shutting_down || !mpcamera || !mp_camera_is_capturing(mpcamera) ||
++            data->stream_id != stream_generation) {
++                return;
++        }
++        mp_camera_release_buffer(mpcamera, data->buffer_index);
+ }
+ 
+ void
+-mp_io_pipeline_release_buffer(uint32_t buffer_index)
++mp_io_pipeline_release_buffer(uint32_t buffer_index, uint64_t stream_id)
+ {
++        if (shutting_down || !pipeline) {
++                return;
++        }
++        invoke_release_buffer data = {
++                .buffer_index = buffer_index,
++                .stream_id = stream_id,
++        };
+         mp_pipeline_invoke(pipeline,
+                            (MPPipelineCallback)release_buffer,
+-                           &buffer_index,
+-                           sizeof(uint32_t));
++                           &data,
++                           sizeof(invoke_release_buffer));
+ }
+ 
+ static pid_t focus_continuous_task = 0;
+@@ -234,16 +319,24 @@ start_focus()
+             !mp_camera_check_task_complete(mpcamera, focus_continuous_task))
+                 return;
+ 
+-        if (state_io.focus.control.id) {
+-                focus_continuous_task = mp_camera_control_set_bool_bg(
+-                        mpcamera, &state_io.focus.control, 1);
+-        } else if (state_io.can_af_trigger) {
++        if (state_io.can_af_trigger) {
+                 // TODO improve
+                 MPControl auto_focus_start_control;
+                 auto_focus_start_control.id = V4L2_CID_AUTO_FOCUS_START;
+                 auto_focus_start_control.fd = state_io.camera->sensor_fd;
+                 start_focus_task = mp_camera_control_set_bool_bg(
+                         mpcamera, &auto_focus_start_control, 1);
++        } else if (state_io.focus.auto_control.id > 0) {
++                focus_continuous_task = mp_camera_control_set_bool_bg(
++                        mpcamera, &state_io.focus.auto_control, 1);
++        } else if (state_io.focus.control.id > 0) {
++                if (state_io.focus.manual || state_io.focus.manual_req) {
++                        state_io.focus.manual = false;
++                        state_io.focus.manual_req = false;
++                        pipeline_changed = true;
++                        update_process_pipeline();
++                }
++                mp_process_pipeline_focus();
+         }
+ }
+ 
+@@ -267,15 +360,17 @@ update_controls()
+                 if (state_io.focus.auto_control.id > 0) {
+                         mp_camera_control_set_bool_bg(mpcamera,
+                                                       &state_io.focus.auto_control,
+-                                                      !state_io.gain.manual_req);
++                                                      !state_io.focus.manual_req);
++                } else if (!state_io.focus.manual && state_io.focus.control.id > 0) {
++                        mp_process_pipeline_focus();
+                 }
+                 state_changed = true;
+         }
+ 
+-        // If focus is manual, OR auto but no auto control, and the value got
+-        // updated by the program/user, update the manual control
+-        if ((state_io.focus.manual ||
+-             (!state_io.focus.manual && state_io.focus.auto_control.id == 0)) &&
++        // Only apply user manual focus updates here; contrast AF drives
++        // focus directly from process_pipeline when manual is false.
++        if (state_io.focus.manual &&
++            state_io.focus.control.id > 0 &&
+             state_io.focus.value != state_io.focus.value_req) {
+                 mp_camera_control_set_int32_bg(
+                         mpcamera, &state_io.focus.control, state_io.focus.value_req);
+@@ -373,11 +468,16 @@ do_aaa()
+ static void
+ on_frame(MPBuffer buffer, void *_data)
+ {
++        if (shutting_down) {
++                return;
++        }
++        buffer.stream_id = stream_generation;
++
+         // Don't process frame when the window is not active, unless we're capturing
+         // an image, in which case the flash window may be active instead of this
+         // window
+         if (!check_window_active() && state_io.captures_remaining == 0) {
+-                mp_io_pipeline_release_buffer(buffer.index);
++                mp_io_pipeline_release_buffer(buffer.index, buffer.stream_id);
+                 return;
+         }
+ 
+@@ -405,6 +505,7 @@ on_frame(MPBuffer buffer, void *_data)
+ 
+                         if (image_is_blank) {
+                                 ++state_io.blank_frame_count;
++                                mp_io_pipeline_release_buffer(buffer.index, buffer.stream_id);
+                                 return;
+                         }
+                 } else {
+@@ -437,6 +538,7 @@ on_frame(MPBuffer buffer, void *_data)
+ 
+                         // Go back to preview mode
+                         mp_process_pipeline_sync();
++                        ++stream_generation;
+                         mp_camera_stop_capture(mpcamera);
+                         struct v4l2_format format = { 0 };
+                         libmegapixels_select_mode(
+@@ -450,6 +552,7 @@ on_frame(MPBuffer buffer, void *_data)
+                                 mp_flash_disable(state_io.camera);
+                         }
+ 
++                        pipeline_changed = true;
+                         update_process_pipeline();
+                 }
+         }
+@@ -469,11 +572,17 @@ init_controls()
+                                     V4L2_CID_FOCUS_ABSOLUTE,
+                                     &focus_control)) {
+                 state_io.focus.control = focus_control;
++                state_io.focus.min = focus_control.min;
+                 state_io.focus.max = focus_control.max;
+                 state_io.focus.value =
+                         mp_camera_control_get_int32(&state_io.focus.control);
++                state_io.focus.value_req = state_io.focus.value;
+         } else {
+                 state_io.focus.control.id = 0;
++                state_io.focus.min = 0;
++                state_io.focus.max = 0;
++                state_io.focus.value = 0;
++                state_io.focus.value_req = 0;
+         }
+ 
+         MPControl auto_focus_control;
+@@ -485,6 +594,8 @@ init_controls()
+         } else {
+                 state_io.focus.auto_control.id = 0;
+         }
++        state_io.focus.manual = false;
++        state_io.focus.manual_req = false;
+ 
+         state_io.can_af_trigger = mp_camera_query_control(
+                 state_io.camera->sensor_fd, V4L2_CID_AUTO_FOCUS_START, NULL);
+@@ -509,8 +620,10 @@ init_controls()
+                 state_io.gain.value =
+                         mp_camera_control_get_int32(&state_io.gain.control);
+         } else {
++                state_io.gain.min = 0;
+                 state_io.gain.value = 0;
+         }
++        state_io.gain.value_req = state_io.gain.value;
+ 
+         MPControl auto_gain_control;
+         if (mp_camera_query_control(state_io.camera->sensor_fd,
+@@ -521,7 +634,9 @@ init_controls()
+                         mp_camera_control_get_bool(&auto_gain_control) == 0;
+         } else {
+                 state_io.gain.auto_control.id = 0;
++                state_io.gain.manual = false;
+         }
++        state_io.gain.manual_req = state_io.gain.manual;
+ 
+         MPControl dgain_control;
+         if (mp_camera_query_control(
+@@ -530,6 +645,7 @@ init_controls()
+                 state_io.dgain.min = dgain_control.min;
+                 state_io.dgain.max = dgain_control.max;
+         } else {
++                state_io.dgain.min = 0;
+                 state_io.dgain.max = 0;
+                 state_io.dgain.control.id = 0;
+         }
+@@ -539,18 +655,26 @@ init_controls()
+         } else {
+                 state_io.dgain.value = 0;
+         }
++        state_io.dgain.value_req = state_io.dgain.value;
++        state_io.dgain.manual = false;
++        state_io.dgain.manual_req = false;
+ 
+         MPControl exposure_control;
+         if (mp_camera_query_control(state_io.camera->sensor_fd,
+                                     V4L2_CID_EXPOSURE,
+                                     &exposure_control)) {
+                 state_io.exposure.control = exposure_control;
++                state_io.exposure.min = exposure_control.min;
+                 state_io.exposure.max = exposure_control.max;
+                 state_io.exposure.value =
+                         mp_camera_control_get_int32(&exposure_control);
+         } else {
+                 state_io.exposure.control.id = 0;
++                state_io.exposure.min = 0;
++                state_io.exposure.max = 0;
++                state_io.exposure.value = 0;
+         }
++        state_io.exposure.value_req = state_io.exposure.value;
+ 
+         MPControl auto_exposure_control;
+         if (mp_camera_query_control(state_io.camera->sensor_fd,
+@@ -562,7 +686,9 @@ init_controls()
+                         V4L2_EXPOSURE_MANUAL;
+         } else {
+                 state_io.exposure.auto_control.id = 0;
++                state_io.exposure.manual = false;
+         }
++        state_io.exposure.manual_req = state_io.exposure.manual;
+ 
+         MPControl red_control;
+         if (mp_camera_query_control(state_io.camera->sensor_fd,
+@@ -593,10 +719,15 @@ init_controls()
+ static void
+ update_state(MPPipeline *pipeline, const mp_state_io *new_state)
+ {
+-        if (state_io.camera != new_state->camera) {
++        bool camera_changed = state_io.camera != new_state->camera;
++        if (camera_changed) {
+                 if (state_io.camera != NULL) {
+                         mp_process_pipeline_sync();
++                        ++stream_generation;
+                         mp_camera_stop_capture(mpcamera);
++                        mp_camera_wait_bg_tasks(mpcamera);
++                        free(mpcamera);
++                        mpcamera = NULL;
+                         libmegapixels_close(state_io.camera);
+                 }
+ 
+@@ -610,7 +741,7 @@ update_state(MPPipeline *pipeline, const mp_state_io *new_state)
+                         mpcamera = mp_camera_new(state_io.camera);
+                         state_io.mode_preview = NULL;
+                         state_io.mode_capture = NULL;
+-                        float score = 0;
++                        float score = -1e9f;
+                         int area_preview =
+                                 state_io.preview_width * state_io.preview_height;
+                         if (area_preview == 0) {
+@@ -624,8 +755,8 @@ update_state(MPPipeline *pipeline, const mp_state_io *new_state)
+                                 int mode_area = state_io.camera->modes[m]->width *
+                                                 state_io.camera->modes[m]->height;
+                                 mscore += 1.0f -
+-                                          (float)(ABS(mode_area - area_preview) /
+-                                                  area_preview);
++                                          (float)ABS(mode_area - area_preview) /
++                                                  (float)area_preview;
+                                 if (mscore > score) {
+                                         state_io.mode_preview =
+                                                 state_io.camera->modes[m];
+@@ -675,25 +806,23 @@ update_state(MPPipeline *pipeline, const mp_state_io *new_state)
+         state_io.device_accel_rotation_good = new_state->device_accel_rotation_good;
+ 
+         if (state_io.camera) {
+-                state_io.gain.value = new_state->gain.value;
+-                state_io.gain.value_req = new_state->gain.value_req;
+-                state_io.gain.manual = new_state->gain.manual;
+-                state_io.gain.manual_req = new_state->gain.manual_req;
+-
+-                state_io.dgain.value = new_state->dgain.value;
+-                state_io.dgain.value_req = new_state->dgain.value_req;
+-                state_io.dgain.manual = new_state->dgain.manual;
+-                state_io.dgain.manual_req = new_state->dgain.manual_req;
+-
+-                state_io.exposure.value = new_state->exposure.value;
+-                state_io.exposure.value_req = new_state->exposure.value_req;
+-                state_io.exposure.manual = new_state->exposure.manual;
+-                state_io.exposure.manual_req = new_state->exposure.manual_req;
+-
+-                state_io.focus.value = new_state->focus.value;
+-                state_io.focus.value_req = new_state->focus.value_req;
+-                state_io.focus.manual = new_state->focus.manual;
+-                state_io.focus.manual_req = new_state->focus.manual_req;
++                if (!camera_changed) {
++                        state_io.gain.manual_req = new_state->gain.manual_req;
++                        if (new_state->gain.manual_req)
++                                state_io.gain.value_req = new_state->gain.value_req;
++
++                        state_io.dgain.manual_req = new_state->dgain.manual_req;
++                        if (new_state->dgain.manual_req)
++                                state_io.dgain.value_req = new_state->dgain.value_req;
++
++                        state_io.exposure.manual_req = new_state->exposure.manual_req;
++                        if (new_state->exposure.manual_req)
++                                state_io.exposure.value_req = new_state->exposure.value_req;
++
++                        state_io.focus.manual_req = new_state->focus.manual_req;
++                        if (new_state->focus.manual_req)
++                                state_io.focus.value_req = new_state->focus.value_req;
++                }
+ 
+                 state_io.flash_enabled = new_state->flash_enabled;
+ 
+diff --git a/src/io_pipeline.h b/src/io_pipeline.h
+index a108250..8c15071 100644
+--- a/src/io_pipeline.h
++++ b/src/io_pipeline.h
+@@ -12,6 +12,6 @@ void mp_io_pipeline_focus();
+ void mp_io_pipeline_capture();
+ void mp_io_pipeline_set_control_int32(MPControl *control, uint32_t value);
+ 
+-void mp_io_pipeline_release_buffer(uint32_t buffer_index);
++void mp_io_pipeline_release_buffer(uint32_t buffer_index, uint64_t stream_id);
+ 
+ void mp_io_pipeline_update_state(const mp_state_io *state);
+diff --git a/src/main.c b/src/main.c
+index 811f549..b5b18ce 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -217,14 +217,19 @@ update_state(const mp_state_main *new_state)
+         state.exposure.control = new_state->exposure.control;
+         state.exposure.auto_control = new_state->exposure.auto_control;
+         state.exposure.value = new_state->exposure.value;
++        state.exposure.min = new_state->exposure.min;
+         state.exposure.max = new_state->exposure.max;
+         state.exposure.manual = new_state->exposure.manual;
+ 
+         state.focus.control = new_state->focus.control;
+         state.focus.auto_control = new_state->focus.auto_control;
+         state.focus.value = new_state->focus.value;
++        state.focus.min = new_state->focus.min;
+         state.focus.max = new_state->focus.max;
+         state.focus.manual = new_state->focus.manual;
++        if (!new_state->focus.manual) {
++                state.focus.value_req = new_state->focus.value;
++        }
+ 
+         state.has_auto_focus_continuous = new_state->has_auto_focus_continuous;
+         state.has_auto_focus_start = new_state->has_auto_focus_start;
+@@ -810,6 +815,10 @@ run_camera_switch_action(GSimpleAction *action, GVariant *param, gpointer user_d
+         }
+ 
+         state.camera = state.configuration->cameras[new_index];
++        state.gain.manual_req = false;
++        state.dgain.manual_req = false;
++        state.exposure.manual_req = false;
++        state.focus.manual_req = false;
+         // TODO: allow setting burst length in the config
+         state.burst_length = 5;
+         update_io_pipeline();
+@@ -991,7 +1000,7 @@ open_focus_controls(GtkWidget *button, gpointer user_data)
+ {
+         open_controls(button,
+                       "Focus",
+-                      0,
++                      state.focus.min,
+                       state.focus.max,
+                       state.focus.value,
+                       !state.focus.manual,
+diff --git a/src/process_pipeline.c b/src/process_pipeline.c
+index 7113a2f..137694a 100644
+--- a/src/process_pipeline.c
++++ b/src/process_pipeline.c
+@@ -385,100 +385,211 @@ update_control(controlstate *control)
+ 	control->value = control->value_req;
+ }
+ 
+-static int focus;
+-static int focus_phase;
+-static const int focus_inf = 200;
++enum af_phase {
++	AF_WAIT_EXPOSURE = 0,
++	AF_COARSE_SWEEP,
++	AF_FINE_SWEEP,
++	AF_LOCKED,
++};
++
++struct focus_stats {
++	uint64_t sharp;
++	double avg_luma;
++};
++
++static enum af_phase af_phase = AF_WAIT_EXPOSURE;
++static int af_pos;
++static int af_step;
++static int af_fine_end;
++static int af_default_pos;
++static int af_best_pos;
++static uint64_t af_best_sharp;
++static uint64_t af_locked_sharp;
++static int af_wait_ticks;
++static int af_idle_ticks;
++static int af_retrigger_count;
++static bool af_locked_dark;
++
++static void sync_main_state(void);
++
++static bool
++af_is_scanning(void)
++{
++	return state_proc.focus.control.id != 0 &&
++	       !state_proc.focus.manual &&
++	       state_proc.focus.auto_control.id == 0 &&
++	       af_phase != AF_LOCKED;
++}
+ 
+ static void
+ auto_focus_start(void)
+ {
+-	focus_phase = 0;
+-	focus = 0;
++	af_phase = AF_WAIT_EXPOSURE;
++	af_pos = state_proc.focus.value;
++	if (af_pos < state_proc.focus.min || af_pos > state_proc.focus.max)
++		af_pos = (state_proc.focus.min + state_proc.focus.max) / 2;
++	af_default_pos = af_pos;
++	af_step = 1;
++	af_fine_end = state_proc.focus.max;
++	af_best_pos = af_pos;
++	af_best_sharp = 0;
++	af_locked_sharp = 0;
++	af_wait_ticks = 0;
++	af_idle_ticks = 0;
++	af_retrigger_count = 0;
++	af_locked_dark = false;
+ }
+ 
+-struct focus_stats {
+-	unsigned long long sharp;
+-};
++static void
++af_move_lens(int pos)
++{
++	state_proc.focus.value_req = pos;
++	update_control(&state_proc.focus);
++	af_pos = state_proc.focus.value;
++}
+ 
+-#define PH_SWEEP 5
+-#define PH_DONE 6
++static void
++af_lock_at(int pos, uint64_t sharp, bool dark)
++{
++	af_move_lens(pos);
++	af_phase = AF_LOCKED;
++	af_locked_sharp = sharp;
++	af_idle_ticks = 0;
++	af_retrigger_count = 0;
++	af_locked_dark = dark;
++	sync_main_state();
++}
+ 
+ static void
+ auto_focus_step(const struct focus_stats *stats)
+ {
+-	static uint64_t best_sharp, best_focus;
+-	static const int debug = 0;
+-
+-	if (focus_phase >= PH_DONE) {
+-		if (debug>1) printf("Phase %d, sharp %d best %d ", focus_phase, (int)(stats->sharp / 10000), (int)(best_sharp/ 10000));
+-		focus_phase++;
+-		if (stats->sharp > (best_sharp * 2)) {
+-			if (debug>1) printf("Improved on its own.\n");
+-			auto_focus_start();
++	const int fmin = state_proc.focus.min;
++	const int fmax = state_proc.focus.max;
++	const int range = fmax - fmin;
++
++	if (range <= 0) {
++		af_phase = AF_LOCKED;
++		return;
++	}
++
++	if (af_phase == AF_WAIT_EXPOSURE) {
++		if (stats->avg_luma < 8.0) {
++			if (++af_wait_ticks < 12)
++				return;
++			/* Stay at the initial/default position if lens is covered. */
++			af_lock_at(af_default_pos, stats->sharp, true);
+ 			return;
+ 		}
+-		if (stats->sharp < (best_sharp * 6) / 10) {
+-			if (debug>1) printf("Lost, restart.\n");
+-			auto_focus_start();
++
++		af_step = MAX(1, range / 16);
++		af_best_pos = fmin;
++		af_best_sharp = 0;
++		af_phase = AF_COARSE_SWEEP;
++		af_move_lens(fmin);
++		return;
++	}
++
++	if (af_phase == AF_COARSE_SWEEP) {
++		if (stats->sharp > af_best_sharp) {
++			af_best_sharp = stats->sharp;
++			af_best_pos = af_pos;
++		}
++
++		if (af_pos < fmax) {
++			int next_pos = MIN(fmax, af_pos + af_step);
++			af_move_lens(next_pos);
+ 			return;
+ 		}
+-		if (debug>1) printf("Idle @ %d.\n", focus);
++
++		int coarse_step = MAX(1, af_step);
++		int fine_start = MAX(fmin, af_best_pos - coarse_step);
++		af_fine_end = MIN(fmax, af_best_pos + coarse_step);
++		af_step = MAX(1, coarse_step / 4);
++		af_best_pos = fine_start;
++		af_best_sharp = 0;
++		af_phase = AF_FINE_SWEEP;
++		af_move_lens(fine_start);
+ 		return;
+ 	}
+-	if (focus_phase < PH_SWEEP) {
+-		best_sharp = 0;
+-		focus = focus_inf;
+-		focus_phase ++;
+-		best_focus = 0;
+-		if (debug>1) printf("...prepare\n");
+-		goto set;
++
++	if (af_phase == AF_FINE_SWEEP) {
++		if (stats->sharp > af_best_sharp) {
++			af_best_sharp = stats->sharp;
++			af_best_pos = af_pos;
++		}
++
++		if (af_pos < af_fine_end) {
++			int next_pos = MIN(af_fine_end, af_pos + af_step);
++			af_move_lens(next_pos);
++			return;
++		}
++
++		af_lock_at(af_best_pos, af_best_sharp, false);
++		return;
+ 	}
+-	if (debug)
+-		printf("Phase %d, sharp %d best %d ", focus_phase, (int)(stats->sharp / 10000), (int)(best_sharp/ 10000));
+-	if (stats->sharp > best_sharp) {
+-		if (debug) printf("Still improving, focus %d\n", focus);
+-		best_focus = focus;
+-		best_sharp = stats->sharp;
+-		focus += 10;
+-		goto set;
++
++	/* AF_LOCKED: only restart after sustained scene change or awakening from dark. */
++	if (af_idle_ticks < 6) {
++		++af_idle_ticks;
++		return;
+ 	}
+-	if (stats->sharp < (best_sharp * 8) / 10) {
+-		if (debug) printf("AF done?\n");
+-		focus = best_focus - 10;
+-		focus_phase = PH_DONE;
+-		goto set;
++	if (af_locked_dark) {
++		if (stats->avg_luma >= 12.0 && ++af_retrigger_count >= 2)
++			auto_focus_start();
++		else if (stats->avg_luma < 12.0)
++			af_retrigger_count = 0;
++		return;
+ 	}
+-	if (focus > 1023) {
+-		if (debug) printf("Finished range\n");
+-		focus = best_focus - 10;
+-		focus_phase = PH_DONE;
+-		goto set;
++	if (af_locked_sharp > 0 &&
++	    (stats->sharp * 100 < af_locked_sharp * 55 ||
++	     stats->sharp * 10 > af_locked_sharp * 22)) {
++		if (++af_retrigger_count >= 3)
++			auto_focus_start();
++	} else {
++		af_retrigger_count = 0;
+ 	}
+-	if (debug) printf("Not improving\n");
+-	focus += 10;
+- set:
+-	state_proc.focus.value_req = focus;
+-	update_control(&state_proc.focus);
+ }
+ 
+ static void
+-focus_stats(struct focus_stats *stats, const unsigned int *frame, const int width,
++focus_stats(struct focus_stats *stats, const uint32_t *frame, const int width,
+ 	const int height)
+ {
+-	unsigned long long sharp = 0;
+-	unsigned int last_y = 0;
+-
+-	for (ssize_t p = 0; p < width * height; p++) {
+-	        unsigned int r = (frame[p] >> 0) & 0xff;
+-                unsigned int g = (frame[p] >> 8) & 0xff;
+-       	        unsigned int b = (frame[p] >> 16) & 0xff;
+-                unsigned int y = (r + g + b) / 3;
+-
+-		sharp += (y-last_y) * (y-last_y);
++	int x0 = width / 4;
++	int x1 = (width * 3) / 4;
++	int y0 = height / 4;
++	int y1 = (height * 3) / 4;
++	uint64_t sharp = 0;
++	uint64_t luma_sum = 0;
++	uint64_t count = 0;
++
++	if (width < 4 || height < 4) {
++		stats->sharp = 0;
++		stats->avg_luma = 0.0;
++		return;
++	}
+ 
+-		last_y = y;
++	for (int y = y0; y < y1 - 1; ++y) {
++		const uint32_t *row = frame + (size_t)y * (size_t)width;
++		const uint32_t *next = row + width;
++		for (int x = x0; x < x1 - 1; ++x) {
++			uint32_t p00 = row[x];
++			uint32_t p10 = row[x + 1];
++			uint32_t p01 = next[x];
++
++			int y00 = (int)((p00 & 0xff) + ((p00 >> 8) & 0xff) + ((p00 >> 16) & 0xff)) / 3;
++			int y10 = (int)((p10 & 0xff) + ((p10 >> 8) & 0xff) + ((p10 >> 16) & 0xff)) / 3;
++			int y01 = (int)((p01 & 0xff) + ((p01 >> 8) & 0xff) + ((p01 >> 16) & 0xff)) / 3;
++			int dx = y10 - y00;
++			int dy = y01 - y00;
++
++			sharp += (uint64_t)(dx * dx + dy * dy);
++			luma_sum += (uint64_t)y00;
++			++count;
++		}
+ 	}
++
+ 	stats->sharp = sharp;
++	stats->avg_luma = count > 0 ? (double)luma_sum / (double)count : 0.0;
+ }
+ 
+ /* This does approximately 0.3 EV steps */
+@@ -518,8 +629,10 @@ summarize()
+ 	gain *= state_proc.dgain.value / ((float) state_proc.dgain.min);
+ 
+ 	/* Focus */
+-	diopt = (state_proc.focus.value-focus_inf) / ((float) state_proc.focus.max-focus_inf);
+-	diopt *= 30;
++	int focus_span = state_proc.focus.max - state_proc.focus.min;
++	diopt = focus_span > 0 ?
++		((double)(state_proc.focus.value - state_proc.focus.min) / (double)focus_span) * 30.0 :
++		0.0;
+ 
+ 	printf("1/%.0f sec, ISO %.0f, t=%f, g=%f %d %d, %.2f m\n",
+ 	       (float) (1.0/time), (float) (gain*100),
+@@ -544,7 +657,9 @@ process_aaa()
+         bool auto_exposure =
+                 !state_proc.exposure.manual && state_proc.exposure.auto_control.id == 0;
+         bool auto_focus =
+-                !state_proc.focus.manual && state_proc.focus.auto_control.id == 0;
++                state_proc.focus.control.id != 0 &&
++                !state_proc.focus.manual &&
++                state_proc.focus.auto_control.id == 0;
+         bool auto_balance = TRUE;
+         if (!auto_exposure && !auto_focus && !auto_balance) {
+                 return;
+@@ -741,7 +856,7 @@ process_image_for_preview(const uint8_t *image)
+         mp_process_pipeline_buffer_ref(output_buffer);
+         mp_main_set_preview(output_buffer);
+ 
+-        if (framecounter++ == 2) {
++        if (++framecounter >= (af_is_scanning() ? 2 : 3)) {
+                 framecounter = 0;
+                 process_aaa();
+         }
+@@ -1261,9 +1376,12 @@ process_image_for_capture(const uint8_t *image, int count)
+ static void
+ post_process_finished(GSubprocess *proc, GAsyncResult *res, GdkTexture *thumb)
+ {
+-        char *stdout;
++        char *stdout = NULL;
+ 	char *path;
+-        g_subprocess_communicate_utf8_finish(proc, res, &stdout, NULL, NULL);
++        if (!g_subprocess_communicate_utf8_finish(proc, res, &stdout, NULL, NULL) || !stdout) {
++                g_free(stdout);
++                return;
++        }
+ 
+         // The last line contains the file name
+         int end = strlen(stdout);
+@@ -1366,7 +1484,7 @@ process_image(MPPipeline *pipeline, const MPBuffer *buffer)
+                       state_proc.mode->height;
+         uint8_t *image = malloc(size);
+         memcpy(image, buffer->data, size);
+-        mp_io_pipeline_release_buffer(buffer->index);
++        mp_io_pipeline_release_buffer(buffer->index, buffer->stream_id);
+ 
+ 	if (movie_recording) {
+ 		char name[1024];
+@@ -1452,7 +1570,7 @@ mp_process_pipeline_process_image(MPBuffer buffer)
+         // If we haven't processed the previous frame yet, drop this one
+         if (frames_received != frames_processed && !is_capturing) {
+ 		printf("Dropping frame\n");
+-                mp_io_pipeline_release_buffer(buffer.index);
++                mp_io_pipeline_release_buffer(buffer.index, buffer.stream_id);
+                 return;
+         }
+ 
+@@ -1539,10 +1657,80 @@ mod(int a, int b)
+         return r < 0 ? r + b : r;
+ }
+ 
++static void
++trigger_focus(struct _MPPipeline *pipeline, const void *data)
++{
++        if (state_proc.focus.control.id != 0 &&
++            !state_proc.focus.manual &&
++            state_proc.focus.auto_control.id == 0) {
++                auto_focus_start();
++        }
++}
++
++void
++mp_process_pipeline_focus()
++{
++        mp_pipeline_invoke(pipeline, trigger_focus, NULL, 0);
++}
++
++static void
++sync_main_state(void)
++{
++        mp_state_main new_main = {
++                .camera = pr_camera,
++                .has_auto_focus_continuous = state_proc.focus.auto_control.id != 0,
++                .has_auto_focus_start = state_proc.can_af_trigger ||
++                                        (state_proc.focus.control.id != 0 &&
++                                         state_proc.focus.auto_control.id == 0),
++                .preview_buffer_width = output_buffer_width,
++                .preview_buffer_height = output_buffer_height,
++
++                .gain.control = state_proc.gain.control,
++                .gain.auto_control = state_proc.gain.auto_control,
++                .gain.value = state_proc.gain.value,
++                .gain.value_req = state_proc.gain.value_req,
++                .gain.max = state_proc.gain.max,
++                .gain.min = state_proc.gain.min,
++                .gain.manual = state_proc.gain.manual,
++
++                .dgain.control = state_proc.dgain.control,
++                .dgain.auto_control = state_proc.dgain.auto_control,
++                .dgain.value = state_proc.dgain.value,
++                .dgain.value_req = state_proc.dgain.value_req,
++                .dgain.max = state_proc.dgain.max,
++                .dgain.min = state_proc.dgain.min,
++                .dgain.manual = state_proc.dgain.manual,
++
++                .exposure.control = state_proc.exposure.control,
++                .exposure.auto_control = state_proc.exposure.auto_control,
++                .exposure.value = state_proc.exposure.value,
++                .exposure.value_req = state_proc.exposure.value_req,
++                .exposure.min = state_proc.exposure.min,
++                .exposure.max = state_proc.exposure.max,
++                .exposure.manual = state_proc.exposure.manual,
++
++                .focus.control = state_proc.focus.control,
++                .focus.auto_control = state_proc.focus.auto_control,
++                .focus.value = state_proc.focus.value,
++                .focus.min = state_proc.focus.min,
++                .focus.max = state_proc.focus.max,
++                .focus.manual = state_proc.focus.manual,
++
++                .stats.exposure = state_proc.stats.exposure,
++                .stats.temp = state_proc.stats.temp,
++                .stats.tint = state_proc.stats.tint,
++                .stats.focus = state_proc.stats.focus,
++
++                .flash_enabled = state_proc.flash_enabled,
++        };
++        mp_main_update_state(&new_main);
++}
++
+ static void
+ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
+ {
+         bool camera_changed = state_proc.camera != new_state->camera;
++        bool focus_was_manual = state_proc.focus.manual;
+         state_proc.configuration = new_state->configuration;
+         state_proc.camera = new_state->camera;
+ 
+@@ -1563,14 +1751,17 @@ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
+         state_proc.exposure.control = new_state->exposure.control;
+         state_proc.exposure.auto_control = new_state->exposure.auto_control;
+         state_proc.exposure.value = new_state->exposure.value;
++        state_proc.exposure.min = new_state->exposure.min;
+         state_proc.exposure.max = new_state->exposure.max;
+         state_proc.exposure.manual = new_state->exposure.manual;
+ 
+         state_proc.focus.control = new_state->focus.control;
+         state_proc.focus.auto_control = new_state->focus.auto_control;
+         state_proc.focus.value = new_state->focus.value;
++        state_proc.focus.min = new_state->focus.min;
+         state_proc.focus.max = new_state->focus.max;
+         state_proc.focus.manual = new_state->focus.manual;
++        state_proc.can_af_trigger = new_state->can_af_trigger;
+ 
+         const bool output_changed =
+                 !libmegapixels_mode_equals(state_proc.mode,
+@@ -1628,53 +1819,18 @@ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
+                 on_output_changed(format_changed);
+         }
+ 
+-	exposure_limit = 0.01 / sec_per_line();
+-	printf("Exposure limit: %d\n", exposure_limit);
+-
+-        mp_state_main new_main = {
+-                .camera = pr_camera,
+-                .has_auto_focus_continuous = false,
+-                .has_auto_focus_start = false,
+-                .preview_buffer_width = output_buffer_width,
+-                .preview_buffer_height = output_buffer_height,
+-
+-                .gain.control = state_proc.gain.control,
+-                .gain.auto_control = state_proc.gain.auto_control,
+-                .gain.value = state_proc.gain.value,
+-                .gain.value_req = state_proc.gain.value_req,
+-                .gain.max = state_proc.gain.max,
+-                .gain.min = state_proc.gain.min,
+-                .gain.manual = state_proc.gain.manual,
+-
+-                .dgain.control = state_proc.dgain.control,
+-                .dgain.auto_control = state_proc.dgain.auto_control,
+-                .dgain.value = state_proc.dgain.value,
+-                .dgain.value_req = state_proc.dgain.value_req,
+-                .dgain.max = state_proc.dgain.max,
+-                .dgain.min = state_proc.dgain.min,
+-                .dgain.manual = state_proc.dgain.manual,
+-
+-                .exposure.control = state_proc.exposure.control,
+-                .exposure.auto_control = state_proc.exposure.auto_control,
+-                .exposure.value = state_proc.exposure.value,
+-                .exposure.value_req = state_proc.exposure.value_req,
+-                .exposure.max = state_proc.exposure.max,
+-                .exposure.manual = state_proc.exposure.manual,
+-
+-                .focus.control = state_proc.focus.control,
+-                .focus.auto_control = state_proc.focus.auto_control,
+-                .focus.value = state_proc.focus.value,
+-                .focus.max = state_proc.focus.max,
+-                .focus.manual = state_proc.focus.manual,
++        if ((camera_changed || (focus_was_manual && !state_proc.focus.manual)) &&
++            state_proc.focus.control.id != 0 &&
++            !state_proc.focus.manual &&
++            state_proc.focus.auto_control.id == 0) {
++                auto_focus_start();
++        }
+ 
+-                .stats.exposure = state_proc.stats.exposure,
+-                .stats.temp = state_proc.stats.temp,
+-                .stats.tint = state_proc.stats.tint,
+-                .stats.focus = state_proc.stats.focus,
++        exposure_limit = 0.01 / sec_per_line();
++        if (camera_changed || output_changed)
++                printf("Exposure limit: %d\n", exposure_limit);
+ 
+-                .flash_enabled = state_proc.flash_enabled,
+-        };
+-        mp_main_update_state(&new_main);
++        sync_main_state();
+ }
+ 
+ void
+diff --git a/src/process_pipeline.h b/src/process_pipeline.h
+index 014a87d..c7b89c8 100644
+--- a/src/process_pipeline.h
++++ b/src/process_pipeline.h
+@@ -49,6 +49,7 @@ void mp_process_pipeline_init_gl(GdkSurface *window);
+ 
+ void mp_process_pipeline_process_image(MPBuffer buffer);
+ void mp_process_pipeline_capture();
++void mp_process_pipeline_focus();
+ void mp_process_pipeline_update_state(const mp_state_proc *new_state);
+ 
+ void on_movie_start(void);
+diff --git a/src/state.h b/src/state.h
+index 7517e0c..00c3f1f 100644
+--- a/src/state.h
++++ b/src/state.h
+@@ -120,5 +120,6 @@ typedef struct state_proc {
+         int mode_exposure;
+         int mode_focus;
+ 
++        bool can_af_trigger;
+         bool flash_enabled;
+ } mp_state_proc;

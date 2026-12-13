@@ -1,0 +1,11 @@
+[Unit]
+Description=Physical finger touch capture verification for debian-s10
+After=graphical.target network-online.target ssh.service greetd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/debian-s10-finger-verify
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Post-tap reboot-surviving completion pipeline for debian-s10
+After=graphical.target
+Wants=graphical.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+ExecStart=/usr/local/sbin/debian-s10-complete-after-tap
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical.target

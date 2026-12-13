@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Set debian-s10.conf as default systemd-boot entry via /boot/ubootefi.var.
+
+Creates a dated backup of /boot/ubootefi.var first, then sets
+LoaderEntryDefault=debian-s10.conf (UTF-16LE) in /boot/ubootefi.var.
+Never touches /boot/loader/entries/*, /boot/loader/loader.conf, or
+safemode.conf and its kernel/initramfs/DTB. Nura remains selectable.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+if str(LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(LIB_DIR))
+
+from debian_s10_ubootefi import (  # noqa: E402
+    DEBIAN_ENTRY,
+    DEFAULT_ENTRIES_DIR,
+    DEFAULT_LOADER_CONF,
+    DEFAULT_VAR_PATH,
+    EFI_VAR_NV_BS_RT,
+    NURA_PROD_ENTRY,
+    SAFEMODE_ENTRY,
+    SD_LOADER_GUID,
+    atomic_write_bytes,
+    decode_utf16_str,
+    effective_default,
+    encode_utf16_str,
+    format_var_summary,
+    get_var,
+    make_dated_backup,
+    md5_bytes,
+    parse_varfile,
+    read_loader_state,
+    serialize_varfile,
+    set_var,
+)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Backup ubootefi.var and set debian-s10.conf as LoaderEntryDefault."
+    )
+    parser.add_argument(
+        "--var",
+        type=Path,
+        default=DEFAULT_VAR_PATH,
+        help=f"Path to ubootefi.var (default: {DEFAULT_VAR_PATH})",
+    )
+    parser.add_argument(
+        "--entry",
+        default=DEBIAN_ENTRY,
+        help=f"Target default loader entry (default: {DEBIAN_ENTRY})",
+    )
+    parser.add_argument(
+        "--loader-conf",
+        type=Path,
+        default=DEFAULT_LOADER_CONF,
+        help=f"Read-only path to loader.conf (default: {DEFAULT_LOADER_CONF})",
+    )
+    parser.add_argument(
+        "--entries-dir",
+        type=Path,
+        default=DEFAULT_ENTRIES_DIR,
+        help=f"Read-only path to loader entries dir (default: {DEFAULT_ENTRIES_DIR})",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    var_path: Path = args.var
+    target_entry: str = args.entry
+
+    if target_entry == SAFEMODE_ENTRY:
+        print(f"ERROR: refusing to use protected entry {SAFEMODE_ENTRY}", file=sys.stderr)
+        return 2
+    if not var_path.is_file():
+        print(f"ERROR: ubootefi.var not found: {var_path}", file=sys.stderr)
+        return 2
+
+    loader_state = read_loader_state(args.loader_conf, args.entries_dir)
+    entries_list: list[str] = list(loader_state["entries"])  # type: ignore[arg-type]
+    if entries_list:
+        if target_entry not in entries_list:
+            print(
+                f"ERROR: target entry {target_entry!r} not in {args.entries_dir}: {entries_list}",
+                file=sys.stderr,
+            )
+            return 2
+        if SAFEMODE_ENTRY not in entries_list:
+            print(
+                f"ERROR: protected entry {SAFEMODE_ENTRY!r} missing from {args.entries_dir}",
+                file=sys.stderr,
+            )
+            return 2
+        if NURA_PROD_ENTRY not in entries_list:
+            print(
+                f"ERROR: Nura entry {NURA_PROD_ENTRY!r} missing from {args.entries_dir}",
+                file=sys.stderr,
+            )
+            return 2
+
+    # 1. Parse original ubootefi.var
+    orig_bytes = var_path.read_bytes()
+    reserved, orig_entries = parse_varfile(orig_bytes)
+    before_default = effective_default(orig_entries, loader_state)
+
+    # 2. Backup to dated file before mutating
+    backup_path = make_dated_backup(var_path)
+    backup_bytes = backup_path.read_bytes()
+    if backup_bytes != orig_bytes:
+        print("ERROR: backup verification failed (bytes differ)", file=sys.stderr)
+        return 2
+
+    # 3. Mutate default in memory (preserve all non-target variables)
+    mutated_entries = set_var(
+        orig_entries,
+        name="LoaderEntryDefault",
+        data=encode_utf16_str(target_entry),
+        guid=SD_LOADER_GUID,
+        attr=EFI_VAR_NV_BS_RT,
+    )
+
+    # 4. Re-serialize
+    new_bytes = serialize_varfile(reserved, mutated_entries)
+
+    # 5. Re-parse in memory to verify UTF-16 & binary integrity
+    reparsed_reserved, reparsed_entries = parse_varfile(new_bytes)
+    if reparsed_reserved != reserved:
+        print("ERROR: header reserved mismatch after re-parse", file=sys.stderr)
+        return 2
+    var_default = get_var(reparsed_entries, "LoaderEntryDefault", SD_LOADER_GUID)
+    if var_default is None or decode_utf16_str(var_default.data) != target_entry:
+        print("ERROR: LoaderEntryDefault verification failed after re-parse", file=sys.stderr)
+        return 2
+    for orig_e in orig_entries:
+        if orig_e.name == "LoaderEntryDefault" and orig_e.guid == SD_LOADER_GUID:
+            continue
+        match = get_var(reparsed_entries, orig_e.name, orig_e.guid)
+        if match != orig_e:
+            print(f"ERROR: existing variable {orig_e.name} altered unexpectedly", file=sys.stderr)
+            return 2
+
+    # 6. Atomically write and verify on disk
+    atomic_write_bytes(var_path, new_bytes)
+    disk_bytes = var_path.read_bytes()
+    _, disk_entries = parse_varfile(disk_bytes)
+    after_default = effective_default(disk_entries, loader_state)
+
+    print(f"var_path:         {var_path}")
+    print(f"backup_path:      {backup_path}")
+    print(f"before_md5:       {md5_bytes(orig_bytes)} ({len(orig_bytes)} bytes)")
+    print(f"after_md5:        {md5_bytes(disk_bytes)} ({len(disk_bytes)} bytes)")
+    print(f"before_default:   {before_default}")
+    print(f"resulting_default:{after_default}")
+    print(f"fallback_default: {loader_state['loader_conf_default']} (in loader.conf, selectable)")
+    print(f"timeout:          {loader_state['timeout']}")
+    print(f"entries_count:    {len(entries_list)}")
+    print(f"entries:          {', '.join(entries_list) if entries_list else '(entries dir not checked)'}")
+    print("parsed_vars_after:")
+    for line in format_var_summary(disk_entries):
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

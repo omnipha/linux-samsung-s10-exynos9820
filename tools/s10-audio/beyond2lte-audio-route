@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+speaker_card=S10
+mic_card=S10Mic
+mic_db=-6
+
+if command -v amixer >/dev/null 2>&1; then
+    if grep -q "\[$speaker_card" /proc/asound/cards 2>/dev/null; then
+        amixer -q -c "$speaker_card" sset 'Bottom ASP TX1 Source' Zero
+        amixer -q -c "$speaker_card" sset 'Bottom ASP TX2 Source' Zero
+        amixer -q -c "$speaker_card" sset 'Receiver ASP TX1 Source' Zero
+        amixer -q -c "$speaker_card" sset 'Receiver ASP TX2 Source' Zero
+        amixer -q -c "$speaker_card" sset 'Bottom PCM Source' ASP
+        amixer -q -c "$speaker_card" sset 'Receiver PCM Source' ASP
+        amixer -q -c "$speaker_card" sset 'Bottom Analog PCM' 20
+        amixer -q -c "$speaker_card" sset 'Receiver Analog PCM' 20
+    fi
+    if grep -q "\[$mic_card" /proc/asound/cards 2>/dev/null; then
+        amixer -q -c "$mic_card" sset 'IN1L Analog Mux' B
+        amixer -q -c "$mic_card" sset 'IN1L Digital' -- "${mic_db}dB"
+        amixer -q -c "$mic_card" sset 'IN3L Digital' -- "${mic_db}dB"
+        amixer -q -c "$mic_card" sset 'IN4L Digital' -- "${mic_db}dB"
+        amixer -q -c "$mic_card" sset 'AIF1TX1 Input 1' IN3L
+        amixer -q -c "$mic_card" sset 'AIF1TX2 Input 1' IN4L
+        amixer -q -c "$mic_card" sset 'HPOUT2 Digital' off
+        amixer -q -c "$mic_card" sset 'HPOUT2L Input 1' None
+        amixer -q -c "$mic_card" sset 'HPOUT2R Input 1' None
+    fi
+fi
+
+if [ -w /sys/module/snd_soc_s10_abox/parameters/vol_factor ]; then
+    printf '8388608\n' > /sys/module/snd_soc_s10_abox/parameters/vol_factor
+fi

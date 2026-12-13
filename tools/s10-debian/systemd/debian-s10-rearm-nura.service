@@ -1,0 +1,15 @@
+[Unit]
+Description=Guarded self-healing one-shot re-arm for debian-s10 on Nura (#13/#25)
+After=local-fs.target boot.mount
+RequiresMountsFor=/boot
+ConditionPathExists=!/var/lib/machines/debian-s10/var/log/debian-s10-complete/STATUS
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+ExecStart=/usr/local/sbin/debian-s10-rearm-nura --quiet
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

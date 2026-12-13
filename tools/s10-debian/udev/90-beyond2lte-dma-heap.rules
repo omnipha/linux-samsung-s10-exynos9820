@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Grant the video group access to the DMA-BUF system heap (/dev/dma_heap/system)
+# so non-seat video-group camera clients using libcamera SoftISP do not depend
+# solely on seat0 uaccess ACLs on /dev/udmabuf.
+#
+# Install:
+#   sudo install -m 0644 90-beyond2lte-dma-heap.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+
+ACTION=="remove", GOTO="beyond2lte_dma_heap_end"
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"
+
+LABEL="beyond2lte_dma_heap_end"

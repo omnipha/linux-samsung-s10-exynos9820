@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""One-command rollback restoring Nura default from make-default backup.
+
+Parses the backup created by debian-s10-make-default, ensures
+LoaderEntryDefault is cleared so loader.conf's Nura default is active,
+re-serializes and re-parses /boot/ubootefi.var (UTF-16LE), and writes
+atomically. Never touches /boot/loader/entries/* or safemode.conf.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+if str(LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(LIB_DIR))
+
+from debian_s10_ubootefi import (  # noqa: E402
+    DEBIAN_ENTRY,
+    DEFAULT_ENTRIES_DIR,
+    DEFAULT_LOADER_CONF,
+    DEFAULT_VAR_PATH,
+    NURA_PROD_ENTRY,
+    SAFEMODE_ENTRY,
+    SD_LOADER_GUID,
+    atomic_write_bytes,
+    decode_utf16_str,
+    effective_default,
+    format_var_summary,
+    get_var,
+    md5_bytes,
+    parse_varfile,
+    read_loader_state,
+    remove_var,
+    serialize_varfile,
+)
+
+
+def find_make_default_backup(var_path: Path) -> Path:
+    """Find the newest valid .bak-* backup whose LoaderEntryDefault is not Debian."""
+    candidates = sorted(
+        var_path.parent.glob(f"{var_path.name}.bak-*"),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    fallback_bak: Path | None = None
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            _, entries = parse_varfile(cand.read_bytes())
+        except Exception:
+            continue
+        var_def = get_var(entries, "LoaderEntryDefault", SD_LOADER_GUID)
+        if var_def is None or decode_utf16_str(var_def.data) != DEBIAN_ENTRY:
+            return cand
+        if fallback_bak is None:
+            fallback_bak = cand
+    if fallback_bak is not None:
+        return fallback_bak
+    raise FileNotFoundError(
+        f"no valid backup matching {var_path.name}.bak-* found in {var_path.parent}"
+    )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Restore Nura default in ubootefi.var from make-default backup."
+    )
+    parser.add_argument(
+        "--var",
+        type=Path,
+        default=DEFAULT_VAR_PATH,
+        help=f"Path to ubootefi.var (default: {DEFAULT_VAR_PATH})",
+    )
+    parser.add_argument(
+        "--backup",
+        type=Path,
+        default=None,
+        help="Optional explicit backup path (default: newest <var>.bak-*)",
+    )
+    parser.add_argument(
+        "--loader-conf",
+        type=Path,
+        default=DEFAULT_LOADER_CONF,
+        help=f"Read-only path to loader.conf (default: {DEFAULT_LOADER_CONF})",
+    )
+    parser.add_argument(
+        "--entries-dir",
+        type=Path,
+        default=DEFAULT_ENTRIES_DIR,
+        help=f"Read-only path to loader entries dir (default: {DEFAULT_ENTRIES_DIR})",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    var_path: Path = args.var
+    if not var_path.is_file():
+        print(f"ERROR: ubootefi.var not found: {var_path}", file=sys.stderr)
+        return 2
+
+    loader_state = read_loader_state(args.loader_conf, args.entries_dir)
+    entries_list: list[str] = list(loader_state["entries"])  # type: ignore[arg-type]
+    if entries_list:
+        if SAFEMODE_ENTRY not in entries_list:
+            print(
+                f"ERROR: protected entry {SAFEMODE_ENTRY!r} missing from {args.entries_dir}",
+                file=sys.stderr,
+            )
+            return 2
+        if NURA_PROD_ENTRY not in entries_list:
+            print(
+                f"ERROR: Nura entry {NURA_PROD_ENTRY!r} missing from {args.entries_dir}",
+                file=sys.stderr,
+            )
+            return 2
+
+    # 1. Parse current var_path
+    curr_bytes = var_path.read_bytes()
+    _, curr_entries = parse_varfile(curr_bytes)
+    before_default = effective_default(curr_entries, loader_state)
+
+    # 2. Locate & parse backup made by debian-s10-make-default
+    backup_path = args.backup if args.backup is not None else find_make_default_backup(var_path)
+    if not backup_path.is_file():
+        print(f"ERROR: backup file not found: {backup_path}", file=sys.stderr)
+        return 2
+    bak_bytes = backup_path.read_bytes()
+    bak_reserved, bak_entries = parse_varfile(bak_bytes)
+
+    # 3. Ensure LoaderEntryDefault is cleared so loader.conf Nura default is active
+    restored_entries = remove_var(bak_entries, "LoaderEntryDefault", SD_LOADER_GUID)
+
+    # 4. Re-serialize and re-parse in memory to verify UTF-16 & binary integrity
+    restored_bytes = serialize_varfile(bak_reserved, restored_entries)
+    reparsed_reserved, reparsed_entries = parse_varfile(restored_bytes)
+    if reparsed_reserved != bak_reserved:
+        print("ERROR: header reserved mismatch after re-parse", file=sys.stderr)
+        return 2
+    if get_var(reparsed_entries, "LoaderEntryDefault", SD_LOADER_GUID) is not None:
+        print("ERROR: LoaderEntryDefault still present after rollback", file=sys.stderr)
+        return 2
+
+    # 5. Atomically write and verify on disk
+    atomic_write_bytes(var_path, restored_bytes)
+    disk_bytes = var_path.read_bytes()
+    _, disk_entries = parse_varfile(disk_bytes)
+    after_default = effective_default(disk_entries, loader_state)
+
+    print(f"var_path:         {var_path}")
+    print(f"backup_used:      {backup_path}")
+    print(f"before_md5:       {md5_bytes(curr_bytes)} ({len(curr_bytes)} bytes)")
+    print(f"after_md5:        {md5_bytes(disk_bytes)} ({len(disk_bytes)} bytes)")
+    print(f"matches_backup:   {disk_bytes == bak_bytes}")
+    print(f"before_default:   {before_default}")
+    print(f"resulting_default:{after_default}")
+    print(f"timeout:          {loader_state['timeout']}")
+    print(f"entries_count:    {len(entries_list)}")
+    print(f"entries:          {', '.join(entries_list) if entries_list else '(entries dir not checked)'}")
+    print("parsed_vars_after:")
+    for line in format_var_summary(disk_entries):
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

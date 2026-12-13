@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic guarded one-shot re-arm check for debian-s10 on Nura (#13/#25)
+ConditionPathExists=!/var/lib/machines/debian-s10/var/log/debian-s10-complete/STATUS
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=5min
+AccuracySec=5s
+Unit=debian-s10-rearm-nura.service
+
+[Install]
+WantedBy=timers.target

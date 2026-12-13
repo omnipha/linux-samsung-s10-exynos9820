@@ -1,0 +1,993 @@
+diff --git a/src/cad-pulse.c b/src/cad-pulse.c
+index 313c71c..5a2172b 100644
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -38,14 +38,21 @@ struct _CadPulse
+     pa_context        *ctx;
+ 
+     int card_id;
++    int mic_card_id;
+     int sink_id;
++    int alt_sink_id;
+     int source_id;
++    int source_card_id;
+ 
+     gboolean has_voice_profile;
++    gboolean alt_sink_available;
++    gchar *sink_name;
++    gchar *alt_sink_name;
+     gchar *speaker_port;
+     gchar *earpiece_port;
+ 
+     GHashTable *sink_ports;
++    GHashTable *alt_sink_ports;
+     GHashTable *source_ports;
+ 
+     CallAudioMode audio_mode;
+@@ -59,6 +66,7 @@ typedef struct _CadPulseOperation {
+     CadPulse *pulse;
+     CadOperation *op;
+     guint value;
++    gchar *target_sink_name;
+ } CadPulseOperation;
+ 
+ static void pulseaudio_cleanup(CadPulse *self);
+@@ -109,6 +117,8 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
+     gboolean change = FALSE;
+     guint i;
+ 
++    CallAudioMicState new_mic_state;
++
+     if (eol != 0)
+         return;
+ 
+@@ -120,6 +130,12 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
+     if (info->index != self->source_id)
+         return;
+ 
++    new_mic_state = info->mute ? CALL_AUDIO_MIC_OFF : CALL_AUDIO_MIC_ON;
++    if (self->mic_state != new_mic_state) {
++        self->mic_state = new_mic_state;
++        g_object_set(self->manager, "mic-state", self->mic_state, NULL);
++    }
++
+     for (i = 0; i < info->n_ports; i++) {
+         pa_source_port_info *port = info->ports[i];
+ 
+@@ -155,10 +171,15 @@ static void process_new_source(CadPulse *self, const pa_source_info *info)
+         return;
+     if (info->monitor_of_sink != PA_INVALID_INDEX)
+         return;
+-    if (info->card != self->card_id || self->source_id != -1)
++    if (info->card != self->card_id && info->card != self->mic_card_id)
++        return;
++    /* Prefer a capture source on the primary card over a split mic card. */
++    if (self->source_id != -1 &&
++        (self->source_card_id == self->card_id || info->card != self->card_id))
+         return;
+ 
+     self->source_id = info->index;
++    self->source_card_id = info->card;
+     if (self->source_ports)
+         g_hash_table_destroy(self->source_ports);
+     self->source_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+@@ -198,12 +219,12 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
+     if (op)
+         pa_operation_unref(op);
+ 
+-    if (self->mic_state == CALL_AUDIO_MIC_UNKNOWN) {
+-        if (info->mute)
+-            self->mic_state = CALL_AUDIO_MIC_OFF;
+-        else
+-            self->mic_state = CALL_AUDIO_MIC_ON;
+-        g_object_set(self->manager, "mic-state", self->mic_state, NULL);
++    {
++        CallAudioMicState new_mic_state = info->mute ? CALL_AUDIO_MIC_OFF : CALL_AUDIO_MIC_ON;
++        if (self->mic_state != new_mic_state) {
++            self->mic_state = new_mic_state;
++            g_object_set(self->manager, "mic-state", self->mic_state, NULL);
++        }
+     }
+ 
+     target_port = get_available_source_port(info, NULL);
+@@ -222,7 +243,9 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
+  * sink (output)
+  ******************************************************************************/
+ 
+-static const gchar *get_available_sink_port(const pa_sink_info *sink, const gchar *exclude)
++static const gchar *find_available_sink_port(const pa_sink_info *sink,
++                                            const gchar *exclude,
++                                            gboolean warn_if_none)
+ {
+     pa_sink_port_info *available_port = NULL;
+     guint i;
+@@ -246,44 +269,135 @@ static const gchar *get_available_sink_port(const pa_sink_info *sink, const gcha
+         return available_port->name;
+     }
+ 
+-    g_warning("no available output found!");
++    if (warn_if_none)
++        g_warning("no available output found!");
+ 
+     return NULL;
+ }
+ 
+-static void change_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
++static const gchar *get_available_sink_port(const pa_sink_info *sink, const gchar *exclude)
++{
++    return find_available_sink_port(sink, exclude, TRUE);
++}
++
++static void set_sink_port_then_default_sink(pa_context *ctx, int success, void *data)
+ {
+     CadPulse *self = data;
+-    const gchar *target_port;
+     pa_operation *op;
+-    gboolean change = FALSE;
+-    guint i;
+ 
+-    if (eol != 0)
++    if (!success || !self->sink_name)
+         return;
+ 
+-    if (!info) {
+-        g_critical("PA returned no sink info (eol=%d)", eol);
++    op = pa_context_set_default_sink(ctx, self->sink_name, NULL, NULL);
++    if (op)
++        pa_operation_unref(op);
++}
++
++static void restore_primary_sink_cb(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
++{
++    CadPulse *self = data;
++    const gchar *target_port;
++    pa_operation *op = NULL;
++
++    if (eol != 0 || !info)
+         return;
+-    }
+ 
+     if (info->index != self->sink_id)
+         return;
+ 
++    if (self->audio_mode == CALL_AUDIO_MODE_CALL &&
++        self->speaker_state != CALL_AUDIO_SPEAKER_ON) {
++        target_port = get_available_sink_port(info, self->speaker_port);
++    } else {
++        target_port = get_available_sink_port(info, NULL);
++    }
++
++    if (target_port && (!info->active_port || g_strcmp0(info->active_port->name, target_port) != 0)) {
++        op = pa_context_set_sink_port_by_index(ctx, self->sink_id, target_port,
++                                               set_sink_port_then_default_sink, self);
++    } else if (self->sink_name) {
++        op = pa_context_set_default_sink(ctx, self->sink_name, NULL, NULL);
++    }
++
++    if (op)
++        pa_operation_unref(op);
++}
++
++static gboolean update_sink_port_availability(GHashTable *ports, const pa_sink_info *info)
++{
++    gboolean change = FALSE;
++    guint i;
++
+     for (i = 0; i < info->n_ports; i++) {
+         pa_sink_port_info *port = info->ports[i];
+ 
+         if (port->available != PA_PORT_AVAILABLE_UNKNOWN) {
+             enum pa_port_available available;
+-            available = GPOINTER_TO_INT(g_hash_table_lookup(self->sink_ports, port->name));
++            available = GPOINTER_TO_INT(g_hash_table_lookup(ports, port->name));
+             if (available != port->available) {
+-                g_hash_table_insert(self->sink_ports, g_strdup(port->name),
++                g_hash_table_insert(ports, g_strdup(port->name),
+                                     GINT_TO_POINTER(port->available));
+                 change = TRUE;
+             }
+         }
+     }
+ 
++    return change;
++}
++
++static void change_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
++{
++    CadPulse *self = data;
++    const gchar *target_port;
++    pa_operation *op;
++    gboolean change;
++
++    if (eol != 0)
++        return;
++
++    if (!info) {
++        g_critical("PA returned no sink info (eol=%d)", eol);
++        return;
++    }
++
++    if (info->index == self->alt_sink_id) {
++        gboolean now_available;
++        gboolean avail_changed;
++
++        change = self->alt_sink_ports ? update_sink_port_availability(self->alt_sink_ports, info) : FALSE;
++        target_port = find_available_sink_port(info, NULL, FALSE);
++        now_available = (target_port != NULL);
++        avail_changed = (now_available != self->alt_sink_available);
++        self->alt_sink_available = now_available;
++
++        if (target_port && (change || avail_changed) &&
++            (!info->active_port || g_strcmp0(info->active_port->name, target_port) != 0)) {
++            op = pa_context_set_sink_port_by_index(ctx, self->alt_sink_id,
++                                                   target_port, NULL, NULL);
++            if (op)
++                pa_operation_unref(op);
++        }
++
++        if (avail_changed) {
++            if (now_available && self->speaker_state != CALL_AUDIO_SPEAKER_ON && self->alt_sink_name) {
++                op = pa_context_set_default_sink(ctx, self->alt_sink_name, NULL, NULL);
++                if (op)
++                    pa_operation_unref(op);
++            } else if (!now_available && self->sink_id >= 0) {
++                op = pa_context_get_sink_info_by_index(ctx, self->sink_id,
++                                                       restore_primary_sink_cb, self);
++                if (op)
++                    pa_operation_unref(op);
++            }
++        }
++        return;
++    }
++
++    if (info->index != self->sink_id)
++        return;
++
++    change = self->sink_ports ? update_sink_port_availability(self->sink_ports, info) : FALSE;
++
+     if (change) {
+         target_port = get_available_sink_port(info, NULL);
+         if (target_port) {
+@@ -303,10 +417,27 @@ static void process_new_sink(CadPulse *self, const pa_sink_info *info)
+     prop = pa_proplist_gets(info->proplist, PA_PROP_DEVICE_CLASS);
+     if (prop && g_strcmp0(prop, SINK_CLASS) != 0)
+         return;
++
++    if (info->card == self->mic_card_id && self->alt_sink_id == -1) {
++        self->alt_sink_id = info->index;
++        g_free(self->alt_sink_name);
++        self->alt_sink_name = g_strdup(info->name);
++        if (self->alt_sink_ports)
++            g_hash_table_destroy(self->alt_sink_ports);
++        self->alt_sink_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
++        update_sink_port_availability(self->alt_sink_ports, info);
++        self->alt_sink_available = (find_available_sink_port(info, NULL, FALSE) != NULL);
++        g_debug("ALT SINK: idx=%u name='%s' available=%d",
++                info->index, info->name, self->alt_sink_available);
++        return;
++    }
++
+     if (info->card != self->card_id || self->sink_id != -1)
+         return;
+ 
+     self->sink_id = info->index;
++    g_free(self->sink_name);
++    self->sink_name = g_strdup(info->name);
+     if (self->sink_ports)
+         g_hash_table_destroy(self->sink_ports);
+     self->sink_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+@@ -358,6 +489,7 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+ {
+     CadPulse *self = data;
+     const gchar *target_port;
++    const gchar *active_port_name;
+     pa_operation *op;
+ 
+     if (eol != 0)
+@@ -369,21 +501,39 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+     }
+ 
+     process_new_sink(self, info);
+-    if (self->sink_id < 0 || self->sink_id != info->index)
++
++    if (self->alt_sink_id >= 0 && self->alt_sink_id == (int)info->index) {
++        target_port = find_available_sink_port(info, NULL, FALSE);
++        if (target_port && (!info->active_port || g_strcmp0(info->active_port->name, target_port) != 0)) {
++            op = pa_context_set_sink_port_by_index(ctx, self->alt_sink_id,
++                                                   target_port, NULL, NULL);
++            if (op)
++                pa_operation_unref(op);
++        }
++        if (self->alt_sink_available && self->speaker_state != CALL_AUDIO_SPEAKER_ON) {
++            op = pa_context_set_default_sink(ctx, info->name, NULL, NULL);
++            if (op)
++                pa_operation_unref(op);
++        }
+         return;
++    }
+ 
+-    op = pa_context_set_default_sink(ctx, info->name, NULL, NULL);
+-    if (op)
+-        pa_operation_unref(op);
++    if (self->sink_id < 0 || self->sink_id != (int)info->index)
++        return;
++
++    active_port_name = info->active_port ? info->active_port->name : NULL;
+ 
+     if (self->speaker_state == CALL_AUDIO_SPEAKER_UNKNOWN) {
+         self->speaker_state = CALL_AUDIO_SPEAKER_OFF;
+ 
+         switch (self->audio_mode) {
+         case CALL_AUDIO_MODE_CALL:
+-            if (g_strcmp0(info->active_port->name, self->speaker_port) == 0) {
++            if (g_strcmp0(active_port_name, self->speaker_port) == 0) {
+                 self->speaker_state = CALL_AUDIO_SPEAKER_ON;
+                 g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
++                op = pa_context_set_default_sink(ctx, info->name, NULL, NULL);
++                if (op)
++                    pa_operation_unref(op);
+                 /*
+                  * callaudiod likely restarted after being killed during a call
+                  * during which the speaker was enabled. End processing here so
+@@ -404,9 +554,15 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+              * Note: this code path is only used when the card doesn't have a
+              * voice profile, otherwise things are easier to deal with.
+              */
+-            if (g_strcmp0(info->active_port->name, self->earpiece_port) == 0) {
++            if (g_strcmp0(active_port_name, self->earpiece_port) == 0) {
+                 self->audio_mode = CALL_AUDIO_MODE_CALL;
+                 g_object_set(self->manager, "audio-mode", self->audio_mode, NULL);
++                g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
++                if (!self->alt_sink_available) {
++                    op = pa_context_set_default_sink(ctx, info->name, NULL, NULL);
++                    if (op)
++                        pa_operation_unref(op);
++                }
+                 /*
+                  * Don't touch routing as we're likely in the middle of a call,
+                  * see above.
+@@ -425,6 +581,12 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+         g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
+     }
+ 
++    if (!self->alt_sink_available || self->speaker_state == CALL_AUDIO_SPEAKER_ON) {
++        op = pa_context_set_default_sink(ctx, info->name, NULL, NULL);
++        if (op)
++            pa_operation_unref(op);
++    }
++
+     target_port = get_available_sink_port(info, NULL);
+     if (target_port) {
+         g_debug("  Using sink port '%s'", target_port);
+@@ -442,6 +604,60 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+  * sound card
+  ******************************************************************************/
+ 
++static gboolean card_is_internal_mic(const pa_card_info *info)
++{
++    const gchar *prop;
++    gboolean has_mic = FALSE;
++    guint i;
++
++    prop = pa_proplist_gets(info->proplist, "alsa.card_name");
++    if (prop && g_str_has_prefix(prop, CARD_MODEM_NAME))
++        return FALSE;
++    prop = pa_proplist_gets(info->proplist, PA_PROP_DEVICE_CLASS);
++    if (prop && g_strcmp0(prop, CARD_MODEM_CLASS) == 0)
++        return FALSE;
++    prop = pa_proplist_gets(info->proplist, PA_PROP_DEVICE_FORM_FACTOR);
++    if (!prop || g_strcmp0(prop, CARD_FORM_FACTOR) != 0)
++        return FALSE;
++
++    for (i = 0; i < info->n_ports; i++) {
++        if (info->ports[i]->type == PA_DEVICE_PORT_TYPE_MIC) {
++            has_mic = TRUE;
++            break;
++        }
++    }
++
++    return has_mic;
++}
++
++static void init_mic_card_info(pa_context *ctx, const pa_card_info *info, int eol, void *data)
++{
++    CadPulse *self = data;
++    pa_operation *op;
++
++    if (eol != 0 || !info)
++        return;
++
++    if (info->index == self->card_id || self->mic_card_id >= 0)
++        return;
++
++    if (!card_is_internal_mic(info))
++        return;
++
++    self->mic_card_id = info->index;
++    g_debug("MIC CARD: idx=%u name='%s'", info->index, info->name);
++    if (self->card_id >= 0 && self->alt_sink_id < 0) {
++        op = pa_context_get_sink_info_list(self->ctx, init_sink_info, self);
++        if (op)
++            pa_operation_unref(op);
++    }
++    if (self->card_id >= 0 && self->source_id < 0) {
++        op = pa_context_get_source_info_list(self->ctx, init_source_info, self);
++        if (op)
++            pa_operation_unref(op);
++    }
++}
++
+ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, void *data)
+ {
+     CadPulse *self = data;
+@@ -453,8 +669,22 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
+ 
+     if (eol != 0) {
+         if (self->card_id < 0) {
+-            g_critical("No suitable card found, stopping here...");
++            g_debug("No suitable card found yet, waiting for card events...");
++            return;
+         }
++
++        if (self->audio_mode != CALL_AUDIO_MODE_UNKNOWN)
++            g_object_set(self->manager, "audio-mode", self->audio_mode, NULL);
++
++        g_debug("CARD:   %s voice profile", self->has_voice_profile ? "has" : "doesn't have");
++
++        /* Found a suitable card, let's prepare the sink/source */
++        op = pa_context_get_sink_info_list(self->ctx, init_sink_info, self);
++        if (op)
++            pa_operation_unref(op);
++        op = pa_context_get_source_info_list(self->ctx, init_source_info, self);
++        if (op)
++            pa_operation_unref(op);
+         return;
+     }
+ 
+@@ -491,11 +721,21 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
+     }
+ 
+     if (!has_speaker || !has_earpiece) {
+-        g_message("Card '%s' lacks speaker and/or earpiece port, skipping...",
+-                  info->name);
++        if (card_is_internal_mic(info)) {
++            if (self->mic_card_id < 0) {
++                self->mic_card_id = info->index;
++                g_debug("MIC CARD: idx=%u name='%s'", info->index, info->name);
++            }
++        } else {
++            g_message("Card '%s' lacks speaker and/or earpiece port, skipping...",
++                      info->name);
++        }
+         return;
+     }
+ 
++    if (self->card_id >= 0)
++        return;
++
+     self->card_id = info->index;
+ 
+     g_debug("CARD: idx=%u name='%s'", info->index, info->name);
+@@ -512,20 +752,6 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
+             break;
+         }
+     }
+-
+-    // We were able determine the current mode, set the corresponding D-Bus property
+-    if (self->audio_mode != CALL_AUDIO_MODE_UNKNOWN)
+-        g_object_set(self->manager, "audio-mode", self->audio_mode, NULL);
+-
+-    g_debug("CARD:   %s voice profile", self->has_voice_profile ? "has" : "doesn't have");
+-
+-    /* Found a suitable card, let's prepare the sink/source */
+-    op = pa_context_get_sink_info_list(self->ctx, init_sink_info, self);
+-    if (op)
+-        pa_operation_unref(op);
+-    op = pa_context_get_source_info_list(self->ctx, init_source_info, self);
+-    if (op)
+-        pa_operation_unref(op);
+ }
+ 
+ /******************************************************************************
+@@ -562,8 +788,22 @@ static gboolean init_pulseaudio_objects(gpointer data)
+     CadPulse *self = data;
+     pa_operation *op;
+ 
+-    self->card_id = self->sink_id = self->source_id = -1;
+-    self->sink_ports = self->source_ports = NULL;
++    self->card_id = self->mic_card_id = self->sink_id = self->alt_sink_id = self->source_id = self->source_card_id = -1;
++    self->alt_sink_available = FALSE;
++    g_clear_pointer(&self->sink_name, g_free);
++    g_clear_pointer(&self->alt_sink_name, g_free);
++    if (self->sink_ports) {
++        g_hash_table_destroy(self->sink_ports);
++        self->sink_ports = NULL;
++    }
++    if (self->alt_sink_ports) {
++        g_hash_table_destroy(self->alt_sink_ports);
++        self->alt_sink_ports = NULL;
++    }
++    if (self->source_ports) {
++        g_hash_table_destroy(self->source_ports);
++        self->source_ports = NULL;
++    }
+ 
+     op = pa_context_get_card_info_list(self->ctx, init_card_info, self);
+     if (op)
+@@ -586,46 +826,93 @@ static void changed_cb(pa_context *ctx, pa_subscription_event_type_t type, uint3
+         if (idx == self->sink_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
+             g_debug("sink %u removed", idx);
+             self->sink_id = -1;
+-            g_hash_table_destroy(self->sink_ports);
+-            self->sink_ports = NULL;
++            g_clear_pointer(&self->sink_name, g_free);
++            g_clear_pointer(&self->sink_ports, g_hash_table_destroy);
++        } else if (idx == self->alt_sink_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++            g_debug("alt sink %u removed", idx);
++            self->alt_sink_id = -1;
++            self->alt_sink_available = FALSE;
++            g_clear_pointer(&self->alt_sink_name, g_free);
++            g_clear_pointer(&self->alt_sink_ports, g_hash_table_destroy);
++            if (self->sink_id >= 0) {
++                op = pa_context_get_sink_info_by_index(ctx, self->sink_id,
++                                                       restore_primary_sink_cb, self);
++                if (op)
++                    pa_operation_unref(op);
++            }
+         } else if (kind == PA_SUBSCRIPTION_EVENT_NEW) {
+             g_debug("new sink %u", idx);
+             op = pa_context_get_sink_info_by_index(ctx, idx, init_sink_info, self);
+             if (op)
+                 pa_operation_unref(op);
++        } else if ((idx == self->sink_id || idx == self->alt_sink_id) &&
++                   kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
++            op = pa_context_get_sink_info_by_index(ctx, idx, change_sink_info, self);
++            if (op)
++                pa_operation_unref(op);
+         }
+         break;
+     case PA_SUBSCRIPTION_EVENT_SOURCE:
+         if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
+             g_debug("source %u removed", idx);
+             self->source_id = -1;
+-            g_hash_table_destroy(self->source_ports);
+-            self->source_ports = NULL;
++            self->source_card_id = -1;
++            if (self->source_ports) {
++                g_hash_table_destroy(self->source_ports);
++                self->source_ports = NULL;
++            }
++            if (self->card_id >= 0) {
++                op = pa_context_get_source_info_list(ctx, init_source_info, self);
++                if (op)
++                    pa_operation_unref(op);
++            }
+         } else if (kind == PA_SUBSCRIPTION_EVENT_NEW) {
+             g_debug("new source %u", idx);
+             op = pa_context_get_source_info_by_index(ctx, idx, init_source_info, self);
+             if (op)
+                 pa_operation_unref(op);
++        } else if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
++            op = pa_context_get_source_info_by_index(ctx, idx, change_source_info, self);
++            if (op)
++                pa_operation_unref(op);
+         }
+         break;
+     case PA_SUBSCRIPTION_EVENT_CARD:
+         if (self->card_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
+             g_debug("card %u added, but no valid card detected yet, retrying...", idx);
+             g_idle_add(init_pulseaudio_objects, self);
+-        } else if (idx == self->card_id && kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
++        } else if (self->mic_card_id < 0 && self->source_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
++            op = pa_context_get_card_info_by_index(ctx, idx, init_mic_card_info, self);
++            if (op)
++                pa_operation_unref(op);
++        } else if ((idx == self->card_id || idx == self->mic_card_id ||
++                    (self->source_card_id >= 0 && idx == self->source_card_id)) &&
++                   kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
+             g_debug("card %u changed", idx);
+-            if (self->sink_id != -1) {
++            if (idx == self->card_id && self->sink_id != -1) {
+                 op = pa_context_get_sink_info_by_index(ctx, self->sink_id,
+                                                        change_sink_info, self);
+                 if (op)
+                     pa_operation_unref(op);
+             }
+-            if (self->source_id != -1) {
++            if (idx == self->mic_card_id && self->alt_sink_id != -1) {
++                op = pa_context_get_sink_info_by_index(ctx, self->alt_sink_id,
++                                                       change_sink_info, self);
++                if (op)
++                    pa_operation_unref(op);
++            }
++            if (idx == self->source_card_id && self->source_id != -1) {
+                 op = pa_context_get_source_info_by_index(ctx, self->source_id,
+                                                          change_source_info, self);
+                 if (op)
+                     pa_operation_unref(op);
+             }
++        } else if (idx == self->mic_card_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++            self->mic_card_id = -1;
++            self->alt_sink_id = -1;
++            self->alt_sink_available = FALSE;
++            g_clear_pointer(&self->alt_sink_name, g_free);
++            g_clear_pointer(&self->alt_sink_ports, g_hash_table_destroy);
+         }
+         break;
+     default:
+@@ -724,10 +1011,13 @@ static void dispose(GObject *object)
+     GObjectClass *parent_class = g_type_class_peek(G_TYPE_OBJECT);
+     CadPulse *self = CAD_PULSE(object);
+ 
+-    if (self->speaker_port)
+-        g_free(self->speaker_port);
+-    if (self->earpiece_port)
+-        g_free(self->earpiece_port);
++    g_clear_pointer(&self->sink_name, g_free);
++    g_clear_pointer(&self->alt_sink_name, g_free);
++    g_clear_pointer(&self->speaker_port, g_free);
++    g_clear_pointer(&self->earpiece_port, g_free);
++    g_clear_pointer(&self->sink_ports, g_hash_table_destroy);
++    g_clear_pointer(&self->alt_sink_ports, g_hash_table_destroy);
++    g_clear_pointer(&self->source_ports, g_hash_table_destroy);
+ 
+     pulseaudio_cleanup(self);
+ 
+@@ -750,6 +1040,13 @@ static void cad_pulse_class_init(CadPulseClass *klass)
+ static void cad_pulse_init(CadPulse *self)
+ {
+     self->manager = G_OBJECT(cad_manager_get_default());
++    self->card_id = -1;
++    self->mic_card_id = -1;
++    self->sink_id = -1;
++    self->alt_sink_id = -1;
++    self->source_id = -1;
++    self->source_card_id = -1;
++    self->alt_sink_available = FALSE;
+     self->audio_mode = CALL_AUDIO_MODE_UNKNOWN;
+     self->speaker_state = CALL_AUDIO_SPEAKER_UNKNOWN;
+     self->mic_state = CALL_AUDIO_MIC_UNKNOWN;
+@@ -784,8 +1081,6 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+     if (operation) {
+         if (operation->op) {
+             operation->op->success = (gboolean)!!success;
+-            if (operation->op->callback)
+-                operation->op->callback(operation->op);
+ 
+             if (operation->op->success) {
+                 guint new_value = GPOINTER_TO_UINT(operation->value);
+@@ -796,6 +1091,13 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+                         operation->pulse->audio_mode = new_value;
+                         g_object_set(operation->pulse->manager, "audio-mode", new_value, NULL);
+                     }
++                    if (new_value != CALL_AUDIO_MODE_CALL &&
++                        !operation->pulse->has_voice_profile &&
++                        operation->pulse->speaker_state == CALL_AUDIO_SPEAKER_ON) {
++                        operation->pulse->speaker_state = CALL_AUDIO_SPEAKER_OFF;
++                        g_object_set(operation->pulse->manager, "speaker-state",
++                                     CALL_AUDIO_SPEAKER_OFF, NULL);
++                    }
+                     break;
+                 case CAD_OPERATION_ENABLE_SPEAKER:
+                     if (operation->pulse->speaker_state != new_value) {
+@@ -819,10 +1121,33 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+                 }
+             }
+ 
+-            free(operation->op);
++            if (operation->op->callback)
++                operation->op->callback(operation->op);
++
++            g_free(operation->op);
+         }
+ 
+-        free(operation);
++        g_free(operation->target_sink_name);
++        g_free(operation);
++    }
++}
++
++static void set_port_then_default_sink_cb(pa_context *ctx, int success, void *data)
++{
++    CadPulseOperation *operation = data;
++    pa_operation *op = NULL;
++
++    if (!success || !operation->target_sink_name) {
++        operation_complete_cb(ctx, success, operation);
++        return;
++    }
++
++    op = pa_context_set_default_sink(ctx, operation->target_sink_name,
++                                     operation_complete_cb, operation);
++    if (op) {
++        pa_operation_unref(op);
++    } else {
++        operation_complete_cb(ctx, 0, operation);
+     }
+ }
+ 
+@@ -833,11 +1158,18 @@ static void set_card_profile(pa_context *ctx, const pa_card_info *info, int eol,
+     pa_operation *op = NULL;
+     const char *target_verb = NULL;
+ 
++    if (eol < 0) {
++        g_critical("PA returned card info error (eol=%d)", eol);
++        operation_complete_cb(ctx, 0, operation);
++        return;
++    }
++
+     if (eol != 0)
+         return;
+ 
+     if (!info) {
+         g_critical("PA returned no card info (eol=%d)", eol);
++        operation_complete_cb(ctx, 0, operation);
+         return;
+     }
+ 
+@@ -890,12 +1222,20 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+     CadPulseOperation *operation = data;
+     pa_operation *op = NULL;
+     const gchar *target_port;
++    const gchar *active_port_name;
++
++    if (eol < 0) {
++        g_critical("PA returned sink info error (eol=%d)", eol);
++        operation_complete_cb(ctx, 0, operation);
++        return;
++    }
+ 
+     if (eol != 0)
+         return;
+ 
+     if (!info) {
+         g_critical("PA returned no sink info (eol=%d)", eol);
++        operation_complete_cb(ctx, 0, operation);
+         return;
+     }
+ 
+@@ -910,7 +1250,8 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+          * When switching back to normal mode, the highest priority port is to
+          * be selected anyway.
+          */
+-        if (operation->value == CALL_AUDIO_MODE_CALL)
++        if (operation->value == CALL_AUDIO_MODE_CALL &&
++            operation->pulse->speaker_state != CALL_AUDIO_SPEAKER_ON)
+             target_port = get_available_sink_port(info, operation->pulse->speaker_port);
+         else
+             target_port = get_available_sink_port(info, NULL);
+@@ -927,23 +1268,100 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+             target_port = get_available_sink_port(info, operation->pulse->speaker_port);
+     }
+ 
+-    g_debug("active port is '%s', target port is '%s'", info->active_port->name, target_port);
++    active_port_name = info->active_port ? info->active_port->name : NULL;
++    g_debug("active port is '%s', target port is '%s'", active_port_name, target_port);
+ 
+-    if (target_port && g_strcmp0(info->active_port->name, target_port) != 0) {
++    g_free(operation->target_sink_name);
++    operation->target_sink_name = g_strdup(info->name);
++
++    if (target_port && g_strcmp0(active_port_name, target_port) != 0) {
+         g_debug("switching to target port '%s'", target_port);
+         op = pa_context_set_sink_port_by_index(ctx, operation->pulse->sink_id,
+                                                target_port,
+-                                               operation_complete_cb, operation);
++                                               set_port_then_default_sink_cb, operation);
++    } else {
++        op = pa_context_set_default_sink(ctx, operation->target_sink_name,
++                                         operation_complete_cb, operation);
+     }
+ 
+     if (op) {
+         pa_operation_unref(op);
+     } else {
+-        g_debug("%s: nothing to be done", __func__);
+-        operation_complete_cb(ctx, 1, operation);
++        g_debug("%s: failed to enqueue sink operation", __func__);
++        operation_complete_cb(ctx, 0, operation);
+     }
+ }
+ 
++static void set_alt_output_port(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
++{
++    CadPulseOperation *operation = data;
++    pa_operation *op = NULL;
++    const gchar *target_port;
++    const gchar *active_port_name;
++
++    if (eol < 0) {
++        g_critical("PA returned alt sink info error (eol=%d)", eol);
++        operation_complete_cb(ctx, 0, operation);
++        return;
++    }
++
++    if (eol != 0)
++        return;
++
++    if (!info) {
++        g_critical("PA returned no alt sink info (eol=%d)", eol);
++        operation_complete_cb(ctx, 0, operation);
++        return;
++    }
++
++    if (info->index != operation->pulse->alt_sink_id)
++        return;
++
++    target_port = find_available_sink_port(info, NULL, FALSE);
++    if (!target_port) {
++        operation->pulse->alt_sink_available = FALSE;
++        if (operation->pulse->sink_id >= 0) {
++            op = pa_context_get_sink_info_by_index(ctx, operation->pulse->sink_id,
++                                                   set_output_port, operation);
++            if (op) {
++                pa_operation_unref(op);
++                return;
++            }
++        }
++        operation_complete_cb(ctx, 0, operation);
++        return;
++    }
++
++    active_port_name = info->active_port ? info->active_port->name : NULL;
++    g_free(operation->target_sink_name);
++    operation->target_sink_name = g_strdup(info->name);
++
++    if (g_strcmp0(active_port_name, target_port) != 0) {
++        g_debug("switching alt sink to target port '%s'", target_port);
++        op = pa_context_set_sink_port_by_index(ctx, operation->pulse->alt_sink_id,
++                                               target_port,
++                                               set_port_then_default_sink_cb, operation);
++    } else {
++        op = pa_context_set_default_sink(ctx, operation->target_sink_name,
++                                         operation_complete_cb, operation);
++    }
++
++    if (op) {
++        pa_operation_unref(op);
++    } else {
++        g_debug("%s: failed to enqueue alt sink operation", __func__);
++        operation_complete_cb(ctx, 0, operation);
++    }
++}
++
++static gboolean should_route_to_alt_sink(CadPulse *pulse, gboolean want_speaker)
++{
++    return !want_speaker &&
++           pulse->alt_sink_id >= 0 &&
++           pulse->alt_sink_available &&
++           pulse->alt_sink_name != NULL;
++}
++
+ /**
+  * cad_pulse_select_mode:
+  * @mode:
+@@ -952,7 +1370,7 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+  */
+ void cad_pulse_select_mode(CallAudioMode mode, CadOperation *cad_op)
+ {
+-    CadPulseOperation *operation = g_new(CadPulseOperation, 1);
++    CadPulseOperation *operation = g_new0(CadPulseOperation, 1);
+     pa_operation *op = NULL;
+ 
+     if (!cad_op) {
+@@ -999,19 +1417,32 @@ void cad_pulse_select_mode(CallAudioMode mode, CadOperation *cad_op)
+                                                operation->pulse->card_id,
+                                                set_card_profile, operation);
+     } else {
+-        if (operation->pulse->sink_id < 0) {
+-            g_warning("card has no voice profile and no usable sink");
+-            goto error;
+-        }
+-        g_debug("card doesn't have voice profile, switching output port");
++        gboolean want_speaker = (mode == CALL_AUDIO_MODE_CALL &&
++                                 operation->pulse->speaker_state == CALL_AUDIO_SPEAKER_ON);
++
++        if (should_route_to_alt_sink(operation->pulse, want_speaker)) {
++            g_debug("routing mode %u to split headphone sink %d",
++                    mode, operation->pulse->alt_sink_id);
++            op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
++                                                   operation->pulse->alt_sink_id,
++                                                   set_alt_output_port, operation);
++        } else {
++            if (operation->pulse->sink_id < 0) {
++                g_warning("card has no voice profile and no usable sink");
++                goto error;
++            }
++            g_debug("card doesn't have voice profile, switching output port");
+ 
+-        op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
+-                                               operation->pulse->sink_id,
+-                                               set_output_port, operation);
++            op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
++                                                   operation->pulse->sink_id,
++                                                   set_output_port, operation);
++        }
+     }
+ 
+     if (op)
+         pa_operation_unref(op);
++    else
++        goto error;
+ 
+     return;
+ 
+@@ -1020,14 +1451,17 @@ error:
+         cad_op->success = FALSE;
+         if (cad_op->callback)
+             cad_op->callback(cad_op);
++        g_free(cad_op);
++    }
++    if (operation) {
++        g_free(operation->target_sink_name);
++        g_free(operation);
+     }
+-    if (operation)
+-        free(operation);
+ }
+ 
+ void cad_pulse_enable_speaker(gboolean enable, CadOperation *cad_op)
+ {
+-    CadPulseOperation *operation = g_new(CadPulseOperation, 1);
++    CadPulseOperation *operation = g_new0(CadPulseOperation, 1);
+     pa_operation *op = NULL;
+ 
+     if (!cad_op) {
+@@ -1041,20 +1475,27 @@ void cad_pulse_enable_speaker(gboolean enable, CadOperation *cad_op)
+     g_assert(cad_op->type == CAD_OPERATION_ENABLE_SPEAKER);
+ 
+     operation->pulse = cad_pulse_get_default();
+-
+-    if (operation->pulse->sink_id < 0) {
+-        g_warning("card has no usable sink");
+-        goto error;
+-    }
+-
+     operation->op = cad_op;
+     operation->value = (guint)enable;
+ 
+-    op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
+-                                           operation->pulse->sink_id,
+-                                           set_output_port, operation);
++    if (should_route_to_alt_sink(operation->pulse, enable)) {
++        op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
++                                               operation->pulse->alt_sink_id,
++                                               set_alt_output_port, operation);
++    } else {
++        if (operation->pulse->sink_id < 0) {
++            g_warning("card has no usable sink");
++            goto error;
++        }
++
++        op = pa_context_get_sink_info_by_index(operation->pulse->ctx,
++                                               operation->pulse->sink_id,
++                                               set_output_port, operation);
++    }
+     if (op)
+         pa_operation_unref(op);
++    else
++        goto error;
+ 
+     return;
+ 
+@@ -1063,14 +1504,17 @@ error:
+         cad_op->success = FALSE;
+         if (cad_op->callback)
+             cad_op->callback(cad_op);
++        g_free(cad_op);
++    }
++    if (operation) {
++        g_free(operation->target_sink_name);
++        g_free(operation);
+     }
+-    if (operation)
+-        free(operation);
+ }
+ 
+ void cad_pulse_mute_mic(gboolean mute, CadOperation *cad_op)
+ {
+-    CadPulseOperation *operation = g_new(CadPulseOperation, 1);
++    CadPulseOperation *operation = g_new0(CadPulseOperation, 1);
+     pa_operation *op = NULL;
+ 
+     if (!cad_op) {

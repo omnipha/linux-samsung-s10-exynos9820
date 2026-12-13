@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Grant the video group write access to the S2MPB02 camera flash LED attributes
+# (/sys/class/leds/s2mpb02:strobe/{brightness,flash_strobe,flash_timeout,flash_brightness})
+# so libmegapixels/megapixels can trigger the flash during capture.
+#
+# Install:
+#   sudo install -m 0644 90-beyond2lte-camera-flash.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --subsystem-match=leds --action=change
+
+ACTION=="remove", GOTO="beyond2lte_camera_flash_end"
+SUBSYSTEM!="leds", GOTO="beyond2lte_camera_flash_end"
+KERNEL!="s2mpb02:strobe", GOTO="beyond2lte_camera_flash_end"
+
+RUN+="/bin/chgrp video %S%p/brightness", RUN+="/bin/chmod 0664 %S%p/brightness"
+TEST=="%S%p/flash_strobe", RUN+="/bin/chgrp video %S%p/flash_strobe %S%p/flash_timeout %S%p/flash_brightness", RUN+="/bin/chmod 0664 %S%p/flash_strobe %S%p/flash_timeout %S%p/flash_brightness"
+
+LABEL="beyond2lte_camera_flash_end"

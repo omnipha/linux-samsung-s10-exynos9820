@@ -1,0 +1,2 @@
+# Ignore USB gadget network interface (usb0) in ModemManager.
+ACTION=="add|change|move|bind", SUBSYSTEM=="net", ENV{DEVTYPE}=="gadget", ENV{ID_MM_DEVICE_IGNORE}="1"

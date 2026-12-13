@@ -1,0 +1,265 @@
+diff --git a/src/parse.c b/src/parse.c
+index 7be57b5..8679864 100644
+--- a/src/parse.c
++++ b/src/parse.c
+@@ -45,11 +45,72 @@ find_path_for_devnode(struct media_v2_intf_devnode devnode)
+ 	return strdup(path);
+ }
+ 
++static char *
++find_entity_devnode_path(const struct media_v2_topology *topology,
++			 const struct media_v2_interface *interfaces,
++			 const struct media_v2_link *links,
++			 uint32_t entity_id)
++{
++	for (uint32_t j = 0; j < topology->num_links; j++) {
++		if (links[j].sink_id != entity_id) {
++			continue;
++		}
++		if ((links[j].flags & MEDIA_LNK_FL_LINK_TYPE) != MEDIA_LNK_FL_INTERFACE_LINK) {
++			continue;
++		}
++		for (uint32_t k = 0; k < topology->num_interfaces; k++) {
++			if (interfaces[k].id == links[j].source_id) {
++				return find_path_for_devnode(interfaces[k].devnode);
++			}
++		}
++	}
++	return NULL;
++}
++
++static uint32_t
++find_lens_entity_for_sensor(const struct media_v2_topology *topology,
++			     const struct media_v2_entity *entities,
++			     const struct media_v2_link *links,
++			     uint32_t sensor_entity_id)
++{
++	int any_lens_ancillary = 0;
++
++	for (uint32_t j = 0; j < topology->num_links; j++) {
++		if ((links[j].flags & MEDIA_LNK_FL_LINK_TYPE) != MEDIA_LNK_FL_ANCILLARY_LINK) {
++			continue;
++		}
++		for (uint32_t i = 0; i < topology->num_entities; i++) {
++			if (entities[i].id == links[j].sink_id &&
++			    entities[i].function == MEDIA_ENT_F_LENS) {
++				any_lens_ancillary = 1;
++				if (links[j].source_id == sensor_entity_id) {
++					return entities[i].id;
++				}
++			}
++		}
++	}
++
++	if (any_lens_ancillary) {
++		return 0;
++	}
++
++	for (uint32_t i = 0; i < topology->num_entities; i++) {
++		if (entities[i].function == MEDIA_ENT_F_LENS) {
++			return entities[i].id;
++		}
++	}
++
++	return 0;
++}
++
+ int
+ find_media_node(libmegapixels_camera *camera, const char *media_name, const char *sensor_name)
+ {
+ 	struct dirent *dir;
+ 	DIR *d = opendir("/dev");
++	if (!d) {
++		return -1;
++	}
+ 	while ((dir = readdir(d)) != NULL) {
+ 		if (strncmp(dir->d_name, "media", 5) == 0) {
+ 			char path[PATH_MAX];
+@@ -65,6 +126,7 @@ find_media_node(libmegapixels_camera *camera, const char *media_name, const char
+ 			if (xioctl(media_fd, MEDIA_IOC_DEVICE_INFO, &mdi) == -1) {
+ 				fprintf(stderr, "Could not MDI\n");
+ 				close(media_fd);
++				continue;
+ 			}
+ 			if (strcmp(mdi.driver, media_name) != 0 && strcmp(mdi.model, media_name) != 0) {
+ 				close(media_fd);
+@@ -90,131 +152,93 @@ find_media_node(libmegapixels_camera *camera, const char *media_name, const char
+ 			topology.ptr_links = (uint64_t) links;
+ 
+ 			if (xioctl(media_fd, MEDIA_IOC_G_TOPOLOGY, &topology) == -1) {
++				free(entities);
++				free(interfaces);
++				free(pads);
++				free(links);
+ 				close(media_fd);
+ 				continue;
+ 			}
+ 
+-			// Find the sensor
++			// Verify both the requested sensor and V4L bridge exist before populating camera fields
+ 			unsigned long len = strlen(sensor_name);
+-			int found = 0;
+-			for (int i = 0; i < topology.num_entities; i++) {
+-				if (strncmp(entities[i].name, sensor_name, len) == 0) {
+-					found++;
+-					for (int j = 0; j < topology.num_links; j++) {
+-						if (links[j].sink_id != entities[i].id) {
+-							continue;
+-						}
+-						for (int k = 0; k < topology.num_interfaces; k++) {
+-							if (interfaces[k].id != links[j].source_id) {
+-								continue;
+-							}
+-
+-							camera->sensor_path = find_path_for_devnode(interfaces[k].devnode);
+-							break;
+-						}
+-					}
+-					break;
++			uint32_t sensor_entity_id = 0;
++			uint32_t bridge_entity_id = 0;
++			for (uint32_t i = 0; i < topology.num_entities; i++) {
++				if (!sensor_entity_id && strncmp(entities[i].name, sensor_name, len) == 0) {
++					sensor_entity_id = entities[i].id;
+ 				}
+-			}
+-
+-			// Find the flash
+-			for (int i = 0; i < topology.num_entities; i++) {
+-				if (entities[i].function == MEDIA_ENT_F_FLASH) {
+-					for (int j = 0; j < topology.num_links; j++) {
+-						if (links[j].sink_id != entities[i].id) {
+-							continue;
+-						}
+-						for (int k = 0; k < topology.num_interfaces; k++) {
+-							if (interfaces[k].id != links[j].source_id) {
+-								continue;
+-							}
+-
+-							camera->flash_path = find_path_for_devnode(interfaces[k].devnode);
+-							camera->flash_type = LIBMEGAPIXELS_FLASH_V4L;
+-							break;
+-						}
+-					}
+-					break;
++				if (!bridge_entity_id && entities[i].function == MEDIA_ENT_F_IO_V4L) {
++					bridge_entity_id = entities[i].id;
+ 				}
+ 			}
+ 
++			if (!sensor_entity_id || !bridge_entity_id) {
++				free(entities);
++				free(interfaces);
++				free(pads);
++				free(links);
++				close(media_fd);
++				continue;
++			}
+ 
+-			// Find the lens actuator
+-			for (int i = 0; i < topology.num_entities; i++) {
+-				if (entities[i].function == MEDIA_ENT_F_LENS) {
+-					for (int j = 0; j < topology.num_links; j++) {
+-						if (links[j].sink_id != entities[i].id) {
+-							continue;
+-						}
+-						for (int k = 0; k < topology.num_interfaces; k++) {
+-							if (interfaces[k].id != links[j].source_id) {
+-								continue;
+-							}
++			camera->sensor_path = find_entity_devnode_path(&topology, interfaces, links, sensor_entity_id);
++			camera->video_path = find_entity_devnode_path(&topology, interfaces, links, bridge_entity_id);
+ 
+-							camera->lens_path = find_path_for_devnode(interfaces[k].devnode);
+-							break;
+-						}
++			// Find the flash
++			for (uint32_t i = 0; i < topology.num_entities; i++) {
++				if (entities[i].function == MEDIA_ENT_F_FLASH) {
++					camera->flash_path = find_entity_devnode_path(&topology, interfaces, links, entities[i].id);
++					if (camera->flash_path) {
++						camera->flash_type = LIBMEGAPIXELS_FLASH_V4L;
+ 					}
+ 					break;
+ 				}
+ 			}
+ 
+-
+-			// Find the bridge
+-			for (int i = 0; i < topology.num_entities; i++) {
+-				if (entities[i].function == MEDIA_ENT_F_IO_V4L) {
+-					found++;
+-					for (int j = 0; j < topology.num_links; j++) {
+-						if (links[j].sink_id != entities[i].id) {
+-							continue;
+-						}
+-						for (int k = 0; k < topology.num_interfaces; k++) {
+-							if (interfaces[k].id != links[j].source_id) {
+-								continue;
+-							}
+-
+-							camera->video_path = find_path_for_devnode(interfaces[k].devnode);
+-							break;
+-						}
+-					}
+-					break;
+-				}
++			// Find the lens actuator (preferring ancillary link from the matched sensor)
++			uint32_t lens_entity_id = find_lens_entity_for_sensor(&topology, entities, links, sensor_entity_id);
++			if (lens_entity_id) {
++				camera->lens_path = find_entity_devnode_path(&topology, interfaces, links, lens_entity_id);
+ 			}
++
+ 			camera->num_handles = 0;
+-			for (int i = 0; i < topology.num_links; i++) {
+-				if (!(links[i].flags & MEDIA_LNK_FL_INTERFACE_LINK)) {
++			for (uint32_t i = 0; i < topology.num_links; i++) {
++				if ((links[i].flags & MEDIA_LNK_FL_LINK_TYPE) != MEDIA_LNK_FL_INTERFACE_LINK) {
+ 					continue;
+ 				}
+ 				camera->num_handles++;
+ 			}
+ 
+-			camera->handles = calloc(camera->num_handles, sizeof(libmegapixels_subdev));
++			camera->handles = calloc(camera->num_handles, sizeof(libmegapixels_subdev *));
+ 			int h = 0;
+-			for (int i = 0; i < topology.num_links; i++) {
+-				if (!(links[i].flags & MEDIA_LNK_FL_INTERFACE_LINK)) {
++			for (uint32_t i = 0; i < topology.num_links; i++) {
++				if ((links[i].flags & MEDIA_LNK_FL_LINK_TYPE) != MEDIA_LNK_FL_INTERFACE_LINK) {
+ 					continue;
+ 				}
+-				libmegapixels_subdev *sd;
+-				sd = malloc(sizeof(libmegapixels_subdev));
++				libmegapixels_subdev *sd = calloc(1, sizeof(libmegapixels_subdev));
+ 				camera->handles[h] = sd;
+ 				camera->handles[h]->entity_id = links[i].sink_id;
+ 				camera->handles[h]->fd = 0;
+ 
+-				for (int j = 0; j < topology.num_interfaces; j++) {
++				for (uint32_t j = 0; j < topology.num_interfaces; j++) {
+ 					if (links[i].source_id != interfaces[j].id) {
+ 						continue;
+ 					}
+ 					camera->handles[h]->path = find_path_for_devnode(interfaces[j].devnode);
++					break;
+ 				}
+ 				h++;
+ 			}
+ 
++			free(entities);
++			free(interfaces);
++			free(pads);
++			free(links);
+ 			close(media_fd);
+-			if (found == 2) {
+-				camera->media_path = strdup(path);
+-				closedir(d);
+-				return 1;
+-			}
++			camera->media_path = strdup(path);
++			closedir(d);
++			return 1;
+ 		}
+ 
+ 	}

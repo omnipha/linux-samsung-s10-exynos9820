@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.sigxcpu.Feedback
+Exec=/usr/libexec/feedbackd
+SystemdService=feedbackd.service

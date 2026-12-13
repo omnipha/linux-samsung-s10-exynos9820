@@ -1,0 +1,354 @@
+diff --git a/meson.build b/meson.build
+index dd95d8d..e5c9f23 100644
+--- a/meson.build
++++ b/meson.build
+@@ -70,8 +70,8 @@ json_glib_dep = dependency('json-glib-1.0', version: '>= 1.6.2')
+ libfeedback_dep = dependency('libfeedback-0.0', version: '>= 0.8.0')
+ libportal_dep = dependency('libportal', version: '>= 0.9.1')
+ libportal_gtk4_dep = dependency('libportal-gtk4', version: '>= 0.9.1')
+-phosh_plugins_dep = dependency('phosh-plugins', version: '>= 0.23.0')
+-phosh_settings_dep = dependency('phosh-settings', version: '>= 0.40.0')
++phosh_plugins_dep = dependency('deck-plugins', version: '>= 0.23.0')
++phosh_settings_dep = dependency('deck-settings', version: '>= 0.40.0')
+ polkit_gobject_dep = dependency('polkit-gobject-1', version: '>= 126')
+ wayland_client_dep = dependency('wayland-client', version: '>=1.14')
+ wayland_protos_dep = dependency('wayland-protocols', version: '>=1.12')
+@@ -181,12 +181,12 @@ config_h.set_quoted(
+ )
+ config_h.set_quoted(
+   'MOBILE_SETTINGS_PHOSH_PLUGINS_ICON_DIR',
+-  datadir / 'phosh' / 'plugins' / 'icons',
++  datadir / 'deck' / 'plugins' / 'icons',
+ )
+-config_h.set_quoted('MOBILE_SETTINGS_OSK_LAYOUTS', datadir / 'phosh-osk-stevia' / 'layouts.json')
++config_h.set_quoted('MOBILE_SETTINGS_OSK_LAYOUTS', datadir / 'rudder' / 'layouts.json')
+ config_h.set_quoted(
+   'MOBILE_SETTINGS_OSK_COMPLETERS_DIR',
+-  datadir / 'phosh-osk-stevia' / 'completers',
++  datadir / 'rudder' / 'completers',
+ )
+ 
+ configure_file(output: 'mobile-settings-config.h', configuration: config_h)
+diff --git a/src/ms-alerts-panel.c b/src/ms-alerts-panel.c
+index 9152ef7..a7484a3 100644
+--- a/src/ms-alerts-panel.c
++++ b/src/ms-alerts-panel.c
+@@ -97,6 +97,7 @@ on_cbd_proxy_ready (GObject *source_object, GAsyncResult *res, gpointer data)
+ {
+   g_autoptr (GError) err = NULL;
+   g_autoptr (GVariant) var = NULL;
++  g_autofree char *owner = NULL;
+   MsAlertsPanel *self;
+   GDBusProxy *cbd_proxy;
+   gboolean cbs_supported;
+@@ -115,6 +116,11 @@ on_cbd_proxy_ready (GObject *source_object, GAsyncResult *res, gpointer data)
+                             "g-properties-changed",
+                             G_CALLBACK (on_cbd_dbus_properties_changed),
+                             self);
++  owner = g_dbus_proxy_get_name_owner (self->cbd_proxy);
++  if (!owner) {
++    g_debug ("Cell Broadcast daemon not running on bus");
++    return;
++  }
+   var = g_dbus_proxy_get_cached_property (self->cbd_proxy, CBD_CBS_SUPPORTED);
+   if (!var) {
+     g_warning ("Failed to read initial " CBD_CBS_SUPPORTED " property from cbd");
+@@ -228,12 +234,19 @@ on_messages_ready (GObject      *object,
+                    gpointer      data)
+ {
+   g_autoptr (GError) error = NULL;
+-  MsAlertsPanel *self = data;
++  MsAlertsPanel *self;
+   GListModel *messages;
+ 
+   messages = lcb_cbd_get_messages_finish (result, &error);
+   if (!messages) {
+-    if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
++    if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++      return;
++
++    self = MS_ALERTS_PANEL (data);
++    if (g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
++        g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER)) {
++      g_debug ("Cell broadcast service unavailable: %s", error->message);
++    } else {
+       if (self->has_cbs) {
+         AdwToast *toast = adw_toast_new (_("Could not get list of cell broadcast messages"));
+ 
+@@ -244,6 +257,8 @@ on_messages_ready (GObject      *object,
+     return;
+   }
+ 
++  self = MS_ALERTS_PANEL (data);
++
+   g_debug ("Got %u cell broadcast messages", g_list_model_get_n_items (messages));
+ 
+   g_assert (MS_IS_ALERTS_PANEL (self));
+diff --git a/src/ms-debug-info.c b/src/ms-debug-info.c
+index fc564ea..021e57b 100644
+--- a/src/ms-debug-info.c
++++ b/src/ms-debug-info.c
+@@ -78,7 +78,7 @@ get_phosh_session_version (void)
+   g_autoptr(GError) error = NULL;
+ 
+   subprocess = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error,
+-                                 "phosh-session", "--version", NULL);
++                                 "deck-session", "--version", NULL);
+ 
+   if (subprocess == NULL) {
+     g_warning ("Failed to read version: %s", error->message);
+@@ -307,8 +307,8 @@ ms_generate_debug_info (void)
+       const char *schema;
+       const char *key;
+     } const schema[] = {
+-      { "sm.puri.phosh.emergency-calls", "enabled" },
+-      { "sm.puri.phosh.plugins", "lock-screen" },
++      { "mobi.phosh.shell.emergency-calls", "enabled" },
++      { "mobi.phosh.shell.plugins", "lock-screen" },
+       { "org.gnome.desktop.a11y.applications", "screen-keyboard-enabled" },
+       { "org.gnome.desktop.interface", "gtk-im-module" },
+       { "org.gnome.desktop.input-sources", "sources" },
+@@ -332,13 +332,13 @@ ms_generate_debug_info (void)
+       { "org.gnome.desktop.interface", "clock-show-weekday" },
+ 
+       /* Screen wakeup */
+-      { "sm.puri.phosh.notifications", "wakeup-screen-categories" },
+-      { "sm.puri.phosh.notifications", "wakeup-screen-triggers" },
+-      { "sm.puri.phosh.notifications", "wakeup-screen-urgency" },
++      { "mobi.phosh.shell.notifications", "wakeup-screen-categories" },
++      { "mobi.phosh.shell.notifications", "wakeup-screen-triggers" },
++      { "mobi.phosh.shell.notifications", "wakeup-screen-urgency" },
+ 
+       /* Other phosh related */
+-      { "sm.puri.phosh", "app-filter-mode" },
+-      { "sm.puri.phosh", "automatic-high-contrast" },
++      { "mobi.phosh.shell", "app-filter-mode" },
++      { "mobi.phosh.shell", "automatic-high-contrast" },
+       { "sm.puri.phoc", "auto-maximize" },
+     };
+ 
+diff --git a/src/ms-features-panel.c b/src/ms-features-panel.c
+index de4dd61..85f4aa3 100644
+--- a/src/ms-features-panel.c
++++ b/src/ms-features-panel.c
+@@ -60,11 +60,11 @@ ms_features_panel_init (MsFeaturesPanel *self)
+ {
+   gtk_widget_init_template (GTK_WIDGET (self));
+ 
+-  self->emergency_calls_settings = g_settings_new ("sm.puri.phosh.emergency-calls");
++  self->emergency_calls_settings = g_settings_new ("mobi.phosh.shell.emergency-calls");
+   g_settings_bind (self->emergency_calls_settings, "enabled",
+                    self->emergency_calls_enabled_switch, "active",
+                    G_SETTINGS_BIND_DEFAULT);
+-  self->phosh_settings = g_settings_new ("sm.puri.phosh");
++  self->phosh_settings = g_settings_new ("mobi.phosh.shell");
+   g_settings_bind (self->phosh_settings, "enable-suspend",
+                    self->manual_suspend_switch, "active",
+                    G_SETTINGS_BIND_DEFAULT);
+diff --git a/src/ms-feedback-panel.c b/src/ms-feedback-panel.c
+index 5da3e86..fc24568 100644
+--- a/src/ms-feedback-panel.c
++++ b/src/ms-feedback-panel.c
+@@ -39,8 +39,8 @@
+ #define GNOME_SOUND_SCHEMA_ID "org.gnome.desktop.sound"
+ #define GNOME_SOUND_KEY_THEME_NAME "theme-name"
+ 
+-#define NOTIFICATIONS_SCHEMA "sm.puri.phosh.notifications"
+-#define NOTIFICATIONS_URGENCY_ENUM "sm.puri.phosh.NotificationUrgency"
++#define NOTIFICATIONS_SCHEMA "mobi.phosh.shell.notifications"
++#define NOTIFICATIONS_URGENCY_ENUM "mobi.phosh.shell.NotificationUrgency"
+ #define NOTIFICATIONS_WAKEUP_SCREEN_TRIGGERS_KEY "wakeup-screen-triggers"
+ #define NOTIFICATIONS_WAKEUP_SCREEN_URGENCY_KEY "wakeup-screen-urgency"
+ #define NOTIFICATIONS_WAKEUP_SCREEN_CATEGORIES_KEY "wakeup-screen-categories"
+@@ -885,7 +885,7 @@ ms_feedback_panel_constructed (GObject *object)
+                    self->prefer_flash, "active",
+                    G_SETTINGS_BIND_DEFAULT);
+ 
+-  found = ms_schema_bind_property ("sm.puri.phosh",
++  found = ms_schema_bind_property ("mobi.phosh.shell",
+                                    "quick-silent",
+                                    G_OBJECT (self->quick_silent_switch),
+                                    "active",
+diff --git a/src/ms-lang-panel.c b/src/ms-lang-panel.c
+index 7873b44..35050dd 100644
+--- a/src/ms-lang-panel.c
++++ b/src/ms-lang-panel.c
+@@ -89,7 +89,7 @@ on_logout_button_clicked (MsLangPanel *self)
+ static void
+ on_set_locale_ready (GObject* source_object, GAsyncResult* res, gpointer data)
+ {
+-  MsLangPanel *self = MS_LANG_PANEL (data);
++  MsLangPanel *self;
+   g_autoptr (GVariant) v = NULL;
+   g_autoptr (GError) err = NULL;
+ 
+@@ -100,12 +100,15 @@ on_set_locale_ready (GObject* source_object, GAsyncResult* res, gpointer data)
+     if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+       return;
+ 
++    self = MS_LANG_PANEL (data);
+     g_warning ("Failed to set locale in localed: %s", err->message);
+     toast = adw_toast_new (_("Failed to set system locale"));
+     adw_toast_overlay_add_toast (self->toast_overlay, toast);
+     return;
+   }
+ 
++  self = MS_LANG_PANEL (data);
++
+   g_debug ("Locale set via localed");
+ }
+ 
+@@ -148,7 +151,7 @@ on_localed_properties_changed (MsLangPanel *self,
+ static void
+ on_localed_proxy_ready (GObject* source_object, GAsyncResult* res, gpointer data)
+ {
+-  MsLangPanel *self = MS_LANG_PANEL (data);
++  MsLangPanel *self;
+   GDBusProxy *proxy;
+   g_autoptr (GError) err = NULL;
+ 
+@@ -159,6 +162,8 @@ on_localed_proxy_ready (GObject* source_object, GAsyncResult* res, gpointer data
+     return;
+   }
+ 
++  self = MS_LANG_PANEL (data);
++
+   self->localed = proxy;
+   g_signal_connect_object (self->localed,
+                            "g-properties-changed",
+@@ -222,7 +227,7 @@ ms_lang_panel_set_localed_locale (MsLangPanel *self)
+ static void
+ on_acquire_set_locale_perm_ready (GObject *source, GAsyncResult *res, gpointer user_data)
+ {
+-  MsLangPanel *self = MS_LANG_PANEL (user_data);
++  MsLangPanel *self;
+   g_autoptr (GError) err = NULL;
+ 
+   if (!g_permission_acquire_finish (G_PERMISSION (source), res, &err)) {
+@@ -231,6 +236,7 @@ on_acquire_set_locale_perm_ready (GObject *source, GAsyncResult *res, gpointer u
+     return;
+   }
+ 
++  self = MS_LANG_PANEL (user_data);
+   ms_lang_panel_set_localed_locale  (self);
+ }
+ 
+diff --git a/src/ms-lockscreen-panel.c b/src/ms-lockscreen-panel.c
+index a9fcbf5..71d20fb 100644
+--- a/src/ms-lockscreen-panel.c
++++ b/src/ms-lockscreen-panel.c
+@@ -22,7 +22,7 @@
+ #include <phosh-plugin.h>
+ 
+ /* Verbatim from phosh */
+-#define LOCKSCREEN_SCHEMA_ID "sm.puri.phosh.lockscreen"
++#define LOCKSCREEN_SCHEMA_ID "mobi.phosh.shell.lockscreen"
+ #define LOCKSCREEN_KEY_SHUFFLE_KEYPAD "shuffle-keypad"
+ #define LOCKSCREEN_KEY_REQUIRE_UNLOCK "require-unlock"
+ 
+diff --git a/src/ms-osk-panel.c b/src/ms-osk-panel.c
+index f46e6d5..91f7669 100644
+--- a/src/ms-osk-panel.c
++++ b/src/ms-osk-panel.c
+@@ -25,7 +25,7 @@
+ #define A11Y_SETTINGS                "org.gnome.desktop.a11y.applications"
+ #define OSK_ENABLED_KEY              "screen-keyboard-enabled"
+ 
+-#define PHOSH_SETTINGS               "sm.puri.phosh"
++#define PHOSH_SETTINGS               "mobi.phosh.shell"
+ #define OSK_UNFOLD_DELAY_KEY         "osk-unfold-delay"
+ 
+ #define PHOSH_OSK_SETTINGS           "mobi.phosh.osk"
+@@ -491,7 +491,9 @@ is_osk_app (void)
+     return MS_OSK_APP_UNKNOWN;
+   }
+ 
+-  if (g_str_has_suffix (exe, "/phosh-osk-stevia") ||
++  if (g_str_has_suffix (exe, "/rudder") ||
++      g_str_has_suffix (exe, "/rudder (deleted)") ||
++      g_str_has_suffix (exe, "/phosh-osk-stevia") ||
+       g_str_has_suffix (exe, "/phosh-osk-stevia (deleted)")) {
+     return MS_OSK_APP_POS;
+   } else if (g_str_has_suffix (exe, "/squeekboard") ||
+diff --git a/src/ms-overview-panel.c b/src/ms-overview-panel.c
+index 2e4bcd8..1d63967 100644
+--- a/src/ms-overview-panel.c
++++ b/src/ms-overview-panel.c
+@@ -21,7 +21,7 @@
+ 
+ #define FAVORITES_KEY            "favorites"
+ #define APP_FILTER_MODE_KEY      "app-filter-mode"
+-#define PHOSH_SCHEMA_ID          "sm.puri.phosh"
++#define PHOSH_SCHEMA_ID          "mobi.phosh.shell"
+ #define FAVORITES_LIST_ICON_SIZE 48
+ 
+ #define BACKGROUND_SCHEMA_ID "org.gnome.desktop.background"
+diff --git a/src/ms-plugin-list-box.c b/src/ms-plugin-list-box.c
+index 6f7e429..84a6001 100644
+--- a/src/ms-plugin-list-box.c
++++ b/src/ms-plugin-list-box.c
+@@ -13,7 +13,7 @@
+ #include "ms-plugin-list-box.h"
+ #include "ms-plugin-row.h"
+ 
+-#define PHOSH_PLUGINS_SCHEMA_ID "sm.puri.phosh.plugins"
++#define PHOSH_PLUGINS_SCHEMA_ID "mobi.phosh.shell.plugins"
+ 
+ #define PHOSH_PLUGIN_PREFIX ""
+ #define PHOSH_PLUGIN_SUFFIX ".plugin"
+diff --git a/src/ms-sensor-panel.c b/src/ms-sensor-panel.c
+index 34b41c6..55b7d16 100644
+--- a/src/ms-sensor-panel.c
++++ b/src/ms-sensor-panel.c
+@@ -17,7 +17,7 @@
+ #define IIO_SENSOR_PROXY_DBUS_IFACE_NAME "net.hadess.SensorProxy"
+ #define IIO_SENSOR_PROXY_DBUS_OBJECT     "/net/hadess/SensorProxy"
+ 
+-#define PHOSH_SCHEMA_ID "sm.puri.phosh"
++#define PHOSH_SCHEMA_ID "mobi.phosh.shell"
+ #define PHOSH_KEY_AUTO_HC "automatic-high-contrast"
+ #define PHOSH_KEY_AUTO_HC_THRESHOLD "automatic-high-contrast-threshold"
+ 
+diff --git a/src/ms-topbar-panel.c b/src/ms-topbar-panel.c
+index 4349cf8..1926bd6 100644
+--- a/src/ms-topbar-panel.c
++++ b/src/ms-topbar-panel.c
+@@ -16,7 +16,7 @@
+ #include <gio/gdesktopappinfo.h>
+ #include <glib/gi18n.h>
+ 
+-#define PHOSH_SCHEMA_ID   "sm.puri.phosh"
++#define PHOSH_SCHEMA_ID   "mobi.phosh.shell"
+ #define SHELL_LAYOUT_KEY  "shell-layout"
+ 
+ #define INTERFACE_SCHEMA_ID     "org.gnome.desktop.interface"
+diff --git a/src/ui/ms-window.ui b/src/ui/ms-window.ui
+index 6153050..b34fc62 100644
+--- a/src/ui/ms-window.ui
++++ b/src/ui/ms-window.ui
+@@ -72,6 +72,12 @@
+         <!-- content bar start -->
+         <property name="content">
+           <object class="AdwNavigationPage">
++            <binding name="title">
++              <closure type='gchararray' function='stack_child_to_tile'>
++                <constant>stack</constant>
++                <lookup name="visible-child">stack</lookup>
++              </closure>
++            </binding>
+             <property name="child">
+               <object class="AdwToolbarView">
+                 <child type="top">
+diff --git a/tests/test-tweaks-backend-gsettings.c b/tests/test-tweaks-backend-gsettings.c
+index d4f5bec..98c9131 100644
+--- a/tests/test-tweaks-backend-gsettings.c
++++ b/tests/test-tweaks-backend-gsettings.c
+@@ -34,7 +34,7 @@ test_gsettings_fixture_setup_alternative (BackendTestFixture *fixture, gconstpoi
+   fixture->setting->type = MS_TWEAKS_TYPE_BOOLEAN;
+   fixture->setting->gtype = MS_TWEAKS_GTYPE_FLAGS;
+   fixture->setting->key = g_ptr_array_new_full (1, g_free);
+-  g_ptr_array_add (fixture->setting->key, g_strdup ("sm.puri.phosh.app-filter-mode"));
++  g_ptr_array_add (fixture->setting->key, g_strdup ("mobi.phosh.shell.app-filter-mode"));
+   fixture->setting->map = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+   g_hash_table_insert (fixture->setting->map, g_strdup ("true"), g_strdup ("1"));
+   g_hash_table_insert (fixture->setting->map, g_strdup ("false"), g_strdup ("0"));

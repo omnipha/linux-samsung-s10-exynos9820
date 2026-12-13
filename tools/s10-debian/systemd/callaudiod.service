@@ -1,0 +1,11 @@
+[Unit]
+Description=CallAudio daemon
+ConditionUser=!user
+PartOf=graphical-session.target pipewire-pulse.service
+After=graphical-session-pre.target dbus.service pipewire-pulse.service
+
+[Service]
+Type=dbus
+BusName=org.mobian_project.CallAudio
+ExecStart=/usr/local/bin/callaudiod
+Restart=on-failure

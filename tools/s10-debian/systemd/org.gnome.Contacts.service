@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.gnome.Contacts
+Exec=/usr/bin/gnome-contacts --gapplication-service
+SystemdService=gnome-contacts.service
