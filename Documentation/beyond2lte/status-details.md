@@ -2,15 +2,27 @@
 
 [⬅ Short status](STATUS.md)
 
-Moved here from the repository README on 2026-11-13. The numbers below were measured on one SM-G975F and do not apply to other models.
+Reconciled through `main` `846c4eb6f5bb0` (Linux `7.3.8`, unit `mb007`, `SM-G975F`). The measurements below come from one unit and do not apply to other models.
 
-A community kernel tree for bringing Linux to Samsung Exynos 9820 devices, including the Galaxy S10 series. Our aim is to share tested code, report device support honestly, and work toward upstream Linux support.
+**Status: experimental, not a finished phone OS or an installation image.** Exynos 9820 patches are out-of-tree on top of upstream Linux `7.3.8`.
 
-**Status: experimental, not a finished phone OS or an installation image.** The WLAN changes are in this repository's `main` branch; they have not been submitted to or accepted by the upstream Linux kernel.
+## Linux 7.3.8 measured summary (reconciled through #386)
 
-## Hardware status
+Verified on `mb007` (`7.3.8-00388-g76cb3ec3fd29` through `7.3.8-geb852d9537ba`, Debian trixie + `keel`/`deck`/`rudder`, see [kernel-7.3-rebase.md](kernel-7.3-rebase.md)):
 
-The results below were measured on a **Galaxy S10+ SM-G975F (`beyond2lte`)**, using a postmarketOS-based system and a custom U-Boot/initramfs setup. Wi-Fi used kernel `7.2.0-rc2-g160cc32e597f` ([tested commit](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/160cc32e597f)); the GPU test used the experimental `issue-8-mali-g76` branch at `f31200d85813`. They do not establish support for other models or all hardware revisions.
+| Area | `7.3.8` measured evidence | Topic docs / commits |
+|---|---|---|
+| Core, memory & swap | `MemTotal: 11646148 kB` (`12 GiB`, `192 MiB` CMA), `ext4`/`jbd2` 100-cycle stress pass (`#353`), `182.5 s` combined CPU+RAM+ext4+GPU+MFC+SMFC soak (`0` errors, `#366`), `zram0` + buffered `ext4` writeback (`86,097` swap-out pages, `0` alloc warnings, `#386`), `s3c2410-wdt` early watchdog active (`#229`). | [kernel-7.3-rebase.md](kernel-7.3-rebase.md), [dram-12g-239.md](dram-12g-239.md), [early-watchdog-229.md](early-watchdog-229.md) |
+| Display & backlight | Native `exynos9820-decon` (`card1-DSI-1`, `1440×3040@60 Hz`), SysMMU DPU0 (`0` faults), DPMS `PowerSaveMode` `3 -> 0` wake (`#353`), blend-mode property (`#359`), `GAMMA_LUT` (`#335`), `/sys/class/backlight/s10-panel` (`0..255` AOR, `bl_power`) driven by `deck` adaptive brightness. | [display-decon-15.md](display-decon-15.md), [display-brightness.md](display-brightness.md) |
+| Touch, haptics & GPU | `s6sy761` `17` MT slots (`0..4096`, `#290`, `#353`); `max77693-haptic` 6-step PWM ladder (`#13`) + `s10-haptic-check.sh` pass (`7.3.8-geb852d9537ba`); Mali-G76 Panfrost (`156..702 MHz` OPPs `#321`, `g3d-pd` PM `#11`, `MIF` floor `#319`), `debian-s10-gpu-probe` `10.044 ms` `PASS` (`7.3.8-geb852d9537ba`). | [haptics-13.md](haptics-13.md), [g3d-pd-11.md](g3d-pd-11.md), [mif-devfreq.md](mif-devfreq.md) |
+| Wi-Fi & Bluetooth | `BCM4375` PCIe `wlp1s0` `UP`, `DE`/5 GHz (`#20`), escan abort fix (`#359`), `AP -> STA` hotspot + `nft` NAT/masquerade (`#360`, `#361`, `#363`); `hci0` 2 Mbps patchram, `s10-bt-health` (`68/68` tests, `healthy`), `brcm,bt-pcm-int-params` SCO-over-HCI DT routing (`#381`) verified on `7.3.8`. | [wlan-20.md](wlan-20.md), [bluetooth-19.md](bluetooth-19.md) |
+| USB, modem, NFC & GNSS | `max77705-typec` USB-PD (`#204`), `dwc3` gadget/host (`#208`), PIPE3 LCPLL (`#216`, `#223`), `rndis_host` (`#362`); Shannon `s5000ap` CP boot (`#379`), `s10modemd` (`57/57` tests, `#382`, `#383`) + MM `1.24` (`SM-G975F`, stops at `sim-missing`); `s3fwrn5` `nfc0` + `rfreg` (`4/4` tests, `#369`); `BCM47752` `lhd`+`gpsd`+GeoClue NMEA (`24/24` tests, `#345`, `#346`, `#380`). | [typec-pd-204.md](typec-pd-204.md), [usb3-216.md](usb3-216.md), [gnss-bcm4773.md](gnss-bcm4773.md) |
+| Audio, cameras & codecs | `S10` + `S10Mic` capture (`#244`), `extcon-madera` + `UAIF0` headphone/MIXP (`#375`); all 5 camera sensors (`s5k2l4`, `s5k3p9`, `s5k3m3`, `s5k3j1`, `s5k4ha`) + `192 MiB` CMA (`#247`) + `ak7374` AF (`#200`) + `s10-ois-mcu` `f/1.5` (`#271`, `#373`) + `white:torch`/`s2mpb02:strobe` (`#202`, `#342`) + `libcamera` SoftISP (`#360`); `s5p-mfc` 4K/VP8 (`10/10`, `#364`) + `exynos-smfc` JPEG (`#344`). | [audio-pdn-244.md](audio-pdn-244.md), [extcon-madera.md](extcon-madera.md), [cameras-17.md](cameras-17.md), [ois-mcu-271.md](ois-mcu-271.md), [mfc-231.md](mfc-231.md) |
+| Sensors, storage slot & power | `15` IIO devices active on `7.3.8-geb852d9537ba`: `6` `ssp-bcm477x-*` (`mount-matrix` `#343`), `sx9330` SAR (`#253`), `max86915` HRM (`#250`), `15c40000.adc` + `6` thermistors (`#227`), plus `gpio-hall-effect-sensor` (`#261`); `dwmmc2` `mmc0` probes (`#255`); `max170xx_battery` + `max77705-charger` (`2850 mA` CC `#12`), `s2mps20` hwmon (`#307`), P9320 wireless (`#273`). | [sensors-ssp-iio-8.md](sensors-ssp-iio-8.md), [sar-sx9330-253.md](sar-sx9330-253.md), [hrm-max86915-250.md](hrm-max86915-250.md), [hall-sensors-261.md](hall-sensors-261.md), [charger-12.md](charger-12.md), [wireless-charger-273.md](wireless-charger-273.md), [s2mps20-pmic.md](s2mps20-pmic.md), [microsd-dwmmc2-255.md](microsd-dwmmc2-255.md) |
+
+## Historical Linux 7.2-rc2 hardware status (moved from README on 2026-11-13)
+
+The section below preserves the early `7.2-rc2` bring-up log before the `7.3.8` rebase. Results below come from one Galaxy S10+ SM-G975F (`beyond2lte`), using a postmarketOS-based system and a custom U-Boot/initramfs setup. Wi-Fi used kernel `7.2.0-rc2-g160cc32e597f` ([tested commit](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/160cc32e597f)); the GPU test used the experimental `issue-8-mali-g76` branch at `f31200d85813`. They do not establish support for other models or all hardware revisions.
 
 | Component | Observed status |
 | --- | --- |
