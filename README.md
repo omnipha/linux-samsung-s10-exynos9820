@@ -61,7 +61,7 @@ Wi-Fi and Bluetooth need device-specific firmware that this repository does not 
 This tree is **actively developed directly on the S10+**. Coding agents (OpenCode and friends) run on the phone, build the kernel on the phone, and the freshly built kernel boots that same phone. The phone is the dev machine, the test bench and the target at once.
 
 - 🔁 Edit, build, reboot, measure, all on the device
-- 🧪 The 3 h load test above compiled and hammered the phone with the same workload agents produce
+- 🧪 Stability runs load the phone with compiles, RAM and ext4 I/O, the kind of work agents create
 - 📝 Findings land in issues and in the [status docs](Documentation/beyond2lte/STATUS.md) as they happen
 
 You can build on a PC too. Both paths are in [Build, share and use](Documentation/beyond2lte/build-and-release.md).
