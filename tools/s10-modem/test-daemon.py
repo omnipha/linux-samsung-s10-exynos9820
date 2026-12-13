@@ -12,6 +12,7 @@ import traceback
 import unittest
 from unittest.mock import Mock, patch
 from s10sms import SMSBridge
+from voice import VoiceBridge
 
 source = Path(__file__).with_name('s10modemd.py').read_text()
 tree = ast.parse(source)
@@ -167,6 +168,32 @@ class Tests(unittest.TestCase):
         self.at.lines.assert_called_with(['+CSCS: "UCS2"'])
         self.at.handle('AT+CSCS="BAD"')
         self.at.err.assert_called_with(4)
+
+    def test_voice_ccwa_query_and_setup(self):
+        vb = VoiceBridge(Mock(sock=None, call_events=[]))
+        at = Mock()
+        self.assertTrue(vb.handle('+CCWA=?', at))
+        at.lines.assert_called_with(['+CCWA: (0,1)'])
+        self.assertTrue(vb.handle('+CCWA=1,2', at))
+        at.lines.assert_called_with(['+CCWA: 1,1'])
+        self.assertTrue(vb.handle('+CCWA?', at))
+        at.lines.assert_called_with(['+CCWA: 1,1'])
+        self.assertTrue(vb.handle('+CCWA=1,0', at))
+        at.ok.assert_called_once()
+        self.assertTrue(vb.handle('+CCWA=1,2', at))
+        at.lines.assert_called_with(['+CCWA: 0,1'])
+        # Non-voice class (4) leaves voice call waiting disabled and emits OK on query.
+        at.lines.reset_mock()
+        self.assertTrue(vb.handle('+CCWA=1,1,4', at))
+        self.assertTrue(vb.handle('+CCWA=1,2,4', at))
+        at.lines.assert_not_called()
+        self.assertTrue(vb.handle('+CCWA=1,2,1', at))
+        at.lines.assert_called_with(['+CCWA: 0,1'])
+        self.assertTrue(vb.handle('+CCWA=1,1,1', at))
+        self.assertTrue(vb.handle('+CCWA=1,2', at))
+        at.lines.assert_called_with(['+CCWA: 1,1'])
+        self.assertTrue(vb.handle('+CCWA=1,9', at))
+        at.err.assert_called_with(4)
 
 
 unittest.main()
