@@ -28,27 +28,17 @@ The kernel does not lock you into an operating system. **We run Debian on the ph
 
 ## 📱 Devices
 
-| | Device | Model | SoC | Codename | Status | Details |
-|---|---|---|---|---|---|---|
-| 🟢 | **Galaxy S10+** | SM-G975F | Exynos 9820 | `beyond2lte` | Boots, wide hardware support | [S10+ status](Documentation/beyond2lte/STATUS.md) |
-| 🟢 | **Galaxy S10** | SM-G973F | Exynos 9820 | `beyond1lte` | Boots, Wi-Fi, Bluetooth, audio, touch measured | [S10 status](Documentation/beyond1lte/STATUS.md) |
-| ⚪ | Galaxy S10e | SM-G970F | Exynos 9820 | `beyond0lte` | Not supported yet | |
-| ⚪ | Galaxy S10 5G | SM-G977B | Exynos 9820 | `beyondx` | Not supported yet | |
-| ⚪ | **Galaxy Note 10** | SM-N970F | Exynos 9825 | `d1` | Planned. Same family as the 9820, no device tree yet | |
+| | Device | Model | SoC | Codename | Status |
+|---|---|---|---|---|---|
+| 🟢 | **Galaxy S10+** | SM-G975F | Exynos 9820 | `beyond2lte` | [S10+ status](Documentation/beyond2lte/STATUS.md) |
+| 🟢 | **Galaxy S10** | SM-G973F | Exynos 9820 | `beyond1lte` | [S10 status](Documentation/beyond1lte/STATUS.md) |
+| ⚪ | Galaxy S10e | SM-G970F | Exynos 9820 | `beyond0lte` | Not supported yet |
+| ⚪ | Galaxy S10 5G | SM-G977B | Exynos 9820 | `beyondx` | Not supported yet |
+| ⚪ | **Galaxy Note 10** | SM-N970F | Exynos 9825 | `d1` | Planned. Same family as the 9820, no device tree yet |
 
 Snapdragon variants and the S10 Lite use different silicon and are out of scope.
 
 A new phone on the same silicon mostly needs a device tree, not a new kernel. The Note 10 is the next one: its Exynos 9825 is a close relative of the 9820. Got an S10e, S10 5G or Note 10? [Open an issue](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues) and help us test.
-
-## 📊 Status per phone
-
-| | Phone | Status |
-|---|---|---|
-| 🟢 | [Galaxy S10+](Documentation/beyond2lte/STATUS.md) | Boots, wide hardware support |
-| 🟢 | [Galaxy S10](Documentation/beyond1lte/STATUS.md) | Boots, core hardware measured |
-| ⚪ | Galaxy S10e | Not supported yet |
-| ⚪ | Galaxy S10 5G | Not supported yet |
-| ⚪ | Galaxy Note 10 | Planned |
 
 ## 🤖 Developed on the phone
 
