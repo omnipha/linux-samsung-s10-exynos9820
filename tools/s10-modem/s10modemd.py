@@ -566,6 +566,29 @@ class AT:
                 self.buf += bytes([ch])
                 if self.echo: os.write(self.master, bytes([ch]))
 
+    CLCK_SIM_FACILITIES = ('SC', 'FD', 'PN', 'PU', 'PF', 'PC')
+    CLCK_ALL_FACILITIES = CLCK_SIM_FACILITIES + ('AO', 'OI', 'OX', 'AI', 'IR', 'AB', 'AG', 'AC')
+
+    def _handle_clck(self, args):
+        parts = [p.strip() for p in args.split(',')]
+        if len(parts) < 2:
+            return self.err(4)
+        fac = parts[0].strip('"')
+        try:
+            mode = int(parts[1])
+        except ValueError:
+            return self.err(4)
+        if fac not in self.CLCK_ALL_FACILITIES or mode not in (0, 1, 2):
+            return self.err(4)
+        if mode != 2:
+            return self.err(4)
+        m = self.m
+        if fac in self.CLCK_SIM_FACILITIES and not m.sim_present:
+            return self.err(10)
+        if fac == 'SC' and m.sim_present and not m.imsi_ready():
+            return self.lines(['+CLCK: 1'])
+        return self.err(4)
+
     def handle(self, line):
         private = line.upper().startswith(('AT+CPIN=', 'ATD', 'AT+CMGS', 'AT+CMGW'))
         log('AT<', '<private command omitted>' if private else line)
@@ -597,7 +620,8 @@ class AT:
                 tests = {'+CREG': '+CREG: (0-2)', '+CGREG': '+CGREG: (0-2)', '+CEREG': '+CEREG: (0-2)',
                          '+CMEE': '+CMEE: (0-2)', '+CFUN': '+CFUN: (0,1,4)', '+CSCS': '+CSCS: ("IRA","GSM","UCS2")',
                          '+CGDCONT': '+CGDCONT: (1-1),"IP",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV6",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV4V6",,,(0-2),(0-4)',
-                         '+WS46': '+WS46: (12,22,25,28,29,30,31)', '+CLCK': '+CLCK: ("SC","FD","PN","PU","PF","PC","AO","OI","OX","AI","IR","AB","AG","AC")',
+                         '+WS46': '+WS46: (12,22,25,28,29,30,31)',
+                         '+CLCK': '+CLCK: (' + ','.join('"%s"' % f for f in self.CLCK_ALL_FACILITIES) + ')',
                          '+CGATT': '+CGATT: (0,1)'}
                 if c[:-2] in tests: return self.lines([tests[c[:-2]]])
                 return self.err()
@@ -621,6 +645,8 @@ class AT:
                 if len(a) != 1: return self.err(3)      # PUK entry is not implemented on purpose
                 rc = m.enter_pin(a[0].strip('"'))
                 return self.ok() if rc == 0 else self.err(rc)
+            if c.startswith('+CLCK='):
+                return self._handle_clck(c[6:])
             if c == '+CIMI':
                 value = m.get_imsi()
                 return self.lines([value]) if value else self.err(4)

@@ -97,6 +97,8 @@ class VoiceBridge:
                 pass
             self.call = None
             at.ok()
+        elif c == '+CLCC=?':
+            at.ok()
         elif c == '+CLCC':
             self._events(at)
             if self.call:
