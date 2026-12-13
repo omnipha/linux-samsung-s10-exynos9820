@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* S10 experimental capture: CS47L93 AIF1 -> UAIF0 -> NSRC0 -> WDMA1.
+/* S10 CS47L93 UAIF0 audio: capture (CS47L93 -> UAIF0 -> NSRC0 -> WDMA1)
+ * and headphone playback (RDMA1 -> SPUS OUT1 -> SIFS0 -> UAIF0 -> CS47L93).
  * Independent of the working RDMA0/UAIF1 speaker card. AUD must already
  * be held on by s10-abox-session. Samsung GPL abox_soc.h/cmpnt_v20.c
- * describes the UAIF/NSRC routing; DMA status geometry needs hardware
- * verification, as did the existing playback implementation.
+ * describes the RDMA/SPUS/SIFS/UAIF/NSRC routing.
  */
 #include <linux/dma-mapping.h>
+#include <linux/extcon.h>
 #include <linux/hrtimer.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -13,9 +14,12 @@
 #include <linux/mfd/madera/core.h>
 #include <linux/mfd/madera/registers.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
+#include <sound/jack.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 #include "madera.h"
@@ -23,9 +27,15 @@
 
 MODULE_IMPORT_NS("S10_ABOX");
 
+#define PB_DMA_BASE 0x1100 /* v2 RDMA1; RDMA0 belongs to the speaker path */
 #define DMA_BASE 0x3100 /* v2 WDMA1; WDMA0 belongs to the RSRC path */
 #define DMA_CTL 0x00
 #define DMA_STATUS 0x30
+#define ABOX_ROUTE_CTRL0 0x0040
+#define ABOX_SPUS_CTRL0 0x0200
+#define ABOX_SPUS_CTRL1 0x0204
+#define ABOX_SPUS_SBANK_RDMA1 0x0224
+#define ABOX_SPUS_SBANK_MIXP 0x0280
 #define UAIF_CTL 0x500
 #define UAIF_FMT 0x504
 #define MAX_BUFFER SZ_64K
@@ -40,12 +50,22 @@ struct s10_mic {
 	void __iomem *abox, *cmu, *gpio;
 	struct regmap *pmu;
 	struct snd_soc_component *codec_component;
+	struct extcon_dev *edev;
+	struct snd_soc_jack hp_jack, hs_mic_jack;
+	struct notifier_block hp_nb, mic_nb;
+	struct work_struct jack_work;
+	struct delayed_work extcon_work;
+	unsigned int extcon_retries;
+	bool want_extcon;
+	struct mutex clk_lock;
+	unsigned int stream_mask;
 	u32 old_codec_gpio[4];
-	struct hrtimer timer;
-	struct snd_pcm_substream *stream;
-	ktime_t interval;
-	snd_pcm_uframes_t last_period;
+	struct hrtimer timer, pb_timer;
+	struct snd_pcm_substream *stream, *pb_stream;
+	ktime_t interval, pb_interval;
+	snd_pcm_uframes_t last_period, pb_last_period;
 	u32 old_pin, old_div, old_route, old_chain, old_bank;
+	u32 old_route0, old_spus_ctrl0, old_spus_ctrl1, old_spus_sbank1, old_spus_sbank_mixp;
 };
 
 /* Never reinitialize the shared AUD domain after system suspend here.
@@ -78,9 +98,10 @@ static const struct snd_pcm_hardware mic_hw = {
 	.period_bytes_max = 4096, .periods_min = 2, .periods_max = 64,
 };
 
-static snd_pcm_uframes_t mic_position(struct s10_mic *m, struct snd_pcm_runtime *rt)
+static snd_pcm_uframes_t s10_dma_position(struct s10_mic *m, u32 base,
+					  struct snd_pcm_runtime *rt)
 {
-	u32 st = readl(m->abox + DMA_BASE + DMA_STATUS);
+	u32 st = readl(m->abox + base + DMA_STATUS);
 	size_t period = frames_to_bytes(rt, rt->period_size);
 	size_t buffer = frames_to_bytes(rt, rt->buffer_size);
 	size_t off;
@@ -92,29 +113,46 @@ static snd_pcm_uframes_t mic_position(struct s10_mic *m, struct snd_pcm_runtime 
 	return bytes_to_frames(rt, (off + ((st & 0xfff) << 4)) % buffer);
 }
 
-static enum hrtimer_restart mic_timer(struct hrtimer *timer)
+static enum hrtimer_restart mic_timer_tick(struct hrtimer *timer,
+					   struct snd_pcm_substream **stream_p,
+					   snd_pcm_uframes_t *last_period_p,
+					   ktime_t interval, u32 dma_base,
+					   struct s10_mic *m)
 {
-	struct s10_mic *m = container_of(timer, struct s10_mic, timer);
-	struct snd_pcm_substream *ss = READ_ONCE(m->stream);
+	struct snd_pcm_substream *ss = READ_ONCE(*stream_p);
 	snd_pcm_uframes_t per;
 
 	if (!ss)
 		return HRTIMER_NORESTART;
-	per = mic_position(m, ss->runtime) / ss->runtime->period_size;
-	if (per != m->last_period) {
-		m->last_period = per;
+	per = s10_dma_position(m, dma_base, ss->runtime) / ss->runtime->period_size;
+	if (per != *last_period_p) {
+		*last_period_p = per;
 		snd_pcm_period_elapsed(ss);
 	}
-	hrtimer_forward_now(timer, m->interval);
+	hrtimer_forward_now(timer, interval);
 	return HRTIMER_RESTART;
+}
+
+static enum hrtimer_restart mic_timer(struct hrtimer *timer)
+{
+	struct s10_mic *m = container_of(timer, struct s10_mic, timer);
+
+	return mic_timer_tick(timer, &m->stream, &m->last_period,
+			      m->interval, DMA_BASE, m);
+}
+
+static enum hrtimer_restart pb_timer(struct hrtimer *timer)
+{
+	struct s10_mic *m = container_of(timer, struct s10_mic, pb_timer);
+
+	return mic_timer_tick(timer, &m->pb_stream, &m->pb_last_period,
+			      m->pb_interval, PB_DMA_BASE, m);
 }
 
 static int mic_open(struct snd_soc_component *c, struct snd_pcm_substream *ss)
 {
 	int ret;
 
-	if (ss->stream != SNDRV_PCM_STREAM_CAPTURE)
-		return -EINVAL;
 	snd_soc_set_runtime_hwparams(ss, &mic_hw);
 	ret = snd_pcm_hw_constraint_step(ss->runtime, 0, SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 16);
 	if (ret < 0)
@@ -122,9 +160,8 @@ static int mic_open(struct snd_soc_component *c, struct snd_pcm_substream *ss)
 	return snd_pcm_hw_constraint_step(ss->runtime, 0, SNDRV_PCM_HW_PARAM_BUFFER_BYTES, 16);
 }
 
-static int mic_prepare(struct snd_soc_component *c, struct snd_pcm_substream *ss)
+static int mic_prepare_capture(struct s10_mic *m, struct snd_pcm_substream *ss)
 {
-	struct s10_mic *m = mic_from_dev(c->dev);
 	struct snd_pcm_runtime *rt = ss->runtime;
 	void __iomem *d = m->abox + DMA_BASE;
 	u32 st, start = lower_32_bits(rt->dma_addr);
@@ -157,23 +194,74 @@ static int mic_prepare(struct snd_soc_component *c, struct snd_pcm_substream *ss
 	return 0;
 }
 
+static int mic_prepare_playback(struct s10_mic *m, struct snd_pcm_substream *ss)
+{
+	struct snd_pcm_runtime *rt = ss->runtime;
+	void __iomem *d = m->abox + PB_DMA_BASE;
+	u32 st, start = lower_32_bits(rt->dma_addr);
+	int ret;
+
+	if (upper_32_bits(rt->dma_addr) || (start & 15))
+		return -EINVAL;
+	writel(readl(d) & ~BIT(0), d);
+	ret = readl_poll_timeout(d + DMA_STATUS, st, !(st & BIT(31)), 100, 20000);
+	if (ret)
+		return ret;
+	/* RDMA1 -> SPUS OUT1 -> SIFS0 (MIXP) -> UAIF0 TX; SRAM bank 512 at offset 512
+	 * for RDMA1 and 128 at 0x3000 for MIXP (LineageOS abox_soc.c patch_9820).
+	 */
+	writel((readl(m->abox + ABOX_SPUS_SBANK_RDMA1) & ~(GENMASK(29, 20) | GENMASK(13, 4))) |
+	       (512 << 16) | 512, m->abox + ABOX_SPUS_SBANK_RDMA1);
+	writel((readl(m->abox + ABOX_SPUS_SBANK_MIXP) & ~(GENMASK(29, 20) | GENMASK(13, 4))) |
+	       (SZ_128 << 16) | 0x3000, m->abox + ABOX_SPUS_SBANK_MIXP);
+	writel((readl(m->abox + ABOX_SPUS_CTRL0) & ~GENMASK(9, 5)) | (1 << 6),
+	       m->abox + ABOX_SPUS_CTRL0);
+	writel((readl(m->abox + ABOX_SPUS_CTRL1) & ~GENMASK(4, 0)) | 0x09,
+	       m->abox + ABOX_SPUS_CTRL1);
+	writel((readl(m->abox + ABOX_ROUTE_CTRL0) & ~0xf) | 1, m->abox + ABOX_ROUTE_CTRL0);
+	writel(start, d + 8);
+	writel(start + frames_to_bytes(rt, rt->buffer_size), d + 12);
+	writel(frames_to_bytes(rt, rt->period_size), d + 16);
+	writel(start, d + 20);
+	writel(0x800000, d + 24);
+	writel((8 << 19) | BIT(5) | (9 << 8), d);
+	m->pb_interval = ns_to_ktime(div_u64((u64)rt->period_size * NSEC_PER_SEC, rt->rate) / 2);
+	m->pb_last_period = 0;
+	return 0;
+}
+
+static int mic_prepare(struct snd_soc_component *c, struct snd_pcm_substream *ss)
+{
+	struct s10_mic *m = mic_from_dev(c->dev);
+
+	if (ss->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		return mic_prepare_playback(m, ss);
+	return mic_prepare_capture(m, ss);
+}
+
 static int mic_trigger(struct snd_soc_component *c, struct snd_pcm_substream *ss, int cmd)
 {
 	struct s10_mic *m = mic_from_dev(c->dev);
-	void __iomem *d = m->abox + DMA_BASE;
+	bool is_pb = (ss->stream == SNDRV_PCM_STREAM_PLAYBACK);
+	void __iomem *d = m->abox + (is_pb ? PB_DMA_BASE : DMA_BASE);
+	struct snd_pcm_substream **stream_p = is_pb ? &m->pb_stream : &m->stream;
+	struct hrtimer *timer = is_pb ? &m->pb_timer : &m->timer;
+	ktime_t interval = is_pb ? m->pb_interval : m->interval;
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
-		WRITE_ONCE(m->stream, ss);
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		WRITE_ONCE(*stream_p, ss);
 		writel(readl(d) | BIT(0), d);
-		hrtimer_start(&m->timer, m->interval, HRTIMER_MODE_REL);
+		hrtimer_start(timer, interval, HRTIMER_MODE_REL);
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
 		writel(readl(d) & ~BIT(0), d);
-		WRITE_ONCE(m->stream, NULL);
-		hrtimer_try_to_cancel(&m->timer);
+		WRITE_ONCE(*stream_p, NULL);
+		hrtimer_try_to_cancel(timer);
 		return 0;
 	default:
 		return -EINVAL;
@@ -184,13 +272,19 @@ static int mic_close(struct snd_soc_component *c, struct snd_pcm_substream *ss)
 {
 	struct s10_mic *m = mic_from_dev(c->dev);
 
-	hrtimer_cancel(&m->timer);
+	if (ss->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		hrtimer_cancel(&m->pb_timer);
+	else
+		hrtimer_cancel(&m->timer);
 	return 0;
 }
 
 static snd_pcm_uframes_t mic_pointer(struct snd_soc_component *c, struct snd_pcm_substream *ss)
 {
-	return mic_position(mic_from_dev(c->dev), ss->runtime);
+	struct s10_mic *m = mic_from_dev(c->dev);
+	u32 base = (ss->stream == SNDRV_PCM_STREAM_PLAYBACK) ? PB_DMA_BASE : DMA_BASE;
+
+	return s10_dma_position(m, base, ss->runtime);
 }
 
 static int mic_new(struct snd_soc_component *c, struct snd_soc_pcm_runtime *rtd)
@@ -205,7 +299,12 @@ static const struct snd_soc_component_driver mic_component = {
 	.pcm_new = mic_new, .module_get_upon_open = 1,
 };
 static struct snd_soc_dai_driver mic_dai = {
-	.name = "s10-mic-uaif0", .capture = {
+	.name = "s10-mic-uaif0",
+	.playback = {
+		.stream_name = "S10 Headset Playback", .channels_min = 2, .channels_max = 2,
+		.rates = SNDRV_PCM_RATE_48000, .formats = SNDRV_PCM_FMTBIT_S16_LE,
+	},
+	.capture = {
 		.stream_name = "S10 Mic Capture", .channels_min = 2, .channels_max = 2,
 		.rates = SNDRV_PCM_RATE_48000, .formats = SNDRV_PCM_FMTBIT_S16_LE,
 	},
@@ -216,37 +315,52 @@ static int mic_link_params(struct snd_pcm_substream *ss, struct snd_pcm_hw_param
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(ss);
 	struct s10_mic *m = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *codec = snd_soc_rtd_to_codec(rtd, 0);
+	u32 uaif_bit = (ss->stream == SNDRV_PCM_STREAM_PLAYBACK) ? BIT(0) : BIT(1);
 	u32 val;
-	int ret;
+	int ret = 0;
 
+	mutex_lock(&m->clk_lock);
+	if (m->stream_mask) {
+		writel((readl(m->abox + UAIF_CTL) & ~7) | BIT(2) |
+		       ((m->stream_mask & BIT(SNDRV_PCM_STREAM_PLAYBACK)) ? BIT(0) : 0) |
+		       ((m->stream_mask & BIT(SNDRV_PCM_STREAM_CAPTURE)) ? BIT(1) : 0) |
+		       uaif_bit, m->abox + UAIF_CTL);
+		m->stream_mask |= BIT(ss->stream);
+		mutex_unlock(&m->clk_lock);
+		return 0;
+	}
 	ret = mic_check_clock(m);
 	if (ret)
-		return ret;
+		goto out;
 	/* 589.824 MHz /384 =1.536 MHz, stereo16 at48 kHz. Start clocks before
-	 * asking the codec FLL to lock to BCLK. No capture DMA active yet.
+	 * asking the codec FLL to lock to BCLK. No DMA active yet.
 	 */
 	writel((readl(m->cmu + 0x182c) & ~0x1ff) | 383, m->cmu + 0x182c);
 	ret = readl_poll_timeout(m->cmu + 0x182c, val, !(val & BIT(16)), 1, 1000);
 	if (ret)
-		return ret;
+		goto out;
 	/* GPB0-0 is codec MCLK. I2S0 uses GPB0-1..4, unlike UAIF1's
 	 * GPB1-0..3. See stock exynos9820.dts aud-i2s0-bus.
 	 */
 	writel((readl(m->gpio) & ~0xffff0) | 0x22220, m->gpio);
 	s10_abox_qch_disable_set(m->abox, ABOX_QCH_BCLK_UAIF0);
 	writel((9 << 24) | BIT(23) | BIT(18) | (15 << 12), m->abox + UAIF_FMT);
-	writel((readl(m->abox + UAIF_CTL) & ~7) | BIT(2) | BIT(1), m->abox + UAIF_CTL);
+	writel((readl(m->abox + UAIF_CTL) & ~7) | BIT(2) | uaif_bit, m->abox + UAIF_CTL);
 	ret = snd_soc_component_set_pll(codec->component, MADERA_FLL1_REFCLK,
 				       MADERA_CLK_SRC_AIF1BCLK, 1536000, 49152000);
 	if (ret)
 		goto stop;
 	ret = snd_soc_component_set_sysclk(codec->component, MADERA_CLK_SYSCLK_1,
 					  MADERA_CLK_SRC_FLL1, 49152000, SND_SOC_CLOCK_IN);
-	if (!ret)
-		return 0;
+	if (!ret) {
+		m->stream_mask |= BIT(ss->stream);
+		goto out;
+	}
 	snd_soc_component_set_pll(codec->component, MADERA_FLL1_REFCLK, 0, 0, 0);
 stop:
-	writel(readl(m->abox + UAIF_CTL) & ~BIT(1), m->abox + UAIF_CTL);
+	writel(readl(m->abox + UAIF_CTL) & ~uaif_bit, m->abox + UAIF_CTL);
+out:
+	mutex_unlock(&m->clk_lock);
 	return ret;
 }
 
@@ -255,9 +369,17 @@ static void mic_shutdown(struct snd_pcm_substream *ss)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(ss);
 	struct s10_mic *m = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_component *c = snd_soc_rtd_to_codec(rtd, 0)->component;
+	u32 uaif_bit = (ss->stream == SNDRV_PCM_STREAM_PLAYBACK) ? BIT(0) : BIT(1);
 
-	snd_soc_component_set_pll(c, MADERA_FLL1_REFCLK, 0, 0, 0);
-	writel(readl(m->abox + UAIF_CTL) & ~BIT(1), m->abox + UAIF_CTL);
+	mutex_lock(&m->clk_lock);
+	if (!(m->stream_mask & BIT(ss->stream)))
+		goto out;
+	m->stream_mask &= ~BIT(ss->stream);
+	writel(readl(m->abox + UAIF_CTL) & ~uaif_bit, m->abox + UAIF_CTL);
+	if (!m->stream_mask)
+		snd_soc_component_set_pll(c, MADERA_FLL1_REFCLK, 0, 0, 0);
+out:
+	mutex_unlock(&m->clk_lock);
 }
 static const struct snd_soc_ops mic_link_ops = {
 	.hw_params = mic_link_params, .shutdown = mic_shutdown,
@@ -265,20 +387,98 @@ static const struct snd_soc_ops mic_link_ops = {
 
 static const struct snd_soc_dapm_widget mic_widgets[] = {
 	SND_SOC_DAPM_MIC("DMIC1", NULL), SND_SOC_DAPM_MIC("DMIC2", NULL),
+	SND_SOC_DAPM_HP("Headphone", NULL), SND_SOC_DAPM_MIC("Headset Mic", NULL),
 };
 static const struct snd_soc_dapm_route mic_routes[] = {
 	{ "DMIC1", NULL, "MICBIAS1A" }, { "IN3L", NULL, "DMIC1" },
 	{ "DMIC2", NULL, "MICBIAS1B" }, { "IN4L", NULL, "DMIC2" },
+	{ "Headphone", NULL, "HPOUT2L" }, { "Headphone", NULL, "HPOUT2R" },
+	{ "Headset Mic", NULL, "MICBIAS2A" }, { "IN1L", NULL, "Headset Mic" },
 };
+
+static void s10_mic_jack_sync(struct s10_mic *m)
+{
+	int hp, mic;
+
+	if (!m->edev)
+		return;
+	hp = extcon_get_state(m->edev, EXTCON_JACK_HEADPHONE) > 0;
+	mic = extcon_get_state(m->edev, EXTCON_JACK_MICROPHONE) > 0;
+	snd_soc_jack_report(&m->hp_jack, hp ? SND_JACK_HEADPHONE : 0, SND_JACK_HEADPHONE);
+	snd_soc_jack_report(&m->hs_mic_jack, mic ? SND_JACK_MICROPHONE : 0, SND_JACK_MICROPHONE);
+}
+
+static void s10_mic_jack_work(struct work_struct *work)
+{
+	s10_mic_jack_sync(container_of(work, struct s10_mic, jack_work));
+}
+
+static int s10_mic_extcon_notify(struct notifier_block *nb, unsigned long event, void *data,
+				 bool is_mic)
+{
+	struct s10_mic *m = is_mic ? container_of(nb, struct s10_mic, mic_nb)
+				   : container_of(nb, struct s10_mic, hp_nb);
+
+	schedule_work(&m->jack_work);
+	return NOTIFY_DONE;
+}
+
+static int s10_mic_hp_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	return s10_mic_extcon_notify(nb, event, data, false);
+}
+
+static int s10_mic_mic_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	return s10_mic_extcon_notify(nb, event, data, true);
+}
+
+static void s10_mic_extcon_work(struct work_struct *work)
+{
+	struct s10_mic *m = container_of(to_delayed_work(work), struct s10_mic, extcon_work);
+	struct extcon_dev *edev;
+	int ret;
+
+	edev = extcon_get_extcon_dev("madera-extcon");
+	if (IS_ERR(edev)) {
+		if (PTR_ERR(edev) == -EPROBE_DEFER && m->extcon_retries++ < 100) {
+			schedule_delayed_work(&m->extcon_work, msecs_to_jiffies(50));
+			return;
+		}
+		dev_warn(m->card.dev, "madera-extcon unavailable (%ld); jack reporting disabled\n",
+			 PTR_ERR(edev));
+		return;
+	}
+	m->hp_nb.notifier_call = s10_mic_hp_notify;
+	ret = extcon_register_notifier(edev, EXTCON_JACK_HEADPHONE, &m->hp_nb);
+	if (ret) {
+		dev_warn(m->card.dev, "failed to register headphone extcon notifier: %d\n", ret);
+		return;
+	}
+	m->mic_nb.notifier_call = s10_mic_mic_notify;
+	ret = extcon_register_notifier(edev, EXTCON_JACK_MICROPHONE, &m->mic_nb);
+	if (ret) {
+		extcon_unregister_notifier(edev, EXTCON_JACK_HEADPHONE, &m->hp_nb);
+		dev_warn(m->card.dev, "failed to register mic extcon notifier: %d\n", ret);
+		return;
+	}
+	m->edev = edev;
+	s10_mic_jack_sync(m);
+	dev_info(m->card.dev, "attached madera-extcon jack detection\n");
+}
 
 static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct s10_mic *m = mic_from_dev(dev);
 
-	return sysfs_emit(buf, "WDMA1_CTL=%#x STATUS=%#x STR=%#x END=%#x PERIOD=%#x POINT=%#x UAIF0_CTL=%#x FMT=%#x STATUS=%#x DIV=%#x ROUTE1=%#x SPUM0=%#x BANK=%#x PIN=%#x\n",
+	return sysfs_emit(buf, "WDMA1_CTL=%#x STATUS=%#x STR=%#x END=%#x PERIOD=%#x POINT=%#x RDMA1_CTL=%#x RDMA1_ST=%#x SPUS_C0=%#x SPUS_C1=%#x SBANK1=%#x SBANK_MIXP=%#x ROUTE0=%#x UAIF0_CTL=%#x FMT=%#x STATUS=%#x DIV=%#x ROUTE1=%#x SPUM0=%#x BANK=%#x PIN=%#x\n",
 		readl(m->abox + DMA_BASE), readl(m->abox + DMA_BASE + DMA_STATUS),
 		readl(m->abox + DMA_BASE + 8), readl(m->abox + DMA_BASE + 12),
 		readl(m->abox + DMA_BASE + 16), readl(m->abox + DMA_BASE + 20),
+		readl(m->abox + PB_DMA_BASE), readl(m->abox + PB_DMA_BASE + DMA_STATUS),
+		readl(m->abox + ABOX_SPUS_CTRL0), readl(m->abox + ABOX_SPUS_CTRL1),
+		readl(m->abox + ABOX_SPUS_SBANK_RDMA1), readl(m->abox + ABOX_SPUS_SBANK_MIXP),
+		readl(m->abox + ABOX_ROUTE_CTRL0),
 		readl(m->abox + UAIF_CTL), readl(m->abox + UAIF_FMT), readl(m->abox + 0x50c),
 		readl(m->cmu + 0x182c), readl(m->abox + 0x44), readl(m->abox + 0x300),
 		readl(m->abox + 0x328), readl(m->gpio));
@@ -305,6 +505,16 @@ static struct attribute *mic_attrs[] = {
 	&dev_attr_regs.attr, &dev_attr_pads.attr, NULL,
 };
 ATTRIBUTE_GROUPS(mic);
+
+static struct snd_soc_jack_pin s10_hp_pin = {
+	.pin = "Headphone",
+	.mask = SND_JACK_HEADPHONE,
+};
+
+static struct snd_soc_jack_pin s10_hs_mic_pin = {
+	.pin = "Headset Mic",
+	.mask = SND_JACK_MICROPHONE,
+};
 
 static int mic_link_init(struct snd_soc_pcm_runtime *rtd)
 {
@@ -341,7 +551,29 @@ static int mic_link_init(struct snd_soc_pcm_runtime *rtd)
 		MADERA_IN4_DMIC_SUP_MASK, 1 << MADERA_IN4_DMIC_SUP_SHIFT);
 	if (ret < 0)
 		return ret;
-	return 0;
+	if (!m->want_extcon)
+		return 0;
+	ret = snd_soc_card_jack_new_pins(rtd->card, "Headphone", SND_JACK_HEADPHONE,
+					 &m->hp_jack, &s10_hp_pin, 1);
+	if (ret)
+		return ret;
+	return snd_soc_card_jack_new_pins(rtd->card, "Headset Mic", SND_JACK_MICROPHONE,
+					  &m->hs_mic_jack, &s10_hs_mic_pin, 1);
+}
+
+static bool s10_has_madera_accdet(void)
+{
+	struct device_node *codec, *accdet;
+	bool found;
+
+	codec = of_find_compatible_node(NULL, NULL, "cirrus,cs47l93");
+	if (!codec)
+		return false;
+	accdet = of_get_child_by_name(codec, "cirrus,accdet");
+	found = accdet != NULL;
+	of_node_put(accdet);
+	of_node_put(codec);
+	return found;
 }
 
 static int mic_probe(struct platform_device *pdev)
@@ -368,6 +600,10 @@ static int mic_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	m->pmu = pmu;
 	m->card.dev = dev;
+	mutex_init(&m->clk_lock);
+	INIT_WORK(&m->jack_work, s10_mic_jack_work);
+	INIT_DELAYED_WORK(&m->extcon_work, s10_mic_extcon_work);
+	m->want_extcon = IS_ENABLED(CONFIG_EXTCON_MADERA) && s10_has_madera_accdet();
 	m->abox = devm_ioremap(dev, 0x18c50000, 0x10000);
 	m->cmu = devm_ioremap(dev, 0x18c00000, 0x8000);
 	m->gpio = devm_ioremap(dev, 0x18c60000, 0x20);
@@ -375,10 +611,15 @@ static int mic_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	writel(readl(m->abox + DMA_BASE) & ~BIT(0), m->abox + DMA_BASE);
 	readl_poll_timeout(m->abox + DMA_BASE + DMA_STATUS, st, !(st & BIT(31)), 100, 20000);
-	if (readl(m->abox + 4) != 0x02000100 || readl(m->abox + DMA_BASE + DMA_STATUS) & BIT(31))
-		return dev_err_probe(dev, -EBUSY, "capture prerequisites: version=%#x pll=%#x audif=%#x wdma1=%#x\n",
+	writel(readl(m->abox + PB_DMA_BASE) & ~BIT(0), m->abox + PB_DMA_BASE);
+	readl_poll_timeout(m->abox + PB_DMA_BASE + DMA_STATUS, st, !(st & BIT(31)), 100, 20000);
+	if (readl(m->abox + 4) != 0x02000100 ||
+	    (readl(m->abox + DMA_BASE + DMA_STATUS) & BIT(31)) ||
+	    (readl(m->abox + PB_DMA_BASE + DMA_STATUS) & BIT(31)))
+		return dev_err_probe(dev, -EBUSY, "audio prerequisites: version=%#x pll=%#x audif=%#x wdma1=%#x rdma1=%#x\n",
 			readl(m->abox + 4), readl(m->cmu + 0x120), readl(m->cmu + 0x1800),
-			readl(m->abox + DMA_BASE + DMA_STATUS));
+			readl(m->abox + DMA_BASE + DMA_STATUS),
+			readl(m->abox + PB_DMA_BASE + DMA_STATUS));
 	ret = mic_check_clock(m);
 	if (ret)
 		return dev_err_probe(dev, ret, "AUD clocks missing; fresh boot required\n");
@@ -390,7 +631,13 @@ static int mic_probe(struct platform_device *pdev)
 	m->old_route = readl(m->abox + 0x44);
 	m->old_chain = readl(m->abox + 0x300);
 	m->old_bank = readl(m->abox + 0x328);
+	m->old_route0 = readl(m->abox + ABOX_ROUTE_CTRL0);
+	m->old_spus_ctrl0 = readl(m->abox + ABOX_SPUS_CTRL0);
+	m->old_spus_ctrl1 = readl(m->abox + ABOX_SPUS_CTRL1);
+	m->old_spus_sbank1 = readl(m->abox + ABOX_SPUS_SBANK_RDMA1);
+	m->old_spus_sbank_mixp = readl(m->abox + ABOX_SPUS_SBANK_MIXP);
 	hrtimer_setup(&m->timer, mic_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&m->pb_timer, pb_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	platform_set_drvdata(pdev, &m->card);
 	ret = devm_snd_soc_register_component(dev, &mic_component, &mic_dai, 1);
 	if (ret)
@@ -400,12 +647,11 @@ static int mic_probe(struct platform_device *pdev)
 	m->platform.name = dev_name(dev);
 	m->codec.name = "cs47l92-codec";
 	m->codec.dai_name = "cs47l92-aif1";
-	m->link.name = "S10 Microphones";
-	m->link.stream_name = "S10 Microphones";
+	m->link.name = "S10 Codec";
+	m->link.stream_name = "S10 Codec";
 	m->link.cpus = &m->cpu; m->link.num_cpus = 1;
 	m->link.platforms = &m->platform; m->link.num_platforms = 1;
 	m->link.codecs = &m->codec; m->link.num_codecs = 1;
-	m->link.capture_only = 1;
 	m->link.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_CBC_CFC;
 	m->link.ops = &mic_link_ops;
 	m->link.init = mic_link_init;
@@ -417,8 +663,11 @@ static int mic_probe(struct platform_device *pdev)
 	snd_soc_card_set_drvdata(&m->card, m);
 	ret = devm_snd_soc_register_card(dev, &m->card);
 	if (ret)
-		return dev_err_probe(dev, ret, "microphone card registration failed\n");
-	dev_info(dev, "capture test card: CS47L93 -> UAIF0 -> NSRC0 -> WDMA1\n");
+		return dev_err_probe(dev, ret, "codec card registration failed\n");
+	if (m->want_extcon)
+		schedule_delayed_work(&m->extcon_work, 0);
+	dev_info(dev, "codec card registered: CS47L93 <-> UAIF0 <-> WDMA1/RDMA1%s\n",
+		 m->want_extcon ? " (jack extcon pending)" : "");
 	return 0;
 }
 
@@ -427,15 +676,32 @@ static void mic_remove(struct platform_device *pdev)
 	struct s10_mic *m = mic_from_dev(&pdev->dev);
 	int i;
 
+	cancel_delayed_work_sync(&m->extcon_work);
+	if (m->edev) {
+		extcon_unregister_notifier(m->edev, EXTCON_JACK_HEADPHONE, &m->hp_nb);
+		extcon_unregister_notifier(m->edev, EXTCON_JACK_MICROPHONE, &m->mic_nb);
+		m->edev = NULL;
+	}
+	cancel_work_sync(&m->jack_work);
 	hrtimer_cancel(&m->timer);
+	hrtimer_cancel(&m->pb_timer);
 	writel(readl(m->abox + DMA_BASE) & ~BIT(0), m->abox + DMA_BASE);
-	writel(readl(m->abox + UAIF_CTL) & ~BIT(1), m->abox + UAIF_CTL);
+	writel(readl(m->abox + PB_DMA_BASE) & ~BIT(0), m->abox + PB_DMA_BASE);
+	writel(readl(m->abox + UAIF_CTL) & ~(BIT(0) | BIT(1)), m->abox + UAIF_CTL);
 	writel((readl(m->gpio) & ~0xffff0) | (m->old_pin & 0xffff0), m->gpio);
 	writel(m->old_div, m->cmu + 0x182c);
 	writel((readl(m->abox + 0x44) & ~0xf) | (m->old_route & 0xf), m->abox + 0x44);
 	writel((readl(m->abox + 0x300) & ~(BIT(4) | BIT(7))) |
 	       (m->old_chain & (BIT(4) | BIT(7))), m->abox + 0x300);
 	writel(m->old_bank, m->abox + 0x328);
+	writel((readl(m->abox + ABOX_ROUTE_CTRL0) & ~0xf) | (m->old_route0 & 0xf),
+	       m->abox + ABOX_ROUTE_CTRL0);
+	writel((readl(m->abox + ABOX_SPUS_CTRL0) & ~GENMASK(9, 5)) |
+	       (m->old_spus_ctrl0 & GENMASK(9, 5)), m->abox + ABOX_SPUS_CTRL0);
+	writel((readl(m->abox + ABOX_SPUS_CTRL1) & ~GENMASK(4, 0)) |
+	       (m->old_spus_ctrl1 & GENMASK(4, 0)), m->abox + ABOX_SPUS_CTRL1);
+	writel(m->old_spus_sbank1, m->abox + ABOX_SPUS_SBANK_RDMA1);
+	writel(m->old_spus_sbank_mixp, m->abox + ABOX_SPUS_SBANK_MIXP);
 	if (!m->codec_component)
 		return;
 	for (i = 0; i < 4; i++)
