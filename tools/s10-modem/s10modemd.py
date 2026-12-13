@@ -569,6 +569,13 @@ class AT:
     CLCK_SIM_FACILITIES = ('SC', 'FD', 'PN', 'PU', 'PF', 'PC')
     CLCK_ALL_FACILITIES = CLCK_SIM_FACILITIES + ('AO', 'OI', 'OX', 'AI', 'IR', 'AB', 'AG', 'AC')
 
+    @staticmethod
+    def _parse_int(s):
+        try:
+            return int(s.strip())
+        except ValueError:
+            return None
+
     def _handle_clck(self, args):
         parts = [p.strip() for p in args.split(',')]
         if len(parts) < 2:
@@ -622,6 +629,8 @@ class AT:
                          '+CGDCONT': '+CGDCONT: (1-1),"IP",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV6",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV4V6",,,(0-2),(0-4)',
                          '+WS46': '+WS46: (12,22,25,28,29,30,31)',
                          '+CLCK': '+CLCK: (' + ','.join('"%s"' % f for f in self.CLCK_ALL_FACILITIES) + ')',
+                         '+CGACT': '+CGACT: (0,1)',
+                         '+CGPADDR': '+CGPADDR: (1)',
                          '+CGATT': '+CGATT: (0,1)'}
                 if c[:-2] in tests: return self.lines([tests[c[:-2]]])
                 return self.err()
@@ -685,8 +694,9 @@ class AT:
                 return self.lines(['+COPS: ' + ','.join('(%d,"%s","%s","%s",%d)' % (st, p, p, p, act) for st, p, act in lst) + ',,(0-4),(0-2)'])
             if c.startswith('+CGDCONT='):
                 a = line[line.index('=') + 1:].split(',')
-                if int(a[0]) != 1: return self.err(4)  # one rmnet data channel
-                self.pdp[int(a[0])] = a[1:]; return self.ok()
+                cid = self._parse_int(a[0])
+                if cid != 1: return self.err(4)  # one rmnet data channel
+                self.pdp[cid] = a[1:]; return self.ok()
             if c == '+CGDCONT?':
                 return self.lines(['+CGDCONT: %d,%s' % (k, ','.join(v)) for k, v in sorted(self.pdp.items())] or [])
             if c == '+CGATT?': return self.lines(['+CGATT: %d' % (1 if m.ps_attached else 0)])
@@ -695,13 +705,21 @@ class AT:
                 m.ps_attach(c[7:8] == '1'); return self.ok()
             if c == '+CGACT?':
                 return self.lines(['+CGACT: %d,%d' % (cid, 1 if m.pdp.get(cid, {}).get('status') == 1 else 0) for cid in sorted(self.pdp)])
-            if c.startswith('+CGACT='):          # UNTESTED
-                a = c[7:].split(',')
-                if not m.sim_present: return self.err(10)
-                cids = [int(x) for x in a[1:]] or sorted(self.pdp)
-                if any(cid != 1 for cid in cids): return self.err(4)
+            if c.startswith('+CGACT='):
+                a = [p.strip() for p in c[7:].split(',')]
+                state = a[0]
+                if state not in ('0', '1'):
+                    return self.err(4)
+                if not m.sim_present:
+                    return self.err(10)
+                if len(a) > 1 and any(x != '' for x in a[1:]):
+                    cids = [self._parse_int(x) for x in a[1:] if x != '']
+                else:
+                    cids = sorted(self.pdp)
+                if not cids or any(cid != 1 for cid in cids):
+                    return self.err(4)
                 for cid in cids:
-                    if a[0] == '1':
+                    if state == '1':
                         ctx = self.pdp.get(cid) or ['', '']
                         ptype = m.PDP_TYPE.get(ctx[0].strip('"').upper(), 2)
                         apn = ctx[1].strip('"') if len(ctx) > 1 else ''
@@ -716,12 +734,20 @@ class AT:
                         if not m.wait_pdp_down(cid): return self.err(30)
                         m.pdp.pop(cid, None)
                 return self.ok()
-            if c.startswith('+CGPADDR'):         # UNTESTED
-                cid = int(c.split('=')[1]) if '=' in c else 1
-                ip = m.pdp.get(cid, {}).get('ip')
+            if c.startswith('+CGPADDR'):
+                if '=' in c:
+                    cid = self._parse_int(c.split('=', 1)[1])
+                    if cid != 1:
+                        return self.err(4)
+                else:
+                    cid = 1
+                d = m.pdp.get(cid, {})
+                ip = d.get('ip') if d.get('status') == 1 else None
                 return self.lines(['+CGPADDR: %d,"%s"' % (cid, ip)] if ip else [])
             if c.startswith('+S10IPCFG='):
-                cid = int(c.split('=', 1)[1])
+                cid = self._parse_int(c.split('=', 1)[1])
+                if cid is None:
+                    return self.err(4)
                 d = m.pdp.get(cid, {})
                 if d.get('status') != 1: return self.err(30)
                 result = []
@@ -735,10 +761,15 @@ class AT:
                     result.append('+S10IPCFG: 6,%s,64,,%s,%s,%d' %
                                   (d['ip6'], dns[0], dns[1], d.get('mtu6') or 1500))
                 return self.lines(result) if result else self.err(30)
-            if c.startswith('+CGCONTRDP'):       # UNTESTED
-                cid = int(c.split('=')[1]) if '=' in c else 1
+            if c.startswith('+CGCONTRDP'):
+                if '=' in c:
+                    cid = self._parse_int(c.split('=', 1)[1])
+                    if cid is None:
+                        return self.err(4)
+                else:
+                    cid = 1
                 d = m.pdp.get(cid, {})
-                if not d.get('ip'): return self.err(30)
+                if d.get('status') != 1 or not d.get('ip'): return self.err(30)
                 apn = self.pdp.get(cid, ['', ''])[1].strip('"') if cid in self.pdp else ''
                 is_v6 = bool(d.get('ip6')) and not d.get('flags', 0) & 1
                 dns = d.get('dns6' if is_v6 else 'dns', []) + ['', '']
@@ -753,7 +784,7 @@ class AT:
                     self.cscs = cs
                     return self.ok()
                 return self.err(4)
-            if c.startswith(('+CLIP=', '+CRC=', '+CR=', '+CGATT=', '+CLIR=', '+CMER=')):
+            if c.startswith(('+CLIP=', '+CRC=', '+CR=', '+CLIR=', '+CMER=')):
                 return self.ok()
             if c == '+CGSMS?': return self.lines(['+CGSMS: 3'])
             return self.err()
