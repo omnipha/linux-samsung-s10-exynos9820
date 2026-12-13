@@ -881,3 +881,43 @@ Booted via `pmos-mb007.conf` on `2026-12-06`:
   active (`15` IIO devices including `ssp-bcm477x-*`), `s5k2l4-capture.service`
   exited `0`, `mmcli -L` reports `[Samsung] SM-G975F`, `/dev/watchdog0` active
   (`60 s`), `/sys/fs/pstore/` empty, `tainted == 4100`.
+
+---
+
+## 14. SCO-over-HCI DT Routing on Linux 7.3.8 (`fix/7.3-bt-sco-hci-routing`, `7.3.8-g645d36d44f5b`)
+
+### 14.1 Root cause
+`arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts` (`&serial1/bluetooth`)
+omitted `brcm,bt-pcm-int-params`, leaving `BCM4375B1` at its reset default
+(`SCO_Routing=0`, external PCM pins — unconnected on `beyond2lte`, which has
+no ABOX PCM link). Querying `Read_SCO_PCM_Int_Param` (`hcitool cmd 0x3f 0x001d`)
+returned `00 01 00 00 00`, whereas writing `01 02 00 01 01` (`Write_SCO_PCM_Int_Param`
+`0x3f 0x001c`) sets `SCO_Routing=1` (HCI transport) and persists across
+`HCI_Reset` (`0x03 0x0003`).
+
+### 14.2 Change
+- `arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`: added
+  `brcm,bt-pcm-int-params = [01 02 00 01 01];` (per
+  `Documentation/devicetree/bindings/net/bluetooth/brcm,bluetooth.yaml` and
+  `arch/arm64/boot/dts/nvidia/tegra210-smaug.dts`) under `&serial1/bluetooth`
+  (commit `645d36d44f5b5`).
+
+### 14.3 Measured cold-boot verification on `mb007` (`7.3.8-g645d36d44f5b`)
+- **Live DT property**:
+  `hexdump -C /sys/firmware/devicetree/base/soc@0/usi@108400c0/serial@10840000/bluetooth/brcm,bt-pcm-int-params`
+  returns `01 02 00 01 01`.
+- **Automatic post-boot controller routing**:
+  `sudo hcitool cmd 0x3f 0x001d` (`Read_SCO_PCM_Int_Param`) returns
+  `01 1D FC 00 01 02 00 01 01` (`SCO_Routing=1` HCI transport) automatically
+  after cold boot without manual HCI commands.
+- **Health & unit suites**:
+  - `sudo /usr/local/sbin/s10-bt-health --json`: `status=healthy`,
+    `powered=true`, `pairable=true`, `address_type=public`,
+    `bdaddr_class=valid-unicast-global`, `matches_target=yes`,
+    `powered_flips=0`, `exit_code=0`.
+  - `make -C tools/s10-bt test`: `68/68` tests passed (`19` setup, `17`
+    pairing, `9` retry, `23` health).
+- **System health**: `systemctl is-system-running == running` (`0` failed units),
+  `dmesg -l err,crit,alert,emerg` empty, `debian-s10-boot-health-gate`
+  `effective_default=debian-s10.conf` (`last_result=healthy`). Live A2DP/HFP
+  audio still awaits a physical Bluetooth peripheral.
