@@ -150,9 +150,32 @@ static int s10_ois_poll_zero(struct s10_ois_mcu *mcu, u16 reg,
 	return -ETIMEDOUT;
 }
 
+static int s10_ois_set_aperture_hw(struct s10_ois_mcu *mcu, u8 val)
+{
+	int ret;
+
+	ret = s10_ois_poll_zero(mcu, OIS_REG_APERTURE_CMD, 5, 10);
+	if (ret)
+		return ret;
+	ret = s10_ois_write8(mcu, OIS_REG_APERTURE_VAL, val);
+	if (ret)
+		return ret;
+	ret = s10_ois_write8(mcu, OIS_REG_APERTURE_CMD, OIS_APERTURE_CMD_SET);
+	if (ret)
+		return ret;
+	ret = s10_ois_poll_zero(mcu, OIS_REG_APERTURE_CMD, 5, 10);
+	if (ret)
+		return ret;
+
+	msleep(OIS_APERTURE_SETTLE_MS);
+	WRITE_ONCE(mcu->aperture_val, val);
+	return 0;
+}
+
 static int s10_ois_power_on(struct device *dev)
 {
 	struct s10_ois_mcu *mcu = dev_get_drvdata(dev);
+	u8 aperture;
 	int ret;
 
 	gpiod_set_value_cansleep(mcu->boot0_gpio, 0);
@@ -183,6 +206,20 @@ static int s10_ois_power_on(struct device *dev)
 
 	gpiod_set_value_cansleep(mcu->reset_gpio, 1);
 	usleep_range(OIS_RESET_SETTLE_US, OIS_RESET_SETTLE_US + 2000);
+
+	/*
+	 * Resetting the STM32 MCU parks the dual-aperture blade at f/2.4;
+	 * re-apply the configured aperture on runtime resume so hardware and
+	 * sysfs stay in sync across autosuspend cycles.
+	 */
+	aperture = READ_ONCE(mcu->aperture_val);
+	if (aperture) {
+		ret = s10_ois_set_aperture_hw(mcu, aperture);
+		if (ret) {
+			dev_warn(dev, "aperture restore failed: %d\n", ret);
+			WRITE_ONCE(mcu->aperture_val, 0);
+		}
+	}
 	return 0;
 
 err_vddd:
@@ -239,28 +276,6 @@ static int s10_ois_read_versions(struct s10_ois_mcu *mcu)
 
 	s10_ois_sanitize_tag(mcu->hw_ver, hw, true);
 	s10_ois_sanitize_tag(mcu->fw_ver, fw, false);
-	return 0;
-}
-
-static int s10_ois_set_aperture_hw(struct s10_ois_mcu *mcu, u8 val)
-{
-	int ret;
-
-	ret = s10_ois_poll_zero(mcu, OIS_REG_APERTURE_CMD, 5, 10);
-	if (ret)
-		return ret;
-	ret = s10_ois_write8(mcu, OIS_REG_APERTURE_VAL, val);
-	if (ret)
-		return ret;
-	ret = s10_ois_write8(mcu, OIS_REG_APERTURE_CMD, OIS_APERTURE_CMD_SET);
-	if (ret)
-		return ret;
-	ret = s10_ois_poll_zero(mcu, OIS_REG_APERTURE_CMD, 5, 10);
-	if (ret)
-		return ret;
-
-	msleep(OIS_APERTURE_SETTLE_MS);
-	mcu->aperture_val = val;
 	return 0;
 }
 
@@ -381,11 +396,13 @@ static ssize_t aperture_show(struct device *dev,
 {
 	struct s10_ois_mcu *mcu = dev_get_drvdata(dev);
 	const char *str = "unknown";
+	u8 val;
 
 	mutex_lock(&mcu->lock);
-	if (mcu->aperture_val == OIS_APERTURE_F1_5)
+	val = READ_ONCE(mcu->aperture_val);
+	if (val == OIS_APERTURE_F1_5)
 		str = "1.5";
-	else if (mcu->aperture_val == OIS_APERTURE_F2_4)
+	else if (val == OIS_APERTURE_F2_4)
 		str = "2.4";
 	mutex_unlock(&mcu->lock);
 
@@ -612,6 +629,11 @@ static int s10_ois_probe(struct i2c_client *client)
 		s10_ois_power_off(dev);
 		return dev_err_probe(dev, ret, "MCU version read failed\n");
 	}
+
+	/* Default rear main camera to f/1.5 wide-open instead of f/2.4. */
+	ret = s10_ois_set_aperture_hw(mcu, OIS_APERTURE_F1_5);
+	if (ret)
+		dev_warn(dev, "default f/1.5 aperture init failed: %d\n", ret);
 
 	pm_runtime_set_active(dev);
 	pm_runtime_get_noresume(dev);
