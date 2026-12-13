@@ -53,6 +53,9 @@ struct s10_mic {
 	struct snd_soc_jack hp_jack, hs_mic_jack;
 	struct notifier_block hp_nb, mic_nb;
 	struct work_struct jack_work;
+	struct delayed_work extcon_work;
+	unsigned int extcon_retries;
+	bool want_extcon;
 	struct mutex clk_lock;
 	unsigned int stream_mask;
 	u32 old_codec_gpio[4];
@@ -425,6 +428,40 @@ static int s10_mic_mic_notify(struct notifier_block *nb, unsigned long event, vo
 	return s10_mic_extcon_notify(nb, event, data, true);
 }
 
+static void s10_mic_extcon_work(struct work_struct *work)
+{
+	struct s10_mic *m = container_of(to_delayed_work(work), struct s10_mic, extcon_work);
+	struct extcon_dev *edev;
+	int ret;
+
+	edev = extcon_get_extcon_dev("madera-extcon");
+	if (IS_ERR(edev)) {
+		if (PTR_ERR(edev) == -EPROBE_DEFER && m->extcon_retries++ < 100) {
+			schedule_delayed_work(&m->extcon_work, msecs_to_jiffies(50));
+			return;
+		}
+		dev_warn(m->card.dev, "madera-extcon unavailable (%ld); jack reporting disabled\n",
+			 PTR_ERR(edev));
+		return;
+	}
+	m->hp_nb.notifier_call = s10_mic_hp_notify;
+	ret = extcon_register_notifier(edev, EXTCON_JACK_HEADPHONE, &m->hp_nb);
+	if (ret) {
+		dev_warn(m->card.dev, "failed to register headphone extcon notifier: %d\n", ret);
+		return;
+	}
+	m->mic_nb.notifier_call = s10_mic_mic_notify;
+	ret = extcon_register_notifier(edev, EXTCON_JACK_MICROPHONE, &m->mic_nb);
+	if (ret) {
+		extcon_unregister_notifier(edev, EXTCON_JACK_HEADPHONE, &m->hp_nb);
+		dev_warn(m->card.dev, "failed to register mic extcon notifier: %d\n", ret);
+		return;
+	}
+	m->edev = edev;
+	s10_mic_jack_sync(m);
+	dev_info(m->card.dev, "attached madera-extcon jack detection\n");
+}
+
 static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct s10_mic *m = mic_from_dev(dev);
@@ -508,28 +545,14 @@ static int mic_link_init(struct snd_soc_pcm_runtime *rtd)
 		MADERA_IN4_DMIC_SUP_MASK, 1 << MADERA_IN4_DMIC_SUP_SHIFT);
 	if (ret < 0)
 		return ret;
-	if (!m->edev)
+	if (!m->want_extcon)
 		return 0;
 	ret = snd_soc_card_jack_new_pins(rtd->card, "Headphone", SND_JACK_HEADPHONE,
 					 &m->hp_jack, &s10_hp_pin, 1);
 	if (ret)
 		return ret;
-	ret = snd_soc_card_jack_new_pins(rtd->card, "Headset Mic", SND_JACK_MICROPHONE,
-					 &m->hs_mic_jack, &s10_hs_mic_pin, 1);
-	if (ret)
-		return ret;
-	m->hp_nb.notifier_call = s10_mic_hp_notify;
-	ret = devm_extcon_register_notifier(rtd->card->dev, m->edev, EXTCON_JACK_HEADPHONE,
-					    &m->hp_nb);
-	if (ret)
-		return ret;
-	m->mic_nb.notifier_call = s10_mic_mic_notify;
-	ret = devm_extcon_register_notifier(rtd->card->dev, m->edev, EXTCON_JACK_MICROPHONE,
-					    &m->mic_nb);
-	if (ret)
-		return ret;
-	s10_mic_jack_sync(m);
-	return 0;
+	return snd_soc_card_jack_new_pins(rtd->card, "Headset Mic", SND_JACK_MICROPHONE,
+					  &m->hs_mic_jack, &s10_hs_mic_pin, 1);
 }
 
 static bool s10_has_madera_accdet(void)
@@ -573,12 +596,8 @@ static int mic_probe(struct platform_device *pdev)
 	m->card.dev = dev;
 	mutex_init(&m->clk_lock);
 	INIT_WORK(&m->jack_work, s10_mic_jack_work);
-	if (IS_ENABLED(CONFIG_EXTCON_MADERA) && s10_has_madera_accdet()) {
-		m->edev = extcon_get_extcon_dev("madera-extcon");
-		if (IS_ERR(m->edev))
-			return dev_err_probe(dev, PTR_ERR(m->edev),
-					     "waiting for madera-extcon\n");
-	}
+	INIT_DELAYED_WORK(&m->extcon_work, s10_mic_extcon_work);
+	m->want_extcon = IS_ENABLED(CONFIG_EXTCON_MADERA) && s10_has_madera_accdet();
 	m->abox = devm_ioremap(dev, 0x18c50000, 0x10000);
 	m->cmu = devm_ioremap(dev, 0x18c00000, 0x8000);
 	m->gpio = devm_ioremap(dev, 0x18c60000, 0x20);
@@ -638,8 +657,10 @@ static int mic_probe(struct platform_device *pdev)
 	ret = devm_snd_soc_register_card(dev, &m->card);
 	if (ret)
 		return dev_err_probe(dev, ret, "codec card registration failed\n");
+	if (m->want_extcon)
+		schedule_delayed_work(&m->extcon_work, 0);
 	dev_info(dev, "codec card registered: CS47L93 <-> UAIF0 <-> WDMA1/RDMA1%s\n",
-		 m->edev ? " (jack extcon)" : "");
+		 m->want_extcon ? " (jack extcon pending)" : "");
 	return 0;
 }
 
@@ -648,6 +669,12 @@ static void mic_remove(struct platform_device *pdev)
 	struct s10_mic *m = mic_from_dev(&pdev->dev);
 	int i;
 
+	cancel_delayed_work_sync(&m->extcon_work);
+	if (m->edev) {
+		extcon_unregister_notifier(m->edev, EXTCON_JACK_HEADPHONE, &m->hp_nb);
+		extcon_unregister_notifier(m->edev, EXTCON_JACK_MICROPHONE, &m->mic_nb);
+		m->edev = NULL;
+	}
 	cancel_work_sync(&m->jack_work);
 	hrtimer_cancel(&m->timer);
 	hrtimer_cancel(&m->pb_timer);
