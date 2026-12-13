@@ -10,43 +10,44 @@
 ![Status](https://img.shields.io/badge/status-experimental-orange)
 ![Dev](https://img.shields.io/badge/developed%20on-the%20phone-brightgreen)
 
-[📱 Devices](#-devices) · [🧭 Why](#-why-this-repo) · [🤖 On the phone](#-developed-on-the-phone) · [🚀 Try it](#-try-it) · [🤝 Contribute](#-contribute)
+[📱 Devices](#-devices) · [🧭 What this is](#-what-this-is) · [🤖 On the phone](#-developed-on-the-phone) · [🚀 Try it](#-try-it) · [🤝 Join in](#-join-in)
 
 </div>
 
 ---
 
-## 🧭 Why this repo
+## 🧭 What this is
 
-You have a Galaxy S10 and want real Linux on it, not Android with a chroot. This is the kernel tree for that: **Linux 7.3.8 with Exynos 9820 support**, one device tree per phone, booting a postmarketOS-based system with Phosh.
+A kernel tree that boots real Linux on the Exynos Galaxy S10 family: **Linux 7.3.8 with Exynos 9820 support**, one device tree per phone. It is not upstream Linux support yet. That is the goal. The previous Linux 7.2-rc2 baseline stays on branch `main-7.2` for rollback.
 
-- 🧬 **One kernel per SoC.** The Exynos 9820 code lives once in the shared tree. Each phone only adds its own device tree and wiring. Most of the work carries over from phone to phone.
+The kernel does not lock you into an operating system. **We run Debian on the phones**, with our own interface: [deck](https://github.com/omnipha/deck) (shell), [keel](https://github.com/omnipha/keel) (Wayland compositor) and [rudder](https://github.com/omnipha/rudder) (on-screen keyboard). That is our choice, not a requirement. Boot whatever you like on top of this kernel.
+
+- 🧬 **One kernel per SoC.** The Exynos 9820 code lives once in the shared tree. Each phone only adds its own device tree and wiring, so most work carries over from phone to phone.
 - 🔬 **Honest status.** Every result names the phone, the kernel build and the evidence. Nothing is claimed that was not measured.
 - 📦 **Source, not an installer.** You get a buildable kernel, prebuilt [releases](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases) and the notes to run them. There is no one-click image yet.
 
-The kernel is not upstream Linux support yet. That is the goal. The previous Linux 7.2-rc2 baseline stays on branch `main-7.2` for rollback.
-
 ## 📱 Devices
 
-| | Device | Model | Codename | Status | Details |
-|---|---|---|---|---|---|
-| 🟢 | **Galaxy S10+** | SM-G975F | `beyond2lte` | Boots, wide hardware support | [S10+ status](Documentation/beyond2lte/STATUS.md) |
-| 🟢 | **Galaxy S10** | SM-G973F | `beyond1lte` | Boots, Wi-Fi, Bluetooth, audio, touch measured | [S10 status](Documentation/beyond1lte/STATUS.md) |
-| ⚪ | Galaxy S10e | SM-G970F | `beyond0lte` | Not supported yet | |
-| ⚪ | Galaxy S10 5G | SM-G977B | `beyondx` | Not supported yet | |
+| | Device | Model | SoC | Codename | Status | Details |
+|---|---|---|---|---|---|---|
+| 🟢 | **Galaxy S10+** | SM-G975F | Exynos 9820 | `beyond2lte` | Boots, wide hardware support | [S10+ status](Documentation/beyond2lte/STATUS.md) |
+| 🟢 | **Galaxy S10** | SM-G973F | Exynos 9820 | `beyond1lte` | Boots, Wi-Fi, Bluetooth, audio, touch measured | [S10 status](Documentation/beyond1lte/STATUS.md) |
+| ⚪ | Galaxy S10e | SM-G970F | Exynos 9820 | `beyond0lte` | Not supported yet | |
+| ⚪ | Galaxy S10 5G | SM-G977B | Exynos 9820 | `beyondx` | Not supported yet | |
+| ⚪ | **Galaxy Note 10** | SM-N970F | Exynos 9825 | `d1` | Planned. Same family as the 9820, no device tree yet | |
 
 Snapdragon variants and the S10 Lite use different silicon and are out of scope.
 
-A new phone on the same SoC mostly needs a device tree, not a new kernel. Got an S10e or S10 5G? [Open an issue](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues) and help us test.
+A new phone on the same silicon mostly needs a device tree, not a new kernel. The Note 10 is the next one: its Exynos 9825 is a close relative of the 9820. Got an S10e, S10 5G or Note 10? [Open an issue](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues) and help us test.
 
 ## ✅ What works
 
-Measured on one unit per model, postmarketOS-based system, custom boot setup. Exact kernels, numbers and limits are in the per-device status pages. Results do not transfer between models.
+Measured on one unit per model, Debian system, custom boot setup. Exact kernels, numbers and limits are in the per-device status pages. Results do not transfer between models.
 
 | | Area | S10+ (`beyond2lte`) | S10 (`beyond1lte`) |
 |---|---|---|---|
 | 🥾 | Boot, storage | ✅ | ✅ |
-| 🖥️ | Display, touch, Phosh | ✅ | ✅ with rotation sync |
+| 🖥️ | Display, touch, interface | ✅ | ✅ with rotation sync |
 | 📶 | Wi-Fi (BCM4375) | ✅ | ✅ with stall watchdog |
 | 🔵 | Bluetooth | ✅ powers on, discovers | ✅ `hci0`, firmware loading at boot |
 | 🔊 | Audio | ✅ capture, tone | ✅ audible playback, mic capture |
@@ -60,7 +61,7 @@ Measured on one unit per model, postmarketOS-based system, custom boot setup. Ex
 
 ## 🤖 Developed on the phone
 
-This tree is **developed directly on the phones**. Coding agents run on the S10, build the kernel on the S10, and the freshly built kernel boots that same S10. The phone is dev machine, test bench and target at once.
+This kernel runs on the phones, and the phones develop it. Coding agents run on the S10, build the kernel on the S10, and the freshly built kernel boots that same S10. The phone is dev machine, test bench and target at once. Humans and agents work on it together.
 
 - 🔁 Edit, build, reboot, measure, all on the device
 - 🧪 Every change is booted as a one-shot entry first, with a rollback entry kept intact
@@ -84,18 +85,9 @@ Check each release's test status. An Image, DTB and modules are not a complete i
 
 > ⚠️ **No tested installer or recovery procedure yet.** Bootloader and storage changes can brick the phone or erase data. Confirm your exact model, backups and recovery path first. Recovery material: [Documentation/beyond2lte/recovery](Documentation/beyond2lte/recovery/).
 
-## 🗺️ The Omnipha family
+## 🤝 Join in
 
-Same idea, other chips: one Linux tree per SoC, a device tree per phone.
-
-| SoC | Repo |
-|---|---|
-| Qualcomm SDM670 | [linux-sdm670](https://github.com/omnipha/linux-sdm670) |
-| Qualcomm SM6125 / SM6115 | [linux-sm61x5](https://github.com/omnipha/linux-sm61x5) |
-| Qualcomm SM7635 | [linux-sm7635](https://github.com/omnipha/linux-sm7635) (docs and pinned vendor source) |
-| Image definitions | [images](https://github.com/omnipha/images) |
-
-## 🤝 Contribute
+The fastest way to help is to use the thing. Install this kernel on your phone, install a coding agent on the phone, and clone this repo onto it. When something is missing, fix it right there on the device and open a pull request. The next person gets it for free.
 
 - 🐛 [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 - 📋 Report results with exact model, kernel build, config and logs. Strip serials, MACs, IPs and credentials.
