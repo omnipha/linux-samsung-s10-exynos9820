@@ -552,8 +552,13 @@ swap_cluster_populate(struct swap_info_struct *si,
 		spin_unlock(&si->global_cluster_lock);
 	local_unlock(&percpu_swap_cluster.lock);
 
+	/*
+	 * Under PF_MEMALLOC reclaim, GFP_KERNEL cannot recurse and __GFP_NOMEMALLOC
+	 * refuses reserves; callers already handle NULL cleanly, so suppress
+	 * spurious order-0 allocation failure dumps when watermarks are boosted.
+	 */
 	ret = swap_cluster_alloc_table(ci, __GFP_HIGH | __GFP_NOMEMALLOC |
-					   GFP_KERNEL);
+					   __GFP_NOWARN | GFP_KERNEL);
 
 	/*
 	 * Back to atomic context. We might have migrated to a new CPU with a
