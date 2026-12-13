@@ -10,6 +10,7 @@ class VoiceBridge:
         self.ims = ims
         self.call = None          # dict(dir 0|1, stat 0 active|2 dialing|3 alerting|4 incoming, number)
         self.last_ring = 0
+        self.call_waiting = True
 
     def _events(self, at=None):
         if self.ims.sock is None:
@@ -43,6 +44,32 @@ class VoiceBridge:
             self.last_ring = time.monotonic()
             n = c['number']
             at.out('\r\nRING\r\n\r\n+CLIP: "%s",%d,,,,0\r\n' % (n, 145 if n.startswith('+') else 129))
+
+    def _handle_ccwa(self, args, at):
+        try:
+            parts = [int(p.strip()) for p in args.split(',')]
+        except ValueError:
+            at.err(4)
+            return
+        if not parts or len(parts) > 3 or parts[0] not in (0, 1):
+            at.err(4)
+            return
+        if len(parts) == 1:
+            at.ok()
+            return
+        mode = parts[1]
+        cls = parts[2] if len(parts) == 3 else 1
+        if mode == 2:
+            if cls & 1:
+                at.lines(['+CCWA: %d,1' % int(self.call_waiting)])
+            else:
+                at.ok()
+        elif mode in (0, 1):
+            if cls & 1:
+                self.call_waiting = (mode == 1)
+            at.ok()
+        else:
+            at.err(4)
 
     def handle(self, c, at):
         if c.startswith('D') and c.endswith(';'):
@@ -81,12 +108,16 @@ class VoiceBridge:
             at.lines(['+CHLD: (0,1,2,3)'])
         elif c == '+CVHU=?':
             at.lines(['+CVHU: (0-2)'])
-        elif c.startswith(('+CVHU=', '+CCWA=', '+VTS=', '+CSSN=', '+CHLD=')):
+        elif c.startswith(('+CVHU=', '+VTS=', '+CSSN=', '+CHLD=')):
             at.ok()
         elif c == '+CLIP?':
             at.lines(['+CLIP: 1,1'])
+        elif c == '+CCWA=?':
+            at.lines(['+CCWA: (0,1)'])
         elif c == '+CCWA?':
-            at.lines(['+CCWA: 1'])
+            at.lines(['+CCWA: %d,1' % int(self.call_waiting)])
+        elif c.startswith('+CCWA='):
+            self._handle_ccwa(c[6:], at)
         else:
             return False
         return True
