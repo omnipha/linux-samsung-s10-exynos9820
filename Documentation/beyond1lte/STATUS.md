@@ -1,33 +1,54 @@
-# Galaxy S10 (SM-G973F, `beyond1lte`)
+<div align="center">
 
-Measured on one unit (`mb013`). Results from the S10+ do not apply here, and this unit does not prove other S10 units. Details and raw measurements: [bring-up evidence](bringup-evidence.md).
+# 📱 Galaxy S10 · `beyond1lte`
 
-| Area | State | Details |
-|---|---|---|
-| Boot, storage | Boots the postmarketOS-based system with the repository kernel. A release build was boot-stable for 22 h. | [build and release](build-and-release.md) |
-| Display, touch | Simple framebuffer, Phoc/Phosh render. Touch matrix follows display rotation (4 targets, measured Wayland tap accuracy). | [phosh-display-touch.md](phosh-display-touch.md) |
-| Wi-Fi | BCM4375 over PCIe. A `scan ret=-12` stall is handled by a watchdog and a resume fix: 5/5 `rtcwake` and 2/2 `systemctl suspend` cycles reconnected. | [wifi-stall.md](wifi-stall.md) |
-| Bluetooth | Controller on UART HCI, `hci0` up. Patch firmware loads at boot through a service. Firmware is not in this repository. | [bluetooth-firmware.md](bluetooth-firmware.md) |
-| Audio | CS47L93 codec and CS35L40 amps register. Speaker playback confirmed audible by the owner, microphone capture measured after routing fixes. | [audio-mixer.md](audio-mixer.md) |
-| USB | Peripheral mode, high speed, NCM gadget networking. | [bring-up evidence](bringup-evidence.md) |
-| Crash log memory | `ramoops` reserved region inherited from the common device tree. | [bring-up evidence](bringup-evidence.md) |
-| Cameras | Rear (S5K2L4) and front (S5K3J1) device tree bring-up and capture work documented, autofocus notes included. Image quality and the other cameras are not verified. | [camera-autofocus.md](camera-autofocus.md) |
-| GPU, battery, charger, vibration, mobile network, sensors, GNSS, NFC | Not measured on this phone. | |
+![Model](https://img.shields.io/badge/model-SM--G973F-1428A0)
+![SoC](https://img.shields.io/badge/SoC-Exynos%209820-1428A0)
+![State](https://img.shields.io/badge/state-boots%20%2B%20core%20hardware-brightgreen)
+![Units](https://img.shields.io/badge/measured%20on-1%20unit-lightgrey)
 
-## Build
+[⬅ Back to overview](../../README.md) · [🧾 Bring-up evidence](bringup-evidence.md) · [🛠️ Build and release](build-and-release.md) · [🔬 S10+ status](../beyond2lte/STATUS.md)
 
-The S10 uses the shared Exynos 9820 code. There is no separate defconfig; releases use `beyond2lte_defconfig` and the `beyond1lte` device tree.
+</div>
 
-```sh
-make O=out ARCH=arm64 LLVM=-17 beyond2lte_defconfig
-make -j"$(nproc)" O=out ARCH=arm64 LLVM=-17 Image modules dtbs
-# out/arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dtb
-```
+✅ works · 🟡 partial · ⚪ not measured · 🔴 blocked
 
-Prebuilt S10 kernels: [releases tagged `beyond1lte-kernel-*`](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases). Full guide: [build-and-release.md](build-and-release.md).
+S10+ results do not apply here.
 
-## Help test
+## 🧱 Core
 
-Own an SM-G973F? Post boot results and what worked as [issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues). Strip serials, MACs, IPs and credentials. Back up first: there is no tested recovery procedure for this model. Hardware revisions can differ.
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Boot, storage | Release build boot-stable for 22 h | Heavy load run |
+| ✅ | Crash log memory | `ramoops` region from common device tree | Crash test |
 
-S10+ results: [../beyond2lte/STATUS.md](../beyond2lte/STATUS.md).
+## 🖥️ Display and input
+
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Display | Framebuffer, deck session renders | Suspend |
+| ✅ | Touch | Matrix follows rotation, tap accuracy measured | Full reboot check |
+
+## 📡 Connectivity
+
+| | Area | State | Details |
+|---|---|---|---|
+| ✅ | Wi-Fi | BCM4375, stall watchdog, 5/5 `rtcwake` and 2/2 suspend cycles reconnect | [wifi-stall.md](wifi-stall.md) |
+| ✅ | Bluetooth | `hci0` up, patch firmware loads at boot | [bluetooth-firmware.md](bluetooth-firmware.md) |
+| ✅ | USB | High-speed gadget networking | [bring-up](bringup-evidence.md) |
+| ⚪ | Mobile network, NFC, GNSS | Not measured | |
+
+## 🔊 Media and sensors
+
+| | Area | State | Details |
+|---|---|---|---|
+| ✅ | Audio | Audible speaker playback, mic capture | [audio-mixer.md](audio-mixer.md) |
+| 🟡 | Rear camera | S5K2L4 bring-up and capture | [camera-autofocus.md](camera-autofocus.md) |
+| 🟡 | Front camera | S5K3J1 bring-up and capture | [bring-up](bringup-evidence.md) |
+| ⚪ | GPU, battery, charger, vibration, sensors | Not measured | |
+
+## 🔗 Evidence
+
+[Bring-up evidence](bringup-evidence.md) · [Build and release](build-and-release.md) · [Prebuilt S10 kernels](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
+
+Uses `beyond2lte_defconfig` and `exynos9820-beyond1lte.dtb`. Firmware is not in this repository. Own an SM-G973F? Post results as issues, without serials, MACs, IPs or credentials.

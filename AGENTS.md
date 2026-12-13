@@ -17,3 +17,9 @@ Repository for the Samsung Galaxy S10 series (Exynos 9820: `beyond2lte` / S10+, 
 - **Keep rollback paths intact.** Preserve `safemode.conf`, keep `debian-s10.conf` untouched until one-shot verification passes, and retain the previous baseline branch and boot entry as rollback.
 - **Keep device-specific changes isolated.** Shared Exynos 9820 changes live in common drivers and `exynos9820*.dtsi`; `beyond1lte`-specific wiring stays in `arch/arm64/boot/dts/exynos/exynos9820-beyond1lte.dts` (and `beyond1lte` board helpers/docs). Do not claim S10 (`beyond1lte`) support from S10+ (`beyond2lte`) measurements.
 - **Respect privacy and secrets.** Never commit SSH private keys, device serials, IMEIs, MAC addresses, Wi-Fi SSIDs/PSKs, IP addresses, or unredacted proprietary blobs.
+
+## Status docs are the single source of hardware truth
+
+- Each phone codename owns one short `Documentation/<codename>/STATUS.md`. The README links to it and never carries its own component claims.
+- Rules for the status file: header badges (model, codename, state, measured units), tables only, per-component evidence link where a deep dive exists. Each row uses one state emoji: works, partial, not measured, blocked. Section icons and a devices table stay on the README; prose analysis stays in `bringup-evidence.md` next to it.
+- After any hardware verification, boot test or rollback: update the matching STATUS.md in the same change. A new kernel build without new measurements does not change the STATUS. Never write "not tested" into a model row when a sibling model was tested, and never move one model's numbers into another.

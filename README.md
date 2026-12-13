@@ -40,24 +40,15 @@ Snapdragon variants and the S10 Lite use different silicon and are out of scope.
 
 A new phone on the same silicon mostly needs a device tree, not a new kernel. The Note 10 is the next one: its Exynos 9825 is a close relative of the 9820. Got an S10e, S10 5G or Note 10? [Open an issue](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues) and help us test.
 
-## ✅ What works
+## 📊 Status per phone
 
-Measured on one unit per model, Debian system, custom boot setup. Exact kernels, numbers and limits are in the per-device status pages. Results do not transfer between models.
-
-| | Area | S10+ (`beyond2lte`) | S10 (`beyond1lte`) |
-|---|---|---|---|
-| 🥾 | Boot, storage | ✅ | ✅ |
-| 🖥️ | Display, touch, interface | ✅ | ✅ with rotation sync |
-| 📶 | Wi-Fi (BCM4375) | ✅ | ✅ with stall watchdog |
-| 🔵 | Bluetooth | ✅ powers on, discovers | ✅ `hci0`, firmware loading at boot |
-| 🔊 | Audio | ✅ capture, tone | ✅ audible playback, mic capture |
-| 🔌 | USB | ✅ gadget, host mode | ✅ gadget networking |
-| 🎮 | GPU (Mali-G76, Panfrost) | ✅ `kmscube` | not measured |
-| 🔋 | Battery, charger, vibration | ✅ | not measured |
-| 📷 | Cameras | 🟡 rear raw capture | 🟡 rear and front bring-up |
-| 📡 | Mobile network, NFC, GNSS, sensor hub | 🟡 SIM-free modem link, NFC bring-up, GNSS tracking | not measured |
-
-✅ measured, 🟡 partial. Wi-Fi and Bluetooth need device-specific firmware that this repository does not ship.
+| | Phone | Status |
+|---|---|---|
+| 🟢 | [Galaxy S10+](Documentation/beyond2lte/STATUS.md) | Boots, wide hardware support |
+| 🟢 | [Galaxy S10](Documentation/beyond1lte/STATUS.md) | Boots, core hardware measured |
+| ⚪ | Galaxy S10e | Not supported yet |
+| ⚪ | Galaxy S10 5G | Not supported yet |
+| ⚪ | Galaxy Note 10 | Planned |
 
 ## 🤖 Developed on the phone
 
