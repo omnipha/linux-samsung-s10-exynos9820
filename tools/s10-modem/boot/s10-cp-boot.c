@@ -140,124 +140,110 @@ static int ensure_maps(void)
 	return (shm && pmu && mbox && spare) ? 0 : -ENOMEM;
 }
 
-static ssize_t shm_write(struct file *f, const char __user *ubuf, size_t len,
-			 loff_t *pos)
+static ssize_t cp_io_write(void __iomem *base, size_t limit,
+			   const char __user *ubuf, size_t len, loff_t *pos)
 {
+	u8 sbuf[128] __aligned(8);
+	u8 *buf = sbuf;
+	size_t chunk_max = sizeof(sbuf);
 	size_t done = 0;
-	u8 *tmp;
 	int ret = ensure_maps();
 
 	if (ret)
 		return ret;
-	if (*pos >= SHM_SIZE)
+	if (*pos < 0)
+		return -EINVAL;
+	if (*pos >= limit)
 		return -ENOSPC;
-	len = min_t(size_t, len, SHM_SIZE - *pos);
-	tmp = kmalloc(SZ_64K, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
+	len = min_t(size_t, len, limit - *pos);
+	if (!len)
+		return 0;
+	if (len > sizeof(sbuf)) {
+		chunk_max = min_t(size_t, len, SZ_64K);
+		buf = kvmalloc(chunk_max, GFP_KERNEL);
+		if (!buf)
+			return -ENOMEM;
+	}
 	while (done < len) {
-		size_t n = min_t(size_t, len - done, SZ_64K);
+		size_t n = min_t(size_t, len - done, chunk_max);
 
-		if (copy_from_user(tmp, ubuf + done, n)) {
-			kfree(tmp);
+		if (copy_from_user(buf, ubuf + done, n)) {
+			if (buf != sbuf)
+				kvfree(buf);
 			return -EFAULT;
 		}
-		memcpy_toio(shm + *pos + done, tmp, n);
+		memcpy_toio(base + *pos + done, buf, n);
 		done += n;
 	}
-	kfree(tmp);
+	if (buf != sbuf)
+		kvfree(buf);
 	*pos += done;
 	return done;
+}
+
+static ssize_t cp_io_read(void __iomem *base, size_t limit,
+			  char __user *ubuf, size_t len, loff_t *pos)
+{
+	u8 sbuf[128] __aligned(8);
+	u8 *buf = sbuf;
+	size_t chunk_max = sizeof(sbuf);
+	size_t done = 0;
+	int ret = ensure_maps();
+
+	if (ret)
+		return ret;
+	if (*pos < 0)
+		return -EINVAL;
+	if (*pos >= limit)
+		return 0;
+	len = min_t(size_t, len, limit - *pos);
+	if (!len)
+		return 0;
+	if (len > sizeof(sbuf)) {
+		chunk_max = min_t(size_t, len, SZ_64K);
+		buf = kvmalloc(chunk_max, GFP_KERNEL);
+		if (!buf)
+			return -ENOMEM;
+	}
+	while (done < len) {
+		size_t n = min_t(size_t, len - done, chunk_max);
+
+		memcpy_fromio(buf, base + *pos + done, n);
+		if (copy_to_user(ubuf + done, buf, n)) {
+			if (buf != sbuf)
+				kvfree(buf);
+			return -EFAULT;
+		}
+		done += n;
+	}
+	if (buf != sbuf)
+		kvfree(buf);
+	*pos += done;
+	return done;
+}
+
+static ssize_t shm_write(struct file *f, const char __user *ubuf, size_t len,
+			 loff_t *pos)
+{
+	return cp_io_write(shm, SHM_SIZE, ubuf, len, pos);
 }
 
 static ssize_t shm_read(struct file *f, char __user *ubuf, size_t len,
 			loff_t *pos)
 {
-	size_t done = 0;
-	u8 *tmp;
-	int ret = ensure_maps();
-
-	if (ret)
-		return ret;
-	if (*pos >= SHM_SIZE)
-		return 0;
-	len = min_t(size_t, len, SHM_SIZE - *pos);
-	tmp = kmalloc(SZ_64K, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
-	while (done < len) {
-		size_t n = min_t(size_t, len - done, SZ_64K);
-
-		memcpy_fromio(tmp, shm + *pos + done, n);
-		if (copy_to_user(ubuf + done, tmp, n)) {
-			kfree(tmp);
-			return -EFAULT;
-		}
-		done += n;
-	}
-	kfree(tmp);
-	*pos += done;
-	return done;
+	return cp_io_read(shm, SHM_SIZE, ubuf, len, pos);
 }
 
 static ssize_t spare_write(struct file *f, const char __user *ubuf, size_t len,
 			 loff_t *pos)
 {
-	size_t done = 0;
-	u8 *tmp;
-	int ret = ensure_maps();
-
-	if (ret)
-		return ret;
-	if (*pos >= SPARE_SIZE)
-		return -ENOSPC;
-	len = min_t(size_t, len, SPARE_SIZE - *pos);
-	tmp = kmalloc(SZ_64K, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
-	while (done < len) {
-		size_t n = min_t(size_t, len - done, SZ_64K);
-
-		if (copy_from_user(tmp, ubuf + done, n)) {
-			kfree(tmp);
-			return -EFAULT;
-		}
-		memcpy_toio(spare + *pos + done, tmp, n);
-		done += n;
-	}
-	kfree(tmp);
-	*pos += done;
-	return done;
+	return cp_io_write(spare, SPARE_SIZE, ubuf, len, pos);
 }
 
 static ssize_t spare_read(struct file *f, char __user *ubuf, size_t len,
 			loff_t *pos)
 {
-	size_t done = 0;
-	u8 *tmp;
-	int ret = ensure_maps();
-
-	if (ret)
-		return ret;
-	if (*pos >= SPARE_SIZE)
-		return 0;
-	len = min_t(size_t, len, SPARE_SIZE - *pos);
-	tmp = kmalloc(SZ_64K, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
-	while (done < len) {
-		size_t n = min_t(size_t, len - done, SZ_64K);
-
-		memcpy_fromio(tmp, spare + *pos + done, n);
-		if (copy_to_user(ubuf + done, tmp, n)) {
-			kfree(tmp);
-			return -EFAULT;
-		}
-		done += n;
-	}
-	kfree(tmp);
-	*pos += done;
-	return done;
+	return cp_io_read(spare, SPARE_SIZE, ubuf, len, pos);
 }
 
 static ssize_t mbox_read(struct file *f, char __user *ubuf, size_t len, loff_t *pos)

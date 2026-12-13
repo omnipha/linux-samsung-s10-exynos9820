@@ -1,0 +1,22 @@
+[Unit]
+Description=Samsung Galaxy S10 Shannon CP AT/IPC/RFS daemon
+After=s10-cp-bringup.service
+BindsTo=s10-cp-bringup.service
+PartOf=s10-cp-bringup.service
+Before=ModemManager.service
+ConditionPathExists=!/var/lib/s10-modem/DISABLE
+
+[Service]
+Type=notify
+Environment=S10_MODEM_DIR=/usr/local/lib/s10-modem
+Environment=S10_MODEM_STATE_DIR=/var/lib/s10-modem
+Environment=S10_MODEM_LOG_DIR=/var/log/s10-modem
+Environment=S10_MODEM_RFS_ROOT=/var/lib/s10-modem/rfs-root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/s10-modem/s10modemd.py
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -38,15 +38,18 @@ Install the userspace daemon, udev rule, and systemd unit:
 
 ```sh
 sudo make -C tools/s10-modem install
-sudo systemctl enable --now s10-cp-bringup.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now s10-cp-bringup.service s10modemd.service
 ```
 
 `s10-cp-bringup.sh` (installed as `/usr/local/bin/s10-cp-bringup`, driven by
-`s10-cp-bringup.service`) boots the CP via `boot2.sh` (when not yet powered),
-**completes the SBD link / TTY bridge** (`initsbd`, `irq 0xcd`/`magic`/`irq 0xc2`,
-`s10-modem-tty`), and starts `s10modemd.py` with `/var/lib/s10-modem/rfs-root`
-and `/var/log/s10-modem`. When run uninstalled from `/home/user/s10-modem` it
-continues to use local paths.
+`s10-cp-bringup.service`) boots the CP via `boot2.sh` (when not yet powered)
+and **completes the SBD link / TTY bridge** (`initsbd`, `irq 0xcd`/`magic`/`irq 0xc2`,
+`s10-modem-tty`). Under systemd (`S10_MODEM_NO_DAEMON=1`), `s10modemd.service`
+supervises `s10modemd.py` (`Type=notify`, `Restart=on-failure`) with `/var/lib/s10-modem/rfs-root`
+and `/var/log/s10-modem`; when run manually without systemd, `s10-cp-bringup`
+still starts `s10modemd.py` if not already running. When run uninstalled from
+`/home/user/s10-modem` it continues to use local paths.
 
 `boot-link.sh` defines `R` before both branches so the restart-safe
 "CP already running" completion works standalone.
