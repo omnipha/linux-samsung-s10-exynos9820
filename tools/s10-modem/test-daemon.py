@@ -231,6 +231,61 @@ class Tests(unittest.TestCase):
             self.at.handle(bad)
             self.at.err.assert_called_with(4)
 
+    def test_at_pdp_and_ip_queries(self):
+        self.at.ok = Mock()
+        self.at.handle('AT+CGACT=?')
+        self.at.lines.assert_called_with(['+CGACT: (0,1)'])
+        self.at.handle('AT+CGPADDR=?')
+        self.at.lines.assert_called_with(['+CGPADDR: (1)'])
+
+        self.m.pin = 0x80
+        self.at.handle('AT+CGACT=1,1')
+        self.at.err.assert_called_with(10)
+
+        self.m.pin = 0x01
+        for bad in ('AT+CGDCONT=bad,"IP","x"', 'AT+CGACT=2,1', 'AT+CGACT=1',
+                    'AT+CGACT=1,bad', 'AT+CGPADDR=bad', 'AT+CGPADDR=2',
+                    'AT+S10IPCFG=bad', 'AT+CGCONTRDP=bad'):
+            self.at.err.reset_mock()
+            self.at.handle(bad)
+            self.at.err.assert_called_with(4)
+
+        self.at.handle('AT+CGDCONT=1,"IPV4V6","example.invalid"')
+        self.at.ok.assert_called_once()
+        self.m.define_pdp = Mock()
+        self.m.activate_pdp = Mock()
+        self.m.deactivate_pdp = Mock()
+        self.m.wait_pdp = Mock(side_effect=lambda cid: self.m.pdp.__setitem__(
+            cid, {'status': 1, 'flags': 1, 'ip': '10.0.0.2', 'gw': '10.0.0.1',
+                  'prefix': 24, 'dns': ['1.1.1.1', '9.9.9.9'], 'mtu4': 1420}) is None)
+        self.m.wait_pdp_down = Mock(return_value=True)
+
+        self.at.ok.reset_mock()
+        self.at.handle('AT+CGACT=1,1')
+        self.m.define_pdp.assert_called_once_with(1, 'example.invalid', 6)
+        self.m.activate_pdp.assert_called_once_with(1)
+        self.at.ok.assert_called_once()
+
+        self.at.lines.reset_mock()
+        self.at.handle('AT+CGACT?')
+        self.at.lines.assert_called_with(['+CGACT: 1,1'])
+        self.at.handle('AT+CGPADDR=1')
+        self.at.lines.assert_called_with(['+CGPADDR: 1,"10.0.0.2"'])
+        self.at.handle('AT+CGCONTRDP=1')
+        self.at.lines.assert_called_with([
+            '+CGCONTRDP: 1,0,"example.invalid","10.0.0.2/24","10.0.0.1","1.1.1.1","9.9.9.9"'])
+
+        self.at.ok.reset_mock()
+        self.at.handle('AT+CGACT=0,1')
+        self.m.deactivate_pdp.assert_called_once_with(1)
+        self.at.ok.assert_called_once()
+        self.at.lines.reset_mock()
+        self.at.handle('AT+CGPADDR=1')
+        self.at.lines.assert_called_with([])
+        self.at.err.reset_mock()
+        self.at.handle('AT+CGCONTRDP=1')
+        self.at.err.assert_called_with(30)
+
     def test_sd_notify_ready(self):
         import socket as sock_mod
         fn_tree = ast.parse(source)
