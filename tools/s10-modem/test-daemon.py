@@ -195,6 +195,42 @@ class Tests(unittest.TestCase):
         self.assertTrue(vb.handle('+CCWA=1,9', at))
         at.err.assert_called_with(4)
 
+    def test_voice_clcc_test_and_query(self):
+        vb = VoiceBridge(Mock(sock=object(), registered=True, call_events=[]))
+        at = Mock()
+        self.assertTrue(vb.handle('+CLCC=?', at))
+        at.ok.assert_called_once()
+        at.ok.reset_mock()
+        self.assertTrue(vb.handle('+CLCC', at))
+        at.ok.assert_called_once()
+        vb.call = {'dir': 0, 'stat': 0, 'number': '+15551234'}
+        self.assertTrue(vb.handle('+CLCC', at))
+        at.lines.assert_called_with(['+CLCC: 1,0,0,0,0,"+15551234",145'])
+
+    def test_at_clck_query(self):
+        self.at.ok = Mock()
+        self.at.handle('AT+CLCK=?')
+        self.assertIn('"SC"', self.at.lines.call_args.args[0][0])
+        self.m.pin = 0x80
+        self.at.handle('AT+CLCK="SC",2')
+        self.at.err.assert_called_with(10)
+        self.at.err.reset_mock()
+        self.at.handle('AT+CLCK="FD",2')
+        self.at.err.assert_called_with(10)
+        self.m.pin = 0x01
+        self.m.imsi_ready = Mock(return_value=False)
+        self.at.lines.reset_mock()
+        self.at.handle('AT+CLCK="SC",2')
+        self.at.lines.assert_called_with(['+CLCK: 1'])
+        self.m.imsi_ready.return_value = True
+        self.at.err.reset_mock()
+        self.at.handle('AT+CLCK="SC",2')
+        self.at.err.assert_called_with(4)
+        for bad in ('AT+CLCK="XX",2', 'AT+CLCK="SC",1', 'AT+CLCK="SC"'):
+            self.at.err.reset_mock()
+            self.at.handle(bad)
+            self.at.err.assert_called_with(4)
+
     def test_sd_notify_ready(self):
         import socket as sock_mod
         fn_tree = ast.parse(source)
