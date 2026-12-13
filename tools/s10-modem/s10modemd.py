@@ -775,6 +775,17 @@ def ctl_serve(m, srv):
         c.close()
 
 
+def _sd_notify_ready():
+    addr = os.environ.pop('NOTIFY_SOCKET', None)
+    if not addr:
+        return False
+    if addr.startswith('@'):
+        addr = '\0' + addr[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(b'READY=1', addr)
+    return True
+
+
 def main():
     m = Modem()
     log('s10modemd start')
@@ -786,6 +797,7 @@ def main():
     log('imei ok' if m.imei else 'imei missing', 'ver', m.version, 'pin', m.pin, 'plmn', m.plmn())
     at = AT(m)
     ctl = ctl_open()
+    _sd_notify_ready()
     last = 0
     while True:
         m.pump()

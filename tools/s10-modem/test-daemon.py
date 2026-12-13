@@ -195,5 +195,28 @@ class Tests(unittest.TestCase):
         self.assertTrue(vb.handle('+CCWA=1,9', at))
         at.err.assert_called_with(4)
 
+    def test_sd_notify_ready(self):
+        import socket as sock_mod
+        fn_tree = ast.parse(source)
+        fn_tree.body = [n for n in fn_tree.body if isinstance(n, ast.FunctionDef) and n.name == '_sd_notify_ready']
+        fn_ns = {'os': os, 'socket': sock_mod}
+        exec(compile(fn_tree, 'actual-sd-notify', 'exec'), fn_ns)
+        notify = fn_ns['_sd_notify_ready']
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('NOTIFY_SOCKET', None)
+            self.assertFalse(notify())
+        with tempfile.TemporaryDirectory() as directory:
+            sock_path = os.path.join(directory, 'notify.sock')
+            srv = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_DGRAM)
+            srv.bind(sock_path)
+            srv.settimeout(2)
+            try:
+                with patch.dict(os.environ, {'NOTIFY_SOCKET': sock_path}):
+                    self.assertTrue(notify())
+                    self.assertNotIn('NOTIFY_SOCKET', os.environ)
+                self.assertEqual(srv.recv(64), b'READY=1')
+            finally:
+                srv.close()
+
 
 unittest.main()

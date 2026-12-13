@@ -36,4 +36,5 @@ install:
 	install -m 0755 s10modemd.py ipc.py s10cp.py rfsd.py s10sms.py imslink.py voice.py telephony_policy.py load-radio.py boot2.sh boot-link.sh run.sh "$(DESTDIR)$(LIBDIR)/"
 	install -m 0755 s10-cp-bringup.sh "$(DESTDIR)$(BINDIR)/s10-cp-bringup"
 	install -m 0644 s10-cp-bringup.service "$(DESTDIR)$(SYSTEMD_DIR)/s10-cp-bringup.service"
+	install -m 0644 s10modemd.service "$(DESTDIR)$(SYSTEMD_DIR)/s10modemd.service"
 	install -m 0644 78-s10-modem.rules "$(DESTDIR)$(UDEV_DIR)/78-s10-modem.rules"

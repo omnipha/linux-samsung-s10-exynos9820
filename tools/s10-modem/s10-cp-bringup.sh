@@ -81,7 +81,9 @@ else
     echo "    load s10-modem-tty rc=$?"
 fi
 
-if pgrep -f 's10modemd\.py' >/dev/null 2>&1; then
+if [ "${S10_MODEM_NO_DAEMON:-0}" = "1" ]; then
+    echo "--- s10modemd managed by s10modemd.service"
+elif pgrep -f 's10modemd\.py' >/dev/null 2>&1; then
     echo "--- s10modemd already running"
 else
     echo "--- start the AT daemon (background)"
