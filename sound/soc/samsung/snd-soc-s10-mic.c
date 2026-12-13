@@ -35,6 +35,7 @@ MODULE_IMPORT_NS("S10_ABOX");
 #define ABOX_SPUS_CTRL0 0x0200
 #define ABOX_SPUS_CTRL1 0x0204
 #define ABOX_SPUS_SBANK_RDMA1 0x0224
+#define ABOX_SPUS_SBANK_MIXP 0x0280
 #define UAIF_CTL 0x500
 #define UAIF_FMT 0x504
 #define MAX_BUFFER SZ_64K
@@ -64,7 +65,7 @@ struct s10_mic {
 	ktime_t interval, pb_interval;
 	snd_pcm_uframes_t last_period, pb_last_period;
 	u32 old_pin, old_div, old_route, old_chain, old_bank;
-	u32 old_route0, old_spus_ctrl0, old_spus_ctrl1, old_spus_sbank1;
+	u32 old_route0, old_spus_ctrl0, old_spus_ctrl1, old_spus_sbank1, old_spus_sbank_mixp;
 };
 
 /* Never reinitialize the shared AUD domain after system suspend here.
@@ -206,9 +207,13 @@ static int mic_prepare_playback(struct s10_mic *m, struct snd_pcm_substream *ss)
 	ret = readl_poll_timeout(d + DMA_STATUS, st, !(st & BIT(31)), 100, 20000);
 	if (ret)
 		return ret;
-	/* RDMA1 -> SPUS OUT1 -> SIFS0 (MIXP) -> UAIF0 TX; SRAM bank 512 at offset 512 */
+	/* RDMA1 -> SPUS OUT1 -> SIFS0 (MIXP) -> UAIF0 TX; SRAM bank 512 at offset 512
+	 * for RDMA1 and 128 at 0x3000 for MIXP (LineageOS abox_soc.c patch_9820).
+	 */
 	writel((readl(m->abox + ABOX_SPUS_SBANK_RDMA1) & ~(GENMASK(29, 20) | GENMASK(13, 4))) |
 	       (512 << 16) | 512, m->abox + ABOX_SPUS_SBANK_RDMA1);
+	writel((readl(m->abox + ABOX_SPUS_SBANK_MIXP) & ~(GENMASK(29, 20) | GENMASK(13, 4))) |
+	       (SZ_128 << 16) | 0x3000, m->abox + ABOX_SPUS_SBANK_MIXP);
 	writel((readl(m->abox + ABOX_SPUS_CTRL0) & ~GENMASK(9, 5)) | (1 << 6),
 	       m->abox + ABOX_SPUS_CTRL0);
 	writel((readl(m->abox + ABOX_SPUS_CTRL1) & ~GENMASK(4, 0)) | 0x09,
@@ -466,13 +471,14 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char
 {
 	struct s10_mic *m = mic_from_dev(dev);
 
-	return sysfs_emit(buf, "WDMA1_CTL=%#x STATUS=%#x STR=%#x END=%#x PERIOD=%#x POINT=%#x RDMA1_CTL=%#x RDMA1_ST=%#x SPUS_C0=%#x SPUS_C1=%#x SBANK1=%#x ROUTE0=%#x UAIF0_CTL=%#x FMT=%#x STATUS=%#x DIV=%#x ROUTE1=%#x SPUM0=%#x BANK=%#x PIN=%#x\n",
+	return sysfs_emit(buf, "WDMA1_CTL=%#x STATUS=%#x STR=%#x END=%#x PERIOD=%#x POINT=%#x RDMA1_CTL=%#x RDMA1_ST=%#x SPUS_C0=%#x SPUS_C1=%#x SBANK1=%#x SBANK_MIXP=%#x ROUTE0=%#x UAIF0_CTL=%#x FMT=%#x STATUS=%#x DIV=%#x ROUTE1=%#x SPUM0=%#x BANK=%#x PIN=%#x\n",
 		readl(m->abox + DMA_BASE), readl(m->abox + DMA_BASE + DMA_STATUS),
 		readl(m->abox + DMA_BASE + 8), readl(m->abox + DMA_BASE + 12),
 		readl(m->abox + DMA_BASE + 16), readl(m->abox + DMA_BASE + 20),
 		readl(m->abox + PB_DMA_BASE), readl(m->abox + PB_DMA_BASE + DMA_STATUS),
 		readl(m->abox + ABOX_SPUS_CTRL0), readl(m->abox + ABOX_SPUS_CTRL1),
-		readl(m->abox + ABOX_SPUS_SBANK_RDMA1), readl(m->abox + ABOX_ROUTE_CTRL0),
+		readl(m->abox + ABOX_SPUS_SBANK_RDMA1), readl(m->abox + ABOX_SPUS_SBANK_MIXP),
+		readl(m->abox + ABOX_ROUTE_CTRL0),
 		readl(m->abox + UAIF_CTL), readl(m->abox + UAIF_FMT), readl(m->abox + 0x50c),
 		readl(m->cmu + 0x182c), readl(m->abox + 0x44), readl(m->abox + 0x300),
 		readl(m->abox + 0x328), readl(m->gpio));
@@ -629,6 +635,7 @@ static int mic_probe(struct platform_device *pdev)
 	m->old_spus_ctrl0 = readl(m->abox + ABOX_SPUS_CTRL0);
 	m->old_spus_ctrl1 = readl(m->abox + ABOX_SPUS_CTRL1);
 	m->old_spus_sbank1 = readl(m->abox + ABOX_SPUS_SBANK_RDMA1);
+	m->old_spus_sbank_mixp = readl(m->abox + ABOX_SPUS_SBANK_MIXP);
 	hrtimer_setup(&m->timer, mic_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer_setup(&m->pb_timer, pb_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	platform_set_drvdata(pdev, &m->card);
@@ -694,6 +701,7 @@ static void mic_remove(struct platform_device *pdev)
 	writel((readl(m->abox + ABOX_SPUS_CTRL1) & ~GENMASK(4, 0)) |
 	       (m->old_spus_ctrl1 & GENMASK(4, 0)), m->abox + ABOX_SPUS_CTRL1);
 	writel(m->old_spus_sbank1, m->abox + ABOX_SPUS_SBANK_RDMA1);
+	writel(m->old_spus_sbank_mixp, m->abox + ABOX_SPUS_SBANK_MIXP);
 	if (!m->codec_component)
 		return;
 	for (i = 0; i < 4; i++)
