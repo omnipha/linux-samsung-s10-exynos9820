@@ -118,6 +118,7 @@ static struct page *__dma_direct_alloc_pages(struct device *dev, size_t size,
 		gfp_t gfp, bool allow_highmem)
 {
 	int node = dev_to_node(dev);
+	unsigned int order = get_order(size);
 	struct page *page;
 	u64 phys_limit;
 
@@ -133,9 +134,17 @@ static struct page *__dma_direct_alloc_pages(struct device *dev, size_t size,
 		dma_free_contiguous(dev, page, size);
 	}
 
-	while ((page = alloc_pages_node(node, gfp, get_order(size)))
+	/*
+	 * Buddy allocations above MAX_PAGE_ORDER always fail in
+	 * alloc_order_allowed() with a WARN_ON_ONCE_GFP(); bail out cleanly
+	 * when contiguous/CMA allocation could not satisfy a large buffer.
+	 */
+	if (order > MAX_PAGE_ORDER)
+		return NULL;
+
+	while ((page = alloc_pages_node(node, gfp, order))
 	       && !dma_coherent_ok(dev, page_to_phys(page), size)) {
-		__free_pages(page, get_order(size));
+		__free_pages(page, order);
 
 		if (IS_ENABLED(CONFIG_ZONE_DMA32) &&
 		    phys_limit < DMA_BIT_MASK(64) &&

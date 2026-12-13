@@ -18,7 +18,7 @@
 | | Area | State | Open |
 |---|---|---|---|
 | ✅ | Boot, storage | Linux `7.3.8` boots, `12 GiB` DRAM (#239), `ext4` + `zram0` swap (#353, #386) | Long-term reliability (#44) |
-| 🟡 | Stability | `182.5 s` `7.3.8` soak (#366); `3 h` / `1881 s` `7.2` soaks (#44); early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
+| 🟡 | Stability | `1829 s` `7.3.8` soak ([load-44-soak-20261213.md](load-44-soak-20261213.md), #44); `3 h` `7.2` soak; early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
 | ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle (#21, #319, #366) | Active throttling at upper OPPs |
 | 🟡 | microSD slot | `dwmmc2@13d00000` probes (`mmc0`), `2.8 V` rails ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | Physical card I/O (#255) |
 
@@ -48,7 +48,7 @@
 | | Area | State | Open |
 |---|---|---|---|
 | 🟡 | Audio | `S10` + `S10Mic` capture, `extcon-madera` + `UAIF0` headphone path (`7.3.8`, #375) | Audible playback, jack plug |
-| 🟡 | Cameras | All 5 sensors (`192 MiB` CMA), AF, OIS/`f/1.5`, torch/strobe, SoftISP (#17, #373) | Color/AWB, continuous AF |
+| 🟡 | Cameras | All 5 sensors (`192 MiB` CMA, `dma-direct` guard #44), AF, OIS/`f/1.5`, torch/strobe, SoftISP (#17, #373) | Color/AWB, continuous AF |
 | ✅ | Video, JPEG codecs | `s5p-mfc` H.264/HEVC/VP8 4K (`10/10`) + `exynos-smfc` JPEG (`7.3.8`, #364, #344) | — |
 | 🟡 | Sensor hub | `ssp_bcm477x` 6 IIO devs, `iio-sensor-proxy` (`7.3.8`, [sensors-ssp-iio-8.md](sensors-ssp-iio-8.md), #343) | Physical rotation/prox |
 | 🟡 | Prox, ALS, SAR, HRM, Hall | SSP ALS/prox, `sx9330` (#253), `max86915` (#250), Hall (#261) (`7.3.8` sysfs) | Physical magnet/finger tests |
@@ -59,4 +59,4 @@
 
 [Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Reconciled on Linux `7.3.8` (`7.3.8-geb852d9537ba`, `main` `846c4eb6f5bb0`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
+Reconciled on Linux `7.3.8` (`7.3.8-ga1d739876e72`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
