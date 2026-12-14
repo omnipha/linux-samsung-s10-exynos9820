@@ -74,10 +74,15 @@ All three consecutive reboots ran `7.3.8-g688f5a7911cc` (`debian-s10.conf`):
 
 ## 4. Reimage Persistence (`in-tree`)
 
-- Neither `omnipha/images` (`devices/samsung-beyond2lte/`) nor `omnipha/linux-samsung-s10-exynos9820` carries the active device `/boot/loader/loader.conf` (`Documentation/beyond2lte/recovery/loader/loader.conf` is only a Nura recovery backup retaining `timeout 30` and was left untouched).
-- Because the repository does not carry `/boot/loader/loader.conf`, surviving a reimage requires setting `timeout 5` directly on the device in `/boot/loader/loader.conf` (keeping `default` and `console-mode`):
+- The intended `samsung-beyond2lte` `loader.conf` is tracked in `omnipha/images` at [`devices/samsung-beyond2lte/loader.conf`](https://github.com/omnipha/images/blob/main/devices/samsung-beyond2lte/loader.conf) (with [`devices/samsung-beyond2lte/README.md`](https://github.com/omnipha/images/blob/main/devices/samsung-beyond2lte/README.md); `Documentation/beyond2lte/recovery/loader/loader.conf` remains an untouched Nura recovery backup with `timeout 30`).
+- After any ESP reimage, the exact file path on the device is `/boot/loader/loader.conf` and the exact line that must be written is `timeout 5` (keeping `default` and `console-mode`):
   ```
   default pmos-s10-prod-c08cce262.conf
   timeout 5
   console-mode max
+  ```
+- Use [`tools/s10-debian/loader/debian-s10-loader-timeout`](../../tools/s10-debian/loader/debian-s10-loader-timeout) (`/usr/local/sbin/debian-s10-loader-timeout`) to apply `timeout 5` safely with `--dry-run`, dated backup, byte-for-byte preservation of other lines, and guardrails preventing writes to `/boot/ubootefi.var`, `/boot/loader/entries/*.conf`, or `safemode.conf`:
+  ```sh
+  sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5 --dry-run
+  sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5
   ```
