@@ -1,0 +1,17 @@
+[Unit]
+Description=Deferred start for Samsung Galaxy S10 Shannon CP bring-up
+DefaultDependencies=no
+After=graphical.target multi-user.target
+Before=shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=!/var/lib/s10-modem/DISABLE
+ConditionPathExistsGlob=|/lib/modules/%v/s10-cp-boot.ko*
+ConditionPathExistsGlob=|/lib/modules/%v/extra/s10-cp-boot.ko*
+
+[Timer]
+OnActiveSec=1s
+AccuracySec=100ms
+Unit=s10-cp-bringup.service
+
+[Install]
+WantedBy=multi-user.target

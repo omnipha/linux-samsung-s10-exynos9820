@@ -1,9 +1,12 @@
 [Unit]
 Description=Samsung Galaxy S10 Shannon CP AT/IPC/RFS daemon
-After=s10-cp-bringup.service
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target basic.target s10-cp-bringup.service
 BindsTo=s10-cp-bringup.service
 PartOf=s10-cp-bringup.service
-Before=ModemManager.service
+Before=shutdown.target
+Conflicts=shutdown.target
 ConditionPathExists=!/var/lib/s10-modem/DISABLE
 
 [Service]
@@ -19,4 +22,4 @@ StandardOutput=journal
 StandardError=journal
 
 [Install]
-WantedBy=multi-user.target
+Also=s10-cp-bringup.timer

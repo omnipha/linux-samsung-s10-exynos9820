@@ -1,8 +1,11 @@
 [Unit]
 Description=Samsung Galaxy S10 Shannon CP bring-up and modem daemon
-After=systemd-modules-load.service local-fs.target
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target basic.target systemd-modules-load.service local-fs.target
 Wants=systemd-modules-load.service s10modemd.service
-Before=s10modemd.service ModemManager.service
+Before=s10modemd.service shutdown.target
+Conflicts=shutdown.target
 ConditionPathExistsGlob=|/lib/modules/%v/s10-cp-boot.ko*
 ConditionPathExistsGlob=|/lib/modules/%v/extra/s10-cp-boot.ko*
 
@@ -16,4 +19,4 @@ StandardError=journal
 RemainAfterExit=yes
 
 [Install]
-WantedBy=multi-user.target
+Also=s10-cp-bringup.timer

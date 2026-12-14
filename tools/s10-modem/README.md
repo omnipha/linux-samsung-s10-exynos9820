@@ -39,9 +39,12 @@ Install the userspace daemon, udev rule, and systemd unit:
 ```sh
 sudo make -C tools/s10-modem install
 sudo systemctl daemon-reload
-sudo systemctl enable --now s10-cp-bringup.service s10modemd.service
+sudo systemctl disable s10-cp-bringup.service s10modemd.service 2>/dev/null || true
+sudo systemctl enable --now s10-cp-bringup.timer
 ```
 
+`s10-cp-bringup.timer` triggers `s10-cp-bringup.service` 1 s after `graphical.target` / `multi-user.target`
+so the 15 s CP boot sequence does not delay `multi-user.target` or `graphical.target`.
 `s10-cp-bringup.sh` (installed as `/usr/local/bin/s10-cp-bringup`, driven by
 `s10-cp-bringup.service`) boots the CP via `boot2.sh` (when not yet powered)
 and **completes the SBD link / TTY bridge** (`initsbd`, `irq 0xcd`/`magic`/`irq 0xc2`,
