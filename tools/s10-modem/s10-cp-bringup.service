@@ -19,4 +19,4 @@ StandardError=journal
 RemainAfterExit=yes
 
 [Install]
-WantedBy=multi-user.target
+Also=s10-cp-bringup.timer
