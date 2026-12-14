@@ -19,7 +19,7 @@
 |---|---|---|---|
 | ✅ | Boot, storage | Linux `7.3.8` boots, `12 GiB` DRAM (#239), `ext4` + `zram0` swap (#353, #386) | Long-term reliability (#44) |
 | 🟡 | Stability | `1829 s` `7.3.8` soak ([load-44-soak-20261213.md](load-44-soak-20261213.md), #44); `3 h` `7.2` soak; early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
-| ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle (#21, #319, #366) | Active throttling at upper OPPs |
+| ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle ([cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md), #21, #319, #366) | Active throttling at upper OPPs |
 | 🟡 | microSD slot | `dwmmc2@13d00000` probes (`mmc0`), `2.8 V` rails ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | Physical card I/O (#255) |
 
 ## 🖥️ Display and input
@@ -59,4 +59,4 @@
 
 [Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Debian userspace](debian/) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Reconciled on Linux `7.3.8` (`7.3.8-ga1d739876e72`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
+Reconciled on Linux `7.3.8` (`7.3.8-ga6d96fdf9fee`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
