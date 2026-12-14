@@ -20,6 +20,11 @@ See [megapixels-beyond2lte.patch](megapixels-beyond2lte.patch) for the exact dif
    - Fix `start_focus()` (previously wrote boolean `1` to `V4L2_CID_FOCUS_ABSOLUTE`, moving `ak7374` to `0`/`1`, and blocked `V4L2_CID_AUTO_FOCUS_START`), `update_controls()` (checked `!state_io.gain.manual_req` for `V4L2_CID_FOCUS_AUTO` and let `main.c`'s uninitialized `focus.value_req = 0` slam the VCM to `0` on every auto frame), and `open_focus_controls()` (use `state.focus.min` instead of `0`).
    - Replace the broken contrast AF in `src/process_pipeline.c` (unsigned subtraction `(y - last_y)^2` wrapped to garbage, hardcoded range `200..1023` exceeded `ak7374`'s `0..511`) with signed 2D central-ROI gradient sharpness, dark-luma guard (`avg_luma < 8.0` parks at `af_default_pos`), coarse-to-fine sweep over `[focus.min .. focus.max]` (`coarse_step = range / 16`, `fine_step = coarse_step / 4`), `mp_process_pipeline_focus()` tap-to-focus (`has_auto_focus_start`), and throttled continuous re-lock checks.
 
+5. `mpegize.py` (`/usr/local/libexec/megapixels/mpegize.py`, GPLv2+):
+   - Fix `sa_read()` audio caps from `U16LE` to `S16LE` (matching `movie_audio_rec` `PA_SAMPLE_S16LE` / `.48000-s16le-stereo.sa`), guard empty initial audio/video paths, and cast frame `buffer.duration` to `int`.
+   - Remove the `10 MiB` `file.read()` truncation limit in `sa_read()`, `grw_read()`, and `jpeg_read()` (allowing `>10 MiB` `2016x1512` `RGBA` / `2304x1728` `RGB` `.grw` frames) and slice `rgb_data[:i]` before the `\0` footer.
+   - Prefer hardware `v4l2h264enc` (`extra-controls="c,frame_level_rate_control_enable=1,video_bitrate=4000000" ! h264parse`) in `pipeline_264enc()` before `x264enc`/`openh264enc` (since `x264enc` is not installed and `openh264enc` fails with `cmInitParaError` at `2016x1512`), and add a GStreamer `message::error` bus handler so pipeline errors exit cleanly instead of hanging.
+
 ## Calibration profiles (`.dcp`)
 
 [gen-dcp.py](gen-dcp.py) generates neutral colorimetric baseline DNG Camera Profile files (`samsung,beyond2lte,{rear,front,wide,tele}.dcp`) using CIE Illuminant A (`17`) / D65 (`21`) `ColorMatrix1`/`2`, D50 `ForwardMatrix1`/`2`, and an sRGB-like `ProfileToneCurve` (`[0.0, 0.0, 0.25, 0.54, 1.0, 1.0]`). Note: per-sensor ColorChecker target calibration remains open.

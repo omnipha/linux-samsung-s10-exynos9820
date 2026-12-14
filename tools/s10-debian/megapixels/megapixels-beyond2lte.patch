@@ -11,6 +11,143 @@ index ee97456..5f8e4c5 100644
  configure_file(
    output: 'config.h',
    configuration: conf)
+diff --git a/mpegize.py b/mpegize.py
+old mode 100644
+new mode 100755
+index a9464e5..ba1e18d
+--- a/mpegize.py
++++ b/mpegize.py
+@@ -22,9 +22,9 @@ import time
+ def gst_convert(mega_dir, out_file, use_jpeg):
+     def sa_read(name, t):
+         with open(name, "rb") as file:
+-            rgb_data = file.read(10*1024*1024)
++            rgb_data = file.read()
+ 
+-        caps_string = "audio/x-raw,format=U16LE,channels=2,rate=48000,layout=interleaved,channel-mask=3"
++        caps_string = "audio/x-raw,format=S16LE,channels=2,rate=48000,layout=interleaved,channel-mask=3"
+         caps = Gst.Caps.from_string(caps_string)
+ 
+         buffer = Gst.Buffer.new_wrapped(rgb_data)
+@@ -36,7 +36,7 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+         elif True:
+             buffer.pts = t
+             buffer.dts = t
+-        buffer.duration = (1000*1000*1000)/10.
++        buffer.duration = int((1000*1000*1000)/10)
+ 
+         return buffer, caps
+ 
+@@ -59,7 +59,12 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+         appsrc.set_property("block", True)
+ 
+         name = audio.get_path()
+-        buffer, caps = sa_read(name, 0)
++        if name:
++            buffer, caps = sa_read(name, 0)
++        else:
++            caps = Gst.Caps.from_string(
++                "audio/x-raw,format=S16LE,channels=2,rate=48000,layout=interleaved,channel-mask=3"
++            )
+ 
+         appsrc.set_property("caps", caps)
+         #appsrc.emit("push-buffer", buffer)
+@@ -135,11 +140,12 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+ 
+     def grw_read(name, t):
+         with open(name, "rb") as file:
+-            rgb_data = file.read(10*1024*1024)
+-        i = len(rgb_data)
+-        i -= 1
+-        while rgb_data[i] != 0:
++            rgb_data = file.read()
++        i = len(rgb_data) - 1
++        while i >= 0 and rgb_data[i] != 0:
+             i -= 1
++        if i < 0:
++            raise ValueError("Missing GRW NUL footer separator in " + name)
+         footer = rgb_data[i+1:]
+         sp = str(footer, 'ascii').split('\n')
+         # Create caps for the file
+@@ -152,7 +158,7 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+         if sp[-1] != "GRW":
+             print("Missing GRW footer")
+ 
+-        buffer = Gst.Buffer.new_wrapped(rgb_data)
++        buffer = Gst.Buffer.new_wrapped(rgb_data[:i])
+         # This does not work for interactive use.
+         if False:
+             time.sleep(1/30.)
+@@ -162,7 +168,7 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+         elif True:
+             buffer.pts = t
+             buffer.dts = t
+-        buffer.duration = (1000*1000*1000)/30.
++        buffer.duration = int((1000*1000*1000)/30)
+ 
+         return buffer, caps
+ 
+@@ -196,8 +202,7 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+ 
+     def jpeg_read(name, t):
+         with open(name, "rb") as file:
+-            rgb_data = file.read(10*1024*1024)
+-        i = len(rgb_data)
++            rgb_data = file.read()
+         buffer = Gst.Buffer.new_wrapped(rgb_data)
+ 
+         caps_string = "image/jpeg"
+@@ -212,7 +217,7 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+         elif True:
+             buffer.pts = t
+             buffer.dts = t
+-        buffer.duration = (1000*1000*1000)/30.
++        buffer.duration = int((1000*1000*1000)/30)
+ 
+         return buffer, caps
+ 
+@@ -256,15 +261,23 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+     else:
+         movie = grwVideo(path)
+     audio = grwAudio(path)
++    if not movie.get_name():
++        print("No video frames to encode", file=sys.stderr)
++        return
+     t1 = movie.get_time()
+-    t2 = audio.get_time()
+-    tm = min(t1,t2)
++    if audio.get_name():
++        t2 = audio.get_time()
++        tm = min(t1, t2)
++    else:
++        tm = t1
+     print("Time base is", tm)
+     movie.start_time = tm
+     audio.start_time = tm
+ 
+     def pipeline_264enc():
+-        if Gst.Registry.get().find_plugin("x264"):
++        if Gst.ElementFactory.find("v4l2h264enc"):
++            s = 'v4l2h264enc extra-controls="c,frame_level_rate_control_enable=1,video_bitrate=4000000" ! h264parse'
++        elif Gst.Registry.get().find_plugin("x264"):
+             s = "x264enc bitrate=3072 speed-preset=ultrafast"
+         else:
+             s = "openh264enc bitrate=3145728 ! h264parse"
+@@ -375,7 +388,14 @@ def gst_convert(mega_dir, out_file, use_jpeg):
+     # Set up bus to handle messages
+     bus = pipeline.get_bus()
+     bus.add_signal_watch()
++    def on_error(bus, message):
++        err, debug = message.parse_error()
++        print("GStreamer error:", err, debug, file=sys.stderr)
++        pipeline.set_state(Gst.State.NULL)
++        loop.quit()
++
+     bus.connect("message::eos", on_eos)
++    bus.connect("message::error", on_error)
+ 
+     # Set the pipeline to the playing state
+     pipeline.set_state(Gst.State.PLAYING)
 diff --git a/src/camera.c b/src/camera.c
 index 08c0c68..d97011c 100644
 --- a/src/camera.c
