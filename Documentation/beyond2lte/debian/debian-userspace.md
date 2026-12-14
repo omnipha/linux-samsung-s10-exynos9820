@@ -1027,3 +1027,14 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
   - **Battery & thermal (`max170xx_battery`, `max77705-charger` `Full`):** `capacity` `97 -> 97 %`, `charge_now` `3,847,000 -> 3,847,000 uAh`, `voltage_now` `4.3389–4.3416 V`, `current_now` min `-13.125 mA` / median `-0.937 mA` / max `+26.562 mA` / mean `-0.383 mA`, `current_avg` min `-1.562 mA` / median `+0.625 mA` / max `+1.875 mA` / mean `+0.716 mA`, `bat_temp` steady `29.5 °C`, `ap-thermal` `32.6–33.0 °C` (`32559–32990 m°C`). Unplugged discharge remains unmeasured on the USB-powered rig.
   - **CPU C2, devfreq & genpd:** `cpuidle` C2 (`state1`) residency over `1800.02 s`: `cpu0` `11.7 %` (`37,640` entries), `cpu1` `9.4 %` (`31,222`), `cpu2` `18.7 %` (`42,278`), `cpu3` `12.0 %` (`32,698`), `cpu4` `64.5 %` (`13,377`), `cpu5` `38.0 %` (`3,134`), `cpu6` `36.4 %` (`4,763`), `cpu7` `99.9 %` (`3,281`). `18500000.gpu` stayed at `156 MHz` across all `31` samples, `1a100000.memory-controller` scaled `421–2093 MHz`, and `G3D`/`MFC`/`ISPPRE`/`ISPLP`/`ISPHQ`/`G2D` remained `off-0` in `pm_genpd_summary`.
   - **Memory & IRQs:** `MemAvailable` rose `7,663.7 -> 7,820.7 MB`; `spi-s3c64xx` `+0`, `brcmfmac`/`wlan` `+0`, `15d60000.i2c` `+5,132`, `pcie` `+11,473`, `mct_tick` `+1,789,479`, with `0` errors in `dmesg -l err,crit,alert,emerg`.
+
+## 83. 30-Minute 10-Tab Chromium Memory, `zram0` & PSI Soak (`7.3.8-g688f5a7911cc`, `omnipha/linux-samsung-s10-exynos9820#408`)
+
+- **Measured on `mb007` (`7.3.8-g688f5a7911cc`, `1800.0 s`, `31` samples at `60 s` intervals, production `/etc/chromium.d/60-omnipha-mobile` flags with isolated temp `--user-data-dir=/tmp/chr10soak` leaving `~/.config/chromium` untouched):**
+  - Served `10` distinct local origins (`127.0.0.1:18201..18210`), each holding a `4 MiB` `Uint8Array`, `600` DOM nodes, and a `1 Hz` `1200×800` 2D canvas redraw + DOM counter update under `--renderer-process-limit=3 --process-per-site --enable-zero-copy`.
+  - **Target & process stability:** `pages` remained `10..10` across all `31` samples (`0` crashes/discards), `renderers` remained capped at `3..3` (`12..13` total Chromium processes), foreground tab `window.__tick` progressed `7 -> 1804` (`+1,797`), and background tabs progressed `2..6 -> 176..326`.
+  - **Memory, swap & PSI (`smaps_rollup`, `/proc/meminfo`, `/sys/block/zram0/mm_stat`, `/proc/pressure/memory`):**
+    - `PSS`: `504.3 MB` -> `537.5 MB` (`min 502.3 MB`, `max 537.5 MB`, `+33.2 MB` over `30 min`).
+    - `RSS`: `1,128.5 MB` -> `1,216.8 MB` (`max 1,217.3 MB`); `USS`: `321.0 MB` -> `352.5 MB` (`min 319.1 MB`, `max 352.5 MB`).
+    - `MemAvailable`: baseline `7,375.9 MB` -> soak `6,972.6 -> 7,151.6 MB` (`min 6,807.5 MB`).
+    - `SwapUsed`: `173.8 -> 173.8 MB` (`zram0` `170.6 -> 29.6 MB` unchanged, `0` swap growth); memory PSI deltas `some = 1,563 us`, `full = 1,422 us` (`some avg10 max = 0.0`); `panfrost_gem_shrinker_scan` delta `0`; `0` `dmesg` errors.
