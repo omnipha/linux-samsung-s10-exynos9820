@@ -49,7 +49,7 @@
 |---|---|---|---|
 | 🟡 | Audio | `S10` + `S10Mic` capture, `extcon-madera` + `UAIF0` headphone path (`7.3.8`, #375) | Audible playback, jack plug |
 | 🟡 | Cameras | All 5 sensors (`192 MiB` CMA, `dma-direct` guard #44), AF, OIS/`f/1.5`, torch/strobe, SoftISP AWB/AF/metadata (#17, #373) | Daylight CAF & `.dcp` |
-| ✅ | Video, JPEG codecs | `s5p-mfc` H.264/HEVC/VP8 4K (`10/10`) + `exynos-smfc` JPEG (`7.3.8`, #364, #344) | — |
+| ✅ | Video, JPEG codecs | `s5p-mfc` H.264/HEVC/VP8 4K (`10/10`), CPB/SysMMU teardown fix (`7.3.8-g5962e00788b4`) + `exynos-smfc` JPEG (`#364`, #344) | GStreamer `v4l2h264dec` `sizeimage=262144` clamp for `>256 KiB` frames |
 | 🟡 | Sensor hub | `ssp_bcm477x` 6 IIO devs, `iio-sensor-proxy` (`7.3.8`, [sensors-ssp-iio-8.md](sensors-ssp-iio-8.md), #343) | Physical rotation/prox |
 | 🟡 | Prox, ALS, SAR, HRM, Hall | SSP ALS/prox, `sx9330` (#253), `max86915` (#250), Hall (#261) (`7.3.8` sysfs) | Physical magnet/finger tests |
 | 🔴 | Fingerprint | Qualcomm QBT2000 isolated in TrustZone (#18) | No path planned |
@@ -59,4 +59,4 @@
 
 [Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Debian userspace](debian/) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Reconciled on Linux `7.3.8` (`7.3.8-ga6d96fdf9fee`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
+Reconciled on Linux `7.3.8` (`7.3.8-g5962e00788b4`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
