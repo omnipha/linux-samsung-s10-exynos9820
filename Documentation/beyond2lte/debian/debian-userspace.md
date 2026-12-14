@@ -935,3 +935,17 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
 
 
 
+
+## 76. `libcamera` SoftISP Metadata Delivery (`SimpleFrames` / `metadataReady`) & Lit-Scene AF Verification
+
+- **Root cause observed on `mb007` (`7.3.8-ga6d96fdf9fee`)**:
+  - `IPASoftSimple::processStats()` (`src/ipa/simple/soft_simple.cpp`) created a local `ControlList metadata(controls::controls)`, ran `algo->process(..., metadata)` (which populated `controls::AfState` and `controls::LensPosition`), and discarded `metadata` without emitting it back to `SoftwareIsp` or `SimplePipelineHandler`, so `cam --metadata` reported only `SensorTimestamp` on completed requests.
+- **Changes**:
+  - Added [libcamera/libcamera-softisp-metadata.patch](../../../tools/s10-debian/libcamera/libcamera-softisp-metadata.patch) (adapted from upstream `libcamera` `LGPL-2.1-or-later` commits `4e343af7dfbb` and `fb9908158644`, plus a `FrameMetadata::FrameSuccess` check in `SimpleCameraData::conversionOutputDone()` so cancelled/errored frames during `stopDevice()` never stall waiting for IPA metadata) and updated [libcamera/README.md](../../../tools/s10-debian/libcamera/README.md), [STATUS.md](../STATUS.md), and [status-details.md](../status-details.md).
+  - Verified strict zero-fuzz `git apply` for all 5 patches on pristine `debian/0.4.0-7` in order (`stop-fix` -> `awb-lut-fix` -> `exynos9820-beyond2lte` -> `af` -> `metadata`), rebuilt and installed `libcamera` to `/usr/local`, ran `sudo ldconfig`, and restarted `debian` `pipewire`/`pipewire-pulse`/`wireplumber`.
+- **Measured on `mb007` (`7.3.8-ga6d96fdf9fee`)**:
+  - **Torch-lit optical continuous-AF + live metadata (`cam -c 1 -s width=640,height=480 -C70 --metadata`, `white:torch=1` restored to `0`)**: coarse-to-fine scan stepped `LensPosition` (`0.000000 -> 5.459883 -> 3.639922 -> 4.187867 D`) with `AfState = 1` (`AfStateScanning`), then transitioned to `AfState = 2` (`AfStateFocused`) at `LensPosition = 4.050880 D` (`focus_absolute: 207`).
+  - **Manual -> Auto trigger metadata transition (`cam --script` + `--metadata`, `white:torch=1` restored to `0`)**: `AfMode=0, LensPosition=5.0` reported `AfState = 0` (`AfStateIdle`) / `LensPosition = 5.009785 D` (`focus_absolute: 256`), then frame `10` (`AfMode=1, AfTrigger=0`) transitioned `AfState = 0 -> 1 -> 2` (`focus_absolute: 0`).
+  - **Dark-room park & fixed-focus cameras**: dark `cam -c 1 -C8 --metadata` (pre-set `focus_absolute=400`) parked at `focus_absolute: 120` with `AfState = 1`, `LensPosition = 2.348337`; fixed-focus `cam -c 2 -C5 --metadata` (`s5k3p9`) completed cleanly with `SensorTimestamp`; `cam -c 1..5 -C3` `5/5` OK.
+  - **GStreamer, PipeWire stop-cancel, `snapshot`, `megapixels` & system health**: `gst-launch-1.0 libcamerasrc` (`timeout -s INT 2`, `rc=0`), `pipewiresrc num-buffers=15 ! videoconvert ! video/x-raw,width=640,height=480 ! vp8enc ! webmmux ! fakesink` (`PIPEWIRE_VP8_WEBM_OK`), `3x` mid-stream `pipewiresrc` `SIGINT` disconnects (`0` PipeWire/WirePlumber errors), `snapshot` (`48.0.1`) and `megapixels` (`2.0.0-alpha2`) awake (`PowerSaveMode 0 -> 3`) with `0` errors; `cooling_device0..2` active throttling verified (`741`/`60`/`242` transitions).
+  - **Open**: daytime real-world textured target CAF & ColorChecker `.dcp` calibration remain open.

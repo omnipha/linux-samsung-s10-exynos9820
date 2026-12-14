@@ -1,0 +1,265 @@
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index 390dc52..598fe3b 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -85,6 +85,7 @@ public:
+ 	Signal<FrameBuffer *> inputBufferReady;
+ 	Signal<FrameBuffer *> outputBufferReady;
+ 	Signal<uint32_t, uint32_t> ispStatsReady;
++	Signal<uint32_t, const ControlList &> metadataReady;
+ 	Signal<const ControlList &> setSensorControls;
+ 	Signal<int32_t> setLensPosition;
+ 
+diff --git a/include/libcamera/ipa/soft.mojom b/include/libcamera/ipa/soft.mojom
+index 2b1ac19..373db91 100644
+--- a/include/libcamera/ipa/soft.mojom
++++ b/include/libcamera/ipa/soft.mojom
+@@ -43,4 +43,5 @@ interface IPASoftEventInterface {
+ 	setSensorControls(libcamera.ControlList sensorControls);
+ 	setLensPosition(int32 position);
+ 	setIspParams();
++	metadataReady(uint32 frame, libcamera.ControlList metadata);
+ };
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index d0536aa..3533c9e 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -313,15 +313,10 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
+ 	frameContext.sensor.gain = camHelper_ ? camHelper_->gain(again) : again;
+ 
+-	/*
+-	 * Software ISP currently does not produce any metadata. Use an empty
+-	 * ControlList for now.
+-	 *
+-	 * \todo Implement proper metadata handling
+-	 */
+ 	ControlList metadata(controls::controls);
+ 	for (auto const &algo : algorithms())
+ 		algo->process(context_, frame, frameContext, stats_, metadata);
++	metadataReady.emit(frame, metadata);
+ 
+ 	/* Sanity check */
+ 	if (!sensorControls.contains(V4L2_CID_EXPOSURE) ||
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index d0b4f07..a79caf8 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -182,6 +182,56 @@ LOG_DEFINE_CATEGORY(SimplePipeline)
+ 
+ class SimplePipelineHandler;
+ 
++struct SimpleFrameInfo {
++	SimpleFrameInfo(uint32_t f, Request *r, bool m)
++		: frame(f), request(r), metadataRequired(m), metadataProcessed(false)
++	{
++	}
++
++	uint32_t frame;
++	Request *request;
++	bool metadataRequired;
++	bool metadataProcessed;
++};
++
++class SimpleFrames
++{
++public:
++	void create(Request *request, bool metadataRequired);
++	void destroy(uint32_t frame);
++	void clear();
++
++	SimpleFrameInfo *find(uint32_t frame);
++
++private:
++	std::map<uint32_t, SimpleFrameInfo> frameInfo_;
++};
++
++void SimpleFrames::create(Request *request, bool metadataRequired)
++{
++	const uint32_t frame = request->sequence();
++	auto [it, inserted] = frameInfo_.try_emplace(frame, frame, request, metadataRequired);
++	ASSERT(inserted);
++}
++
++void SimpleFrames::destroy(uint32_t frame)
++{
++	frameInfo_.erase(frame);
++}
++
++void SimpleFrames::clear()
++{
++	frameInfo_.clear();
++}
++
++SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
++{
++	auto info = frameInfo_.find(frame);
++	if (info == frameInfo_.end())
++		return nullptr;
++	return &info->second;
++}
++
+ struct SimplePipelineInfo {
+ 	const char *driver;
+ 	/*
+@@ -295,15 +345,18 @@ public:
+ 
+ 	std::unique_ptr<Converter> converter_;
+ 	std::unique_ptr<SoftwareIsp> swIsp_;
++	SimpleFrames frameInfo_;
+ 
+ private:
+ 	void tryPipeline(unsigned int code, const Size &size);
+ 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
+ 
++	void tryCompleteRequest(Request *request);
+ 	void conversionInputDone(FrameBuffer *buffer);
+ 	void conversionOutputDone(FrameBuffer *buffer);
+ 
+ 	void ispStatsReady(uint32_t frame, uint32_t bufferId);
++	void metadataReady(uint32_t frame, const ControlList &metadata);
+ 	void setSensorControls(const ControlList &sensorControls);
+ 	void setLensPosition(int32_t position);
+ };
+@@ -543,6 +596,7 @@ int SimpleCameraData::init()
+ 			swIsp_->inputBufferReady.connect(this, &SimpleCameraData::conversionInputDone);
+ 			swIsp_->outputBufferReady.connect(this, &SimpleCameraData::conversionOutputDone);
+ 			swIsp_->ispStatsReady.connect(this, &SimpleCameraData::ispStatsReady);
++			swIsp_->metadataReady.connect(this, &SimpleCameraData::metadataReady);
+ 			swIsp_->setSensorControls.connect(this, &SimpleCameraData::setSensorControls);
+ 			swIsp_->setLensPosition.connect(this, &SimpleCameraData::setLensPosition);
+ 		}
+@@ -789,7 +843,10 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 			/* No conversion, just complete the request. */
+ 			Request *request = buffer->request();
+ 			pipe->completeBuffer(request, buffer);
+-			pipe->completeRequest(request);
++			SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++			if (info)
++				info->metadataRequired = false;
++			tryCompleteRequest(request);
+ 			return;
+ 		}
+ 
+@@ -807,7 +864,10 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		const RequestOutputs &outputs = conversionQueue_.front();
+ 		for (auto &[stream, buf] : outputs.outputs)
+ 			pipe->completeBuffer(outputs.request, buf);
+-		pipe->completeRequest(outputs.request);
++		SimpleFrameInfo *info = frameInfo_.find(outputs.request->sequence());
++		if (info)
++			info->metadataRequired = false;
++		tryCompleteRequest(outputs.request);
+ 		conversionQueue_.pop();
+ 
+ 		return;
+@@ -865,7 +925,7 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 
+ 	/* Otherwise simply complete the request. */
+ 	pipe->completeBuffer(request, buffer);
+-	pipe->completeRequest(request);
++	tryCompleteRequest(request);
+ }
+ 
+ void SimpleCameraData::clearIncompleteRequests()
+@@ -876,6 +936,24 @@ void SimpleCameraData::clearIncompleteRequests()
+ 	}
+ }
+ 
++void SimpleCameraData::tryCompleteRequest(Request *request)
++{
++	if (request->hasPendingBuffers())
++		return;
++
++	SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++	if (!info) {
++		/* Something is really wrong, let's return. */
++		return;
++	}
++
++	if (info->metadataRequired && !info->metadataProcessed)
++		return;
++
++	frameInfo_.destroy(info->frame);
++	pipe()->completeRequest(request);
++}
++
+ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ {
+ 	/* Queue the input buffer back for capture. */
+@@ -888,8 +966,13 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ 	/* Complete the buffer and the request. */
+ 	Request *request = buffer->request();
++	if (buffer->metadata().status != FrameMetadata::FrameSuccess) {
++		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++		if (info)
++			info->metadataRequired = false;
++	}
+ 	if (pipe->completeBuffer(request, buffer))
+-		pipe->completeRequest(request);
++		tryCompleteRequest(request);
+ }
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+@@ -898,6 +981,17 @@ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ 			     delayedCtrls_->get(frame));
+ }
+ 
++void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
++{
++	SimpleFrameInfo *info = frameInfo_.find(frame);
++	if (!info)
++		return;
++
++	info->request->metadata().merge(metadata);
++	info->metadataProcessed = true;
++	tryCompleteRequest(info->request);
++}
++
+ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ {
+ 	delayedCtrls_->push(sensorControls);
+@@ -1408,6 +1502,7 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 
+ 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+ 
++	data->frameInfo_.clear();
+ 	data->clearIncompleteRequests();
+ 	data->conversionBuffers_.clear();
+ 
+@@ -1436,6 +1531,7 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ 		}
+ 	}
+ 
++	data->frameInfo_.create(request, data->useConversion_ && !!data->swIsp_);
+ 	if (data->useConversion_) {
+ 		data->conversionQueue_.push({ request, std::move(buffers) });
+ 		if (data->swIsp_)
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 7140c97..1a9e744 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -58,6 +58,11 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
+  * \brief A signal emitted when the statistics for IPA are ready
+  */
+ 
++/**
++ * \var SoftwareIsp::metadataReady
++ * \brief A signal emitted when the metadata for IPA is ready
++ */
++
+ /**
+  * \var SoftwareIsp::setSensorControls
+  * \brief A signal emitted when the values to write to the sensor controls are
+@@ -155,6 +160,10 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, CameraSensor *sensor,
+ 	}
+ 
+ 	ipa_->setIspParams.connect(this, &SoftwareIsp::saveIspParams);
++	ipa_->metadataReady.connect(this,
++				    [this](uint32_t frame, const ControlList &metadata) {
++					    metadataReady.emit(frame, metadata);
++				    });
+ 	ipa_->setSensorControls.connect(this, &SoftwareIsp::setSensorCtrls);
+ 	ipa_->setLensPosition.connect(this, &SoftwareIsp::setLensPos);
+ 

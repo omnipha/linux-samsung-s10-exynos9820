@@ -19,7 +19,7 @@
 |---|---|---|---|
 | ✅ | Boot, storage | Linux `7.3.8` boots, `12 GiB` DRAM (#239), `ext4` + `zram0` swap (#353, #386) | Long-term reliability (#44) |
 | 🟡 | Stability | `1829 s` `7.3.8` soak ([load-44-soak-20261213.md](load-44-soak-20261213.md), #44); `3 h` `7.2` soak; early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
-| ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle ([cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md), #21, #319, #366) | Active throttling at upper OPPs |
+| ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle, active `cpu0`/`4`/`6` throttling ([cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md), #21, #319, #366) | `g3d` `88 °C` trip |
 | 🟡 | microSD slot | `dwmmc2@13d00000` probes (`mmc0`), `2.8 V` rails ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | Physical card I/O (#255) |
 
 ## 🖥️ Display and input
@@ -48,7 +48,7 @@
 | | Area | State | Open |
 |---|---|---|---|
 | 🟡 | Audio | `S10` + `S10Mic` capture, `extcon-madera` + `UAIF0` headphone path (`7.3.8`, #375) | Audible playback, jack plug |
-| 🟡 | Cameras | All 5 sensors (`192 MiB` CMA, `dma-direct` guard #44), AF, OIS/`f/1.5`, torch/strobe, SoftISP (#17, #373) | Color/AWB, continuous AF |
+| 🟡 | Cameras | All 5 sensors (`192 MiB` CMA, `dma-direct` guard #44), AF, OIS/`f/1.5`, torch/strobe, SoftISP AWB/AF/metadata (#17, #373) | Daylight CAF & `.dcp` |
 | ✅ | Video, JPEG codecs | `s5p-mfc` H.264/HEVC/VP8 4K (`10/10`) + `exynos-smfc` JPEG (`7.3.8`, #364, #344) | — |
 | 🟡 | Sensor hub | `ssp_bcm477x` 6 IIO devs, `iio-sensor-proxy` (`7.3.8`, [sensors-ssp-iio-8.md](sensors-ssp-iio-8.md), #343) | Physical rotation/prox |
 | 🟡 | Prox, ALS, SAR, HRM, Hall | SSP ALS/prox, `sx9330` (#253), `max86915` (#250), Hall (#261) (`7.3.8` sysfs) | Physical magnet/finger tests |
