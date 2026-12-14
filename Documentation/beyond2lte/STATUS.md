@@ -18,7 +18,7 @@
 | | Area | State | Open |
 |---|---|---|---|
 | ✅ | Boot, storage | Linux `7.3.8` boots, `12 GiB` DRAM (#239), `ext4` + `zram0` swap (#353, #386) | Long-term reliability (#44) |
-| 🟡 | Stability | `1829 s` `7.3.8` soak ([load-44-soak-20261213.md](load-44-soak-20261213.md), #44); `3 h` `7.2` soak; early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
+| 🟡 | Stability | `1829 s` + `1830 s` `7.3.8` soaks ([load-44-soak-20261213.md](load-44-soak-20261213.md), #44); `3 h` `7.2` soak; early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
 | ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle, active `cpu0`/`4`/`6` throttling ([cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md), #21, #319, #366) | `g3d` `88 °C` trip |
 | 🟡 | microSD slot | `dwmmc2@13d00000` probes (`mmc0`), `2.8 V` rails ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | Physical card I/O (#255) |
 
