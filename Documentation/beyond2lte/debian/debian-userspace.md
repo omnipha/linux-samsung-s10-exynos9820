@@ -989,3 +989,12 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
 - **Measured on `mb007` (`7.3.8-g688f5a7911cc`)**:
   - **All 4 cameras (`Rear` `s5k2l4`, `Front` `s5k3j1`, `Wide` `s5k3p9`, `Tele` `s5k3m3`)**: live `Megapixels` screenshots confirmed clean debayering, sharp focus (`Rear`/`Front`/`Tele`), `0` GL errors, `0` vertical stripes, `0` rainbow highlight rings, and `0` `zbar` unsupported-format warnings.
   - **Photo & movie capture (`@DEFAULT_AUDIO_SINK@` `[MUTED]`)**: `Rear` shutter tap produced clean `4032x3024` `24 MiB` DNG (`BitsPerSample: 16`, `WhiteLevel: 1023`, `AsShotNeutral: 1.2097 1 1.3018`) and `2.8 MiB` postprocessed JPEG (verified visually; temp captures deleted), and `VID` movie tap produced `557 KiB` `.mkv` playing cleanly in `gst-launch-1.0 playbin` to EOS (deleted afterwards).
+
+## 80. Video Thumbnailing in Files (`ffmpegthumbnailer`) (`omnipha/linux-samsung-s10-exynos9820#402`)
+
+- **Problem observed on `mb007` (`7.3.8-g688f5a7911cc`)**:
+  - `Megapixels` records `.mkv` (`v4l2h264enc`) clips and `Snapshot` records `.webm` (`vp8enc`) clips, yet `/usr/share/thumbnailers/` carried only image/PDF thumbnailers (`evince`, `gdk-pixbuf-thumbnailer`, `heif`, `jxl`, `librsvg`, `webp-pixbuf`), so `GnomeDesktop.DesktopThumbnailFactory.can_thumbnail()` returned `False` for both `video/x-matroska` and `video/webm`.
+- **Change**:
+  - Installed `ffmpegthumbnailer` (`2.2.3-2`, `--no-install-recommends`, adding `/usr/share/thumbnailers/ffmpegthumbnailer.thumbnailer`).
+- **Measured on `mb007` (`7.3.8-g688f5a7911cc`)**:
+  - `GnomeDesktop.DesktopThumbnailFactory` (`bwrap` sandbox verified for `debian`) returned `can=True` and generated valid `128x96` PNG thumbnails for both `video/x-matroska` (`test.mkv` from `v4l2h264enc ! matroskamux`, `3,145` B) and `video/webm` (`test.webm` from `vp8enc ! webmmux`, `3,173` B); `nautilus` launched on the test directory with `0` sandbox/thumbnailer warnings (temp files/thumbnails deleted afterwards).
