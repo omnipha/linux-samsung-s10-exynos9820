@@ -77,3 +77,16 @@ commit `48c85a2d0`):
    - Post-coexistence `s5k4ha` capture (`768x576`, `EXPOSURE=620`, `GAIN=512`): `mean=142.598`, `min=54`, `max=1023`, `>70: 94.117%`, SHA-256 `b83803000b0bb654dc30bb521a149902d779419babbe0bcd2b3e9acf40711e93`, `rc=0`.
 5. **Companion sanity**:
    - `wlan0` UP, `s10-g3d-render 3` (`Mali-G76 MC12 (Panfrost)`, `200` frames, `66.4 fps`), `hci0` `Powered: yes`.
+
+---
+
+## 3. Linux `7.3.8` Verification & Full-Resolution Capture (`7.3.8-g688f5a7911cc`, Issue `#430`) (`measured`)
+
+Measured on **2026-12-14** on `mb007` running `7.3.8-g688f5a7911cc` (`192 MiB` CMA, `s5k4ha 13-0010` -> `csis-17090000.camera-csis` -> `/dev/video6`, `/dev/media3`):
+
+1. **V4L2 RAW10 (`SGRBG10` / `BA10`, 4 buffers, `SKIP=3`) via `tools/s10-camera/s5k4ha-capture`**:
+   - **`768x576` illuminated (`EXPOSURE=620`, `GAIN=512`)**: `884,736` bytes (`bpl=1536`), `samples=442,368`, **mean `124.714`**, `min=55`, `max=1023`, `std=60.642`, `>70: 96.175%`, SHA-256 `81a9c5df5c049e5b1d1cf2b90a69079401883e4e3ee7c1885b23f599a6415bd3`.
+   - **`768x576` dark control (`EXPOSURE=4`, `GAIN=32`)**: `884,736` bytes, `samples=442,368`, **mean `64.109`**, `min=62`, `max=66`, `std=0.520`, `>70: 0.000%`, SHA-256 `5dbdecd49907b0254f78e4299aa51221a44de5b9852b9278443de52f42dba79d`.
+   - **Full-resolution `3104x2326` (`EXPOSURE=2369`, `GAIN=512`)**: succeeds cleanly under `192 MiB` CMA (`14,439,808` bytes, `bpl=6208`, `samples=7,219,904`, **mean `351.218`**, `min=0`, `max=1023`, `std=212.282`, `>70: 99.548%`, SHA-256 `e83970b2bc2223edddc6ba8308b772e1678e40cdd6f6cf26b217a2dae9361ef6`).
+2. **`libcamera` SoftISP (`cam -c 5 -C4`, `/base/soc@0/usi@108d00c0/i2c@108d0000/sensor@10`)**:
+   - Configured `3100x2326-ABGR8888` (`IPASoft: Exposure 4-2369, gain 1-16 (0.15)`), captured `4` frames (`28,842,400` bytes/frame, up to `24.07 fps`) with `0` kernel errors.
