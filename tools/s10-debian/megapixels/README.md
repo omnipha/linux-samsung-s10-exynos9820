@@ -24,6 +24,16 @@ See [megapixels-beyond2lte.patch](megapixels-beyond2lte.patch) for the exact dif
    - Fix `sa_read()` audio caps from `U16LE` to `S16LE` (matching `movie_audio_rec` `PA_SAMPLE_S16LE` / `.48000-s16le-stereo.sa`), guard empty initial audio/video paths, and cast frame `buffer.duration` to `int`.
    - Remove the `10 MiB` `file.read()` truncation limit in `sa_read()`, `grw_read()`, and `jpeg_read()` (allowing `>10 MiB` `2016x1512` `RGBA` / `2304x1728` `RGB` `.grw` frames) and slice `rgb_data[:i]` before the `\0` footer.
    - Prefer hardware `v4l2h264enc` (`extra-controls="c,frame_level_rate_control_enable=1,video_bitrate=4000000" ! h264parse`) in `pipeline_264enc()` before `x264enc`/`openh264enc` (since `x264enc` is not installed and `openh264enc` fails with `cmInitParaError` at `2016x1512`), and add a GStreamer `message::error` bus handler so pipeline errors exit cleanly instead of hanging.
+6. `data/debayer.vert`, `data/debayer.frag`, & `src/zbar_pipeline.c` (unpacked 16-bit LE RAW10 preview & QR/barcode support):
+   - `data/debayer.frag`: unpack little-endian 16-bit byte pairs for `FMT_{BGGR,GBRG,GRBG,RGGB}10` (`(low * 255.0 + high * 65280.0) / 1023.0`, adapted from `butztill/s10-linux` `patches/megapixels-unpacked-raw10.patch`, GPL-3.0-only, with bounds clamping and `top_right_uv`/`bottom_left_uv` vertex swap correction), clamp post-matrix RGB to `[0.0, 1.0]`, and guard `pow()` against non-positive inputs. This fixes the highlight rainbow wrap-around, false color casts, and broken software AE/AWB/AF stats across all four `s5k-cis` sensors.
+   - `data/debayer.vert`: switch shader precision from `mediump` (`fp16` on Panfrost, which quantized `uv.x / pixel_size.x` past `1024` pixels and caused vertical Bayer-parity striping) to `highp` (`fp32`).
+   - `src/zbar_pipeline.c`: decode unpacked `V4L2_PIX_FMT_S{BGGR,GBRG,GRBG,RGGB}10` (`uint16_t >> 2`) into `Y800` for live ZBar QR/barcode scanning instead of dropping preview frames as unsupported.
+7. `src/process_pipeline.c` (`save_dng()` unpacked RAW10 + stride):
+   - When `v4l_pixfmt` is unpacked `10`/`12`-bit Bayer (`S{BGGR,GBRG,GRBG,RGGB}{10,12}`), set `dng.bit_depth = 16` while keeping the `10`/`12`-bit `WhiteLevel` (`1023`), and call `libdng_set_stride(&dng, width_to_bytes + padding)` (requires `libdng >= 0.2.2`).
+
+## `libdng` `0.2.2` stride fix (`/usr/local/lib/aarch64-linux-gnu/libdng.so.1.2.0`)
+
+Debian `trixie` packages `libdng1` (`0.2.1-2`), whose `libdng_write_with_thumbnail()` advances the input buffer by `width` bytes per row regardless of pixel bit depth, scrambling multi-byte raw frames (`SGRBG10` at `4032x3024` has `8064` bytes/row). Install upstream `megapixels-org/libdng` tag `0.2.2` (`438df53`, MIT license) with `--prefix=/usr/local --libdir=lib/aarch64-linux-gnu` and run `sudo ldconfig` (`meson test` `4/4 OK`).
 
 ## Calibration profiles (`.dcp`)
 

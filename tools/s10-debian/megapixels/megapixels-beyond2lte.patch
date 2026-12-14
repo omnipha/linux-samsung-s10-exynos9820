@@ -1,3 +1,71 @@
+diff --git a/data/debayer.frag b/data/debayer.frag
+index a9fd0c8..914ece8 100644
+--- a/data/debayer.frag
++++ b/data/debayer.frag
+@@ -12,16 +12,42 @@ varying vec2 top_right_uv;
+ varying vec2 bottom_left_uv;
+ varying vec2 bottom_right_uv;
+ 
++/* V4L2 unpacked RAW10 stores each sample in a little-endian 16-bit
++ * word. The input GL_LUMINANCE texture holds the individual bytes.
++ * Adapted from butztill/s10-linux megapixels-unpacked-raw10.patch (GPL-3.0-only). */
++#if defined(FMT_BGGR10) || defined(FMT_GBRG10) || defined(FMT_GRBG10) || defined(FMT_RGGB10)
++#define UNPACKED_RAW10
++uniform float row_length;
++uniform vec2 pixel_size;
++float sample_raw(vec2 uv)
++{
++    float px = clamp(floor(uv.x / pixel_size.x), 0.0, row_length * 0.5 - 1.0);
++    float x = px * 2.0;
++    float y = clamp(uv.y, 0.0, 1.0);
++    float low = texture2D(texture, vec2((x + 0.5) / row_length, y)).r;
++    float high = texture2D(texture, vec2((x + 1.5) / row_length, y)).r;
++    return clamp((low * 255.0 + high * 65280.0) / 1023.0, 0.0, 1.0);
++}
++#endif
++
+ void
+ main()
+ {
+     // Note the coordinates for texture samples need to be a varying, as the
+     // Mali-400 has this as a fast path allowing 32-bit floats. Otherwise
+     // they end up as 16-bit floats and that's not accurate enough.
++    #ifdef UNPACKED_RAW10
++    // The shared vertex shader's top_right/bottom_left names are reversed.
++    vec4 samples = vec4(sample_raw(top_left_uv),
++                        sample_raw(bottom_left_uv),
++                        sample_raw(top_right_uv),
++                        sample_raw(bottom_right_uv));
++    #else
+     vec4 samples = vec4(texture2D(texture, top_left_uv).r,
+     texture2D(texture, top_right_uv).r,
+     texture2D(texture, bottom_left_uv).r,
+     texture2D(texture, bottom_right_uv).r);
++    #endif
+ 
+     #if defined(CFA_BGGR)
+     vec3 color = vec3(samples.w, (samples.y + samples.z) / 2.0, samples.x);
+@@ -35,7 +61,8 @@ main()
+ 
+     color -= blacklevel;
+     color *= color_matrix;
++    color = clamp(color, 0.0, 1.0);
+ 
+-    vec3 gamma_color = pow(color, vec3(inv_gamma));
++    vec3 gamma_color = pow(max(color, vec3(1e-6)), vec3(inv_gamma));
+     gl_FragColor = vec4(gamma_color, 1);
+ }
+diff --git a/data/debayer.vert b/data/debayer.vert
+index 057ffc3..d11e05a 100644
+--- a/data/debayer.vert
++++ b/data/debayer.vert
+@@ -1,5 +1,5 @@
+ #ifdef GL_ES
+-precision mediump float;
++precision highp float;
+ #endif
+ 
+ attribute vec2 vert;
 diff --git a/meson.build b/meson.build
 index ee97456..5f8e4c5 100644
 --- a/meson.build
@@ -12,9 +80,7 @@ index ee97456..5f8e4c5 100644
    output: 'config.h',
    configuration: conf)
 diff --git a/mpegize.py b/mpegize.py
-old mode 100644
-new mode 100755
-index a9464e5..ba1e18d
+index a9464e5..ba1e18d 100755
 --- a/mpegize.py
 +++ b/mpegize.py
 @@ -22,9 +22,9 @@ import time
@@ -782,7 +848,7 @@ index 811f549..b5b18ce 100644
                        state.focus.value,
                        !state.focus.manual,
 diff --git a/src/process_pipeline.c b/src/process_pipeline.c
-index 7113a2f..137694a 100644
+index 7113a2f..10db599 100644
 --- a/src/process_pipeline.c
 +++ b/src/process_pipeline.c
 @@ -385,100 +385,211 @@ update_control(controlstate *control)
@@ -1095,7 +1161,35 @@ index 7113a2f..137694a 100644
                  framecounter = 0;
                  process_aaa();
          }
-@@ -1261,9 +1376,12 @@ process_image_for_capture(const uint8_t *image, int count)
+@@ -1110,6 +1225,27 @@ save_dng(const uint8_t *image, char *fname, int count)
+ 
+         libdng_set_datetime_now(&dng);
+         libdng_set_mode_from_pixfmt(&dng, state_proc.mode->v4l_pixfmt);
++        switch (state_proc.mode->v4l_pixfmt) {
++        case V4L2_PIX_FMT_SBGGR10:
++        case V4L2_PIX_FMT_SGBRG10:
++        case V4L2_PIX_FMT_SGRBG10:
++        case V4L2_PIX_FMT_SRGGB10:
++        case V4L2_PIX_FMT_SBGGR12:
++        case V4L2_PIX_FMT_SGBRG12:
++        case V4L2_PIX_FMT_SGRBG12:
++        case V4L2_PIX_FMT_SRGGB12:
++                /* Unpacked 10/12-bit V4L2 samples sit in 16-bit LE words; write
++                 * 16-bit TIFF scanlines while preserving the 10/12-bit whitelevel. */
++                dng.bit_depth = 16;
++                break;
++        default:
++                break;
++        }
++        libdng_set_stride(&dng,
++                          libmegapixels_mode_width_to_bytes(state_proc.mode->format,
++                                                            state_proc.mode->width) +
++                          libmegapixels_mode_width_to_padding(state_proc.mode->format,
++                                                              state_proc.mode->width));
+         if (state_proc.configuration->make != NULL &&
+             state_proc.configuration->model != NULL) {
+                 libdng_set_make_model(&dng,
+@@ -1261,9 +1397,12 @@ process_image_for_capture(const uint8_t *image, int count)
  static void
  post_process_finished(GSubprocess *proc, GAsyncResult *res, GdkTexture *thumb)
  {
@@ -1110,7 +1204,7 @@ index 7113a2f..137694a 100644
  
          // The last line contains the file name
          int end = strlen(stdout);
-@@ -1366,7 +1484,7 @@ process_image(MPPipeline *pipeline, const MPBuffer *buffer)
+@@ -1366,7 +1505,7 @@ process_image(MPPipeline *pipeline, const MPBuffer *buffer)
                        state_proc.mode->height;
          uint8_t *image = malloc(size);
          memcpy(image, buffer->data, size);
@@ -1119,7 +1213,7 @@ index 7113a2f..137694a 100644
  
  	if (movie_recording) {
  		char name[1024];
-@@ -1452,7 +1570,7 @@ mp_process_pipeline_process_image(MPBuffer buffer)
+@@ -1452,7 +1591,7 @@ mp_process_pipeline_process_image(MPBuffer buffer)
          // If we haven't processed the previous frame yet, drop this one
          if (frames_received != frames_processed && !is_capturing) {
  		printf("Dropping frame\n");
@@ -1128,7 +1222,7 @@ index 7113a2f..137694a 100644
                  return;
          }
  
-@@ -1539,10 +1657,80 @@ mod(int a, int b)
+@@ -1539,10 +1678,80 @@ mod(int a, int b)
          return r < 0 ? r + b : r;
  }
  
@@ -1209,7 +1303,7 @@ index 7113a2f..137694a 100644
          state_proc.configuration = new_state->configuration;
          state_proc.camera = new_state->camera;
  
-@@ -1563,14 +1751,17 @@ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
+@@ -1563,14 +1772,17 @@ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
          state_proc.exposure.control = new_state->exposure.control;
          state_proc.exposure.auto_control = new_state->exposure.auto_control;
          state_proc.exposure.value = new_state->exposure.value;
@@ -1227,7 +1321,7 @@ index 7113a2f..137694a 100644
  
          const bool output_changed =
                  !libmegapixels_mode_equals(state_proc.mode,
-@@ -1628,53 +1819,18 @@ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
+@@ -1628,53 +1840,18 @@ update_state(MPPipeline *pipeline, const mp_state_proc *new_state)
                  on_output_changed(format_changed);
          }
  
@@ -1314,3 +1408,29 @@ index 7517e0c..00c3f1f 100644
 +        bool can_af_trigger;
          bool flash_enabled;
  } mp_state_proc;
+diff --git a/src/zbar_pipeline.c b/src/zbar_pipeline.c
+index 59d5c4c..0e725bb 100644
+--- a/src/zbar_pipeline.c
++++ b/src/zbar_pipeline.c
+@@ -239,6 +239,21 @@ process_image(MPPipeline *pipeline, MPZBarImage **_image)
+                                 padding_offset += padding_bytes * 2;
+                         }
+                         break;
++                case V4L2_PIX_FMT_SBGGR10:
++                case V4L2_PIX_FMT_SGBRG10:
++                case V4L2_PIX_FMT_SGRBG10:
++                case V4L2_PIX_FMT_SRGGB10: {
++                        size_t stride = row_length + padding_bytes;
++                        for (int y = 0; y < height * 2; y += 2) {
++                                const uint8_t *row = image->data + stride * (size_t)y;
++                                for (int x = 0; x < width * 2; x += 2) {
++                                        uint16_t sample = (uint16_t)row[x * 2] |
++                                                          ((uint16_t)row[x * 2 + 1] << 8);
++                                        data[i++] = (uint8_t)(sample >> 2);
++                                }
++                        }
++                        break;
++                }
+                 default:
+                         printf("Preview pixel format not supported - zbar won't work\n");
+ 			free(data);
