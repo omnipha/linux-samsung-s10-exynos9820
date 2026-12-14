@@ -87,7 +87,7 @@
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Internal storage | Root filesystem and compressed swap survive `64 GiB` write soak ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Long-term stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
+| ✅ | Internal storage | Root filesystem and compressed swap survive `364 GiB` `3 h` write soak ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Cross-unit stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
 | 🟡 | microSD card slot | Card controller and `2.8 V` power rail initialize cleanly ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | [Physical card R/W (#255)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/255) |
 
 ## 🔋 Power, heat and charging
@@ -105,7 +105,7 @@
 | | Area | State | Open |
 |---|---|---|---|
 | ✅ | Boot & memory | Boots Linux `7.3.8` in `~5 s` kernel with `12 GiB` RAM ([dram-12g-239.md](dram-12g-239.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
-| 🟡 | Stability under load | Two `30-min` full-system soaks and 10-tab browser soak pass ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Multi-hour 7.3.8 soak (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
+| ✅ | Stability under load | `3 h` full-system soak (`364 GiB` writes, `577` GPU/codec/cam cycles) and 10-tab browser soak pass ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Cross-unit stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
 | 🟡 | Flip-cover Hall sensor | Dual magnetic cover-switch inputs register on boot ([hall-sensors-261.md](hall-sensors-261.md)) | [Magnet cover test (#423)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/423) |
 | ✅ | Video & JPEG codecs | Hardware `4K` H.264/HEVC, VP8 and JPEG encode/decode pass ([mfc-231.md](mfc-231.md)) | None |
 
@@ -113,4 +113,4 @@
 
 [Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Debian userspace](debian/) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Reconciled on Linux `7.3.8` (`7.3.8-g688f5a7911cc`); some deep-dive soaks (`3 h` load, `6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
+Reconciled on Linux `7.3.8` (`7.3.8-g688f5a7911cc`); some deep-dive soaks (`6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
