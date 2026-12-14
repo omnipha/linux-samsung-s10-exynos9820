@@ -30,7 +30,7 @@
 | ✅ | Brightness | `s10-panel` AOR `0..255`, `bl_power`, `GAMMA_LUT`, `deck` adaptive (#15, #335) | Visual luminance check |
 | ✅ | Touch | `s6sy761` `17` slots, `0..4096`, rotated hits ([phosh-display-touch.md](phosh-display-touch.md), #353) | Suspend (#14) |
 | ✅ | Vibration | `max77693-haptic` 6-step PWM ladder + `feedbackd` theme ([haptics-13.md](haptics-13.md)) | Owner low-step check (#13) |
-| ✅ | GPU | Mali-G76 Panfrost `156..702 MHz`, `g3d-pd` PM (`7.3.8` `10.0 ms`, #11, #321, #366) | `88 °C` throttling, suspend (#14) |
+| ✅ | GPU | Mali-G76 Panfrost `156..702 MHz`, `g3d-pd` PM (`7.3.8` `10.0 ms`, #11, #321, #366) | `g3d-thermal <= 76.0 °C` (90 s load, `88 °C` trip unreached); suspend (#14) |
 
 ## 📡 Connectivity
 
