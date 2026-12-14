@@ -9,7 +9,7 @@ On Debian `trixie` (`gnome-settings-daemon 48.1-1`), `gsd-power` still reads `or
 ## Build, Test, and Install
 
 ```sh
-make -C devices/samsung-beyond2lte/power test
-sudo make -C devices/samsung-beyond2lte/power install
+make -C tools/s10-debian/power test
+sudo make -C tools/s10-debian/power install
 systemctl --user daemon-reload
 ```
