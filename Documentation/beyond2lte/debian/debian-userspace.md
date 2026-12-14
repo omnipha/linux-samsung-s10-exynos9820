@@ -914,5 +914,24 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
   - Lit `640x480` (`cam -c 1` with `white:torch=1` restored to `0`): `gain R/B 1.71669/2.00934`, `exposureMSV 1.00182`, neutral gray output `(74.90, 76.21, 75.30)`.
   - `1920x1080` (`cam -c 1`, `agc` bin `0: 59172`, `0.03/0.06/0.03`), `4028x3024` (`cam -c 1 -C2` OK), `pipewiresrc` `640x480` (`0.03/0.06/0.03`) and `pipewiresrc ! videoconvert ! v4l2h264enc ! h264parse ! fakesink` OK, `snapshot` (`48.0.1`) launch OK, and Chromium (`156.0.8078.149`, CDP `getUserMedia` `640x480`) streamed `480x640` with neutral `(0.11, 0.10, 0.10)`.
 
+## 75. `libcamera` SoftISP `CameraLens` (`ak7374`) Control & Contrast AF Infrastructure
+
+- **Root cause observed on `mb007` (`7.3.8-ga6d96fdf9fee`)**:
+  - `CameraSensorLegacy::init()` already binds `ak7374` VCM subdevs (`14-000c` `/dev/v4l-subdev2` on Rear `s5k2l4`, `15-000c` `/dev/v4l-subdev7` on Front `s5k3j1`, `14-000f` `/dev/v4l-subdev9` on Tele `s5k3m3`, `V4L2_CID_FOCUS_ABSOLUTE` `[0..511]`, default `120`) via `MEDIA_LNK_FL_ANCILLARY_LINK`, yet `SimplePipelineHandler`, `SoftwareIsp`, `SwStatsCpu`, and `IPASoftSimple` did not query `sensor->focusLens()`, compute focus contrast statistics, or expose `AfMode`/`AfTrigger`/`LensPosition`.
+  - Pitch-black `s5k-cis` frames carry raw 8-bit black pedestal `16` (`64 >> 2`), so dark-frame AF guards must subtract `activeState.blc.level` before thresholding scene luminance (`netLuma < 8.0`).
+- **Changes**:
+  - Added [libcamera/libcamera-softisp-af.patch](../../../tools/s10-debian/libcamera/libcamera-softisp-af.patch) and updated [libcamera/s5k-simple-ipa.yaml](../../../tools/s10-debian/libcamera/s5k-simple-ipa.yaml) and [libcamera/README.md](../../../tools/s10-debian/libcamera/README.md):
+    - Wires `IPALensInfo` and `setLensPosition` across `soft.mojom`, `SoftwareIsp`, `IPASoftSimple`, and `SimpleCameraData::setLensPosition()` -> `CameraLens::setFocusPosition()`.
+    - Accumulates central-ROI (`50% × 50%`) normalized 8-bit squared green gradient (`focusGradient_`, `focusSum_`, `focusCount_`) inside `SwStatsCpu`.
+    - Adds `ipa::soft::algorithms::Af` (`AfModeManual`, `AfModeAuto`, `AfModeContinuous`, `AfTrigger`, `LensPosition` `0.0..10.0` dioptres, `netLuma < 8.0` dark-frame parking at `focusDefault`, coarse-to-fine contrast scan, and defocus re-trigger), conditionally registering controls only when `lensInfo.present` is true.
+  - Rebuilt and installed `libcamera` + `s5k*.yaml` to `/usr/local`, ran `sudo ldconfig`, and restarted `debian` `pipewire` and `wireplumber`.
+- **Measured on `mb007` (`7.3.8-ga6d96fdf9fee`)**:
+  - `cam -c <1..5> --list-controls`: Rear (`c 1`), Front (`c 3`), and Tele (`c 4`) expose `Contrast`, `LensPosition [0.000000..10.000000]`, `AfTrigger`, and `AfMode [AfModeManual, AfModeAuto, AfModeContinuous]`; fixed-focus Ultrawide (`c 2`, `s5k3p9`) and secondary Front (`c 5`, `s5k4ha`) expose only `Contrast`.
+  - Hardware `ak7374` actuation via `cam --script` (`AfModeManual`) + `v4l2-ctl -C focus_absolute` readback (restored to `120` afterwards): Rear `/dev/v4l-subdev2` `0.0 D -> 0`, `5.0 D -> 256`, `10.0 D -> 511`; Front `/dev/v4l-subdev7` `7.5 D -> 383`; Tele `/dev/v4l-subdev9` `2.5 D -> 128`.
+  - Dark-room `AfModeContinuous` check (`focus_absolute` pre-set to `400`, `cam -c 1 -C8`): parked back at `/dev/v4l-subdev2` `focus_absolute: 120` without hunting on sensor noise.
+  - Standalone `SwStatsCpu` + `Af` unit test (`g++` against `_build` libs): `PASS` (central-ROI sharp `SGRBG10` norm `1.17361` vs border-only `0`, dark-pedestal `16` park at `120`, continuous peak lock `276` -> re-lock `183`, manual `5.0 D -> 256`, auto trigger lock `362`).
+  - `pipewiresrc num-buffers=15 ! videoconvert ! video/x-raw,width=640,height=480 ! vp8enc ! webmmux ! fakesink`: `PIPEWIRE_VP8_WEBM_OK`.
+  - **Open**: lit-scene optical continuous-AF sharpness peak convergence (`netLuma >= 8.0` on a textured real-world target) awaits daytime / lit-room verification.
+
 
 
