@@ -72,7 +72,7 @@ All three consecutive reboots ran `7.3.8-g688f5a7911cc` (`debian-s10.conf`):
 
 ---
 
-## 4. Reimage Persistence (`in-tree`)
+## 4. Reimage Persistence (`in-tree` & `measured`, `#450`)
 
 - The intended `samsung-beyond2lte` `loader.conf` is tracked in `omnipha/images` at [`devices/samsung-beyond2lte/loader.conf`](https://github.com/omnipha/images/blob/main/devices/samsung-beyond2lte/loader.conf) (with [`devices/samsung-beyond2lte/README.md`](https://github.com/omnipha/images/blob/main/devices/samsung-beyond2lte/README.md); `Documentation/beyond2lte/recovery/loader/loader.conf` remains an untouched Nura recovery backup with `timeout 30`).
 - After any ESP reimage, the exact file path on the device is `/boot/loader/loader.conf` and the exact line that must be written is `timeout 5` (keeping `default` and `console-mode`):
@@ -86,3 +86,7 @@ All three consecutive reboots ran `7.3.8-g688f5a7911cc` (`debian-s10.conf`):
   sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5 --dry-run
   sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5
   ```
+- **Verified on `mb007` (`measured`, `7.3.8-g688f5a7911cc`, `#450`):**
+  - Offline unit tests (`make -C tools/s10-debian/loader test`): `9/9 OK`.
+  - Pre-reboot `--dry-run` and write (`--timeout 5`): created `/boot/loader/loader.conf.bak-20261214T212750Z` and wrote `/boot/loader/loader.conf` (`64` B, md5 `d99dcde9b70c26e0a7ae28525cf562d7`, byte-identical to `devices/samsung-beyond2lte/loader.conf`).
+  - Post-reboot (`boot_id=533efd89-d1b9-47b5-b4cc-9d7931f0f421`): `systemd-analyze` `16.559s (firmware) + 5.373s (loader) + 4.924s (kernel) + 21.425s (userspace) = 48.282s` (`LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`, `uname -r == 7.3.8-g688f5a7911cc`, `0` failed units, `debian-s10-boot-health-gate` `healthy`, `/sys/fs/pstore/` empty, `/boot/ubootefi.var` `c9e9d904eae5f593dbe5621390ccee12`, `safemode.conf` `51fb0408a791aa6c96e8a050e6105fbd`, and all `11` `/boot/loader/entries/*.conf` files unchanged).
