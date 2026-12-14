@@ -17,11 +17,12 @@ Upstream `src/cad-pulse.c` required both the capture source and all output ports
   - Route `EnableSpeaker(true)` to `S10`'s `mb007-s10-speaker` port and restore `S10` as default sink; route `EnableSpeaker(false)` back to `S10Mic` headphones when plugged in, or `S10` `mb007-s10-earpiece` when unplugged.
   - Restore `S10` as default sink (selecting `earpiece` in call mode or `speaker` in default mode) when `S10Mic`'s headphone sink is removed or becomes unavailable, and reset `SpeakerState` to `CALL_AUDIO_SPEAKER_OFF` when leaving a call (`SelectMode(0)`) on non-voice-profile cards.
 - Subscribe to `PA_SUBSCRIPTION_EVENT_SOURCE` `CHANGE` and `REMOVE` events and `self->source_card_id` card changes, syncing `MicState` when `info->mute` changes externally.
+- Handle `PA_SUBSCRIPTION_EVENT_CARD | PA_SUBSCRIPTION_EVENT_REMOVE` for `self->card_id` (alongside `self->mic_card_id`), resetting primary card/sink/port state and coalescing `init_pulseaudio_objects()` re-enumeration via `reinit_id`, and preserve `CALL_AUDIO_MODE_CALL` earpiece/speaker selection across sink re-creation (`wireplumber` restarts) without leaking `speaker_port`/`earpiece_port` or ignoring `mic_card_id` hot-plug.
 - Downgrade initial `init_card_info()` empty/waiting state (`self->card_id < 0`) to `g_debug` so D-Bus activation ahead of `wireplumber` ALSA card probing does not emit a spurious `CRITICAL` before `PA_SUBSCRIPTION_EVENT_CARD` binds `S10` and `S10Mic`, and avoid logging a skip message for `S10Mic` once `self->mic_card_id` is already bound.
 
 ## Test (`test-callaudiod-split-card.c`)
 
-Compiles against the patched `callaudiod` object files with an in-memory PulseAudio state machine covering plug/unplug, call mode, `EnableSpeaker`, `MuteMic`, port-availability flips, `S10Mic`-before-`S10` enumeration order, `PA_PORT_AVAILABLE_NO` suppression, and late `S10Mic` arrival:
+Compiles against the patched `callaudiod` object files with an in-memory PulseAudio state machine covering plug/unplug, call mode, `EnableSpeaker`, `MuteMic`, port-availability flips, `S10Mic`-before-`S10` enumeration order, `PA_PORT_AVAILABLE_NO` suppression, late `S10Mic` arrival, and primary/mic card removal & re-binding across simulated `wireplumber` restarts:
 
 ```sh
 cc -g -Wall -Wextra -Isrc -Ilibcallaudio -I_build/libcallaudio -I_build/data -I_build \

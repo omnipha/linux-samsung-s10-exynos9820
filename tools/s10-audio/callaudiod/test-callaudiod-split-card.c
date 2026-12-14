@@ -64,11 +64,11 @@ typedef struct {
 
 static struct {
     pa_context *ctx;
-    MockCard cards[4];
+    MockCard cards[16];
     guint n_cards;
-    MockSink sinks[4];
+    MockSink sinks[16];
     guint n_sinks;
-    MockSource sources[4];
+    MockSource sources[16];
     guint n_sources;
     gchar *default_sink;
     gchar *default_source;
@@ -560,6 +560,36 @@ static uint32_t add_s10mic_hp_sink(uint32_t card_idx, uint32_t sink_idx, int ava
     return sink_idx;
 }
 
+static void remove_card(uint32_t card_idx)
+{
+    for (guint i = 0; i < mock.n_cards; i++) {
+        if (mock.cards[i].name && mock.cards[i].index == card_idx) {
+            g_clear_pointer(&mock.cards[i].name, g_free);
+            if (mock.ctx && mock.ctx->sub_cb) {
+                mock.ctx->sub_cb(mock.ctx,
+                                 PA_SUBSCRIPTION_EVENT_CARD | PA_SUBSCRIPTION_EVENT_REMOVE,
+                                 card_idx, mock.ctx->sub_userdata);
+            }
+            return;
+        }
+    }
+}
+
+static void remove_source(uint32_t source_idx)
+{
+    for (guint i = 0; i < mock.n_sources; i++) {
+        if (mock.sources[i].name && mock.sources[i].index == source_idx) {
+            g_clear_pointer(&mock.sources[i].name, g_free);
+            if (mock.ctx && mock.ctx->sub_cb) {
+                mock.ctx->sub_cb(mock.ctx,
+                                 PA_SUBSCRIPTION_EVENT_SOURCE | PA_SUBSCRIPTION_EVENT_REMOVE,
+                                 source_idx, mock.ctx->sub_userdata);
+            }
+            return;
+        }
+    }
+}
+
 static void remove_sink(uint32_t sink_idx)
 {
     for (guint i = 0; i < mock.n_sinks; i++) {
@@ -810,6 +840,73 @@ static void test_late_s10mic_card_with_headphones(void)
     drain_events();
 }
 
+static void test_card_remove_and_rebind_mid_call(void)
+{
+    CadPulse *pulse;
+
+    reset_mock();
+    add_s10_card_and_sink(0, 10);
+    add_s10mic_card_and_source(1, 20);
+
+    pulse = cad_pulse_get_default();
+    drain_events();
+
+    /* Enter a call on earpiece, then simulate wireplumber restart removing all objects. */
+    run_select_mode(CALL_AUDIO_MODE_CALL);
+    g_assert_cmpstr(find_sink(mock.default_sink)->active_port->name, ==, "mb007-s10-earpiece");
+
+    remove_sink(10);
+    remove_source(20);
+    remove_card(0);
+    remove_card(1);
+    drain_events();
+
+    /* Re-add S10Mic first then S10 with new card/sink/source indices (split CARD/SINK NEW events). */
+    add_s10mic_card_and_source(3, 21);
+    mock.ctx->sub_cb(mock.ctx, PA_SUBSCRIPTION_EVENT_CARD | PA_SUBSCRIPTION_EVENT_NEW,
+                     3, mock.ctx->sub_userdata);
+    drain_events();
+
+    add_s10_card_and_sink(2, 12);
+    mock.ctx->sub_cb(mock.ctx, PA_SUBSCRIPTION_EVENT_CARD | PA_SUBSCRIPTION_EVENT_NEW,
+                     2, mock.ctx->sub_userdata);
+    mock.ctx->sub_cb(mock.ctx, PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW,
+                     12, mock.ctx->sub_userdata);
+    mock.ctx->sub_cb(mock.ctx, PA_SUBSCRIPTION_EVENT_SOURCE | PA_SUBSCRIPTION_EVENT_NEW,
+                     21, mock.ctx->sub_userdata);
+    drain_events();
+
+    /* Call state stays on earpiece and all call operations succeed against new indices. */
+    g_assert_cmpstr(mock.default_sink, ==, "alsa_output.platform-soc_0_abox-speaker-card.analog-stereo");
+    g_assert_cmpstr(find_sink(mock.default_sink)->active_port->name, ==, "mb007-s10-earpiece");
+    g_assert_cmpstr(mock.default_source, ==, "alsa_input.platform-soc_0_abox-mic-card.analog-input");
+
+    run_enable_speaker(TRUE);
+    g_assert_cmpstr(find_sink(mock.default_sink)->active_port->name, ==, "mb007-s10-speaker");
+    run_enable_speaker(FALSE);
+    g_assert_cmpstr(find_sink(mock.default_sink)->active_port->name, ==, "mb007-s10-earpiece");
+    run_mute_mic(TRUE);
+    g_assert_cmpint(cad_pulse_get_mic_state(), ==, CALL_AUDIO_MIC_OFF);
+    run_select_mode(CALL_AUDIO_MODE_DEFAULT);
+    g_assert_cmpint(cad_pulse_get_mic_state(), ==, CALL_AUDIO_MIC_ON);
+    g_assert_cmpstr(find_sink(mock.default_sink)->active_port->name, ==, "mb007-s10-speaker");
+
+    /* Plugging headphones then removing S10Mic card restores S10 speaker cleanly. */
+    add_s10mic_hp_sink(3, 13, PA_PORT_AVAILABLE_YES);
+    mock.ctx->sub_cb(mock.ctx, PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW,
+                     13, mock.ctx->sub_userdata);
+    drain_events();
+    g_assert_cmpstr(mock.default_sink, ==, "alsa_output.platform-soc_0_abox-mic-card.analog-output");
+
+    remove_card(3);
+    drain_events();
+    g_assert_cmpstr(mock.default_sink, ==, "alsa_output.platform-soc_0_abox-speaker-card.analog-stereo");
+    g_assert_cmpstr(find_sink(mock.default_sink)->active_port->name, ==, "mb007-s10-speaker");
+
+    g_object_unref(pulse);
+    drain_events();
+}
+
 int main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
@@ -817,5 +914,6 @@ int main(int argc, char *argv[])
     g_test_add_func("/callaudiod/split-card/boot-hp-s10mic-first", test_boot_with_headphones_s10mic_first);
     g_test_add_func("/callaudiod/split-card/boot-unplugged-alt-sink", test_boot_with_unplugged_alt_sink_ignored);
     g_test_add_func("/callaudiod/split-card/late-s10mic-with-hp", test_late_s10mic_card_with_headphones);
+    g_test_add_func("/callaudiod/split-card/card-remove-rebind-mid-call", test_card_remove_and_rebind_mid_call);
     return g_test_run();
 }
