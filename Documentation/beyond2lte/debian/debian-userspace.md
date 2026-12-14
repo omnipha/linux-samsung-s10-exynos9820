@@ -1094,3 +1094,16 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
 - **Measured on `mb007` (`7.3.8-g688f5a7911cc`):**
   - `gsettings get mobi.phosh.shell force-adaptive` returned `['org.gnome.Calendar.desktop', 'org.gnome.Loupe.desktop', 'org.gnome.Showtime.desktop', 'org.gnome.Evince.desktop', 'org.gnome.SystemMonitor.desktop', 'chromium.desktop']`.
   - `deck.service` (`Deck ready after 1.34s`), `rudder.service` (`sm.puri.OSK0.SetVisible` `true -> false`), `DSI-1` (`1440x3040 px, 60.000000 Hz, Scale: 3.000000`), and `gio launch /usr/local/share/applications/chromium.desktop about:blank` (`Chrome/156.0.8078.149` loopback `127.0.0.1:9222` CDP, `0` `Singleton*` locks after `SIGTERM`) ran with `0` `deck.service` warnings or errors while `@DEFAULT_AUDIO_SINK@` stayed `Volume: 0.59 [MUTED]`.
+
+## 89. `rudder` Terminal Tab Glyph (`fonts-noto-core`), `keel`/`deck` Thumbnail Lifecycle (`keel#30`, `deck#70`), `Snapshot` & `Torch` Verification (`7.3.8-g688f5a7911cc`)
+
+- **Font coverage gap observed on `mb007` (`7.3.8-g688f5a7911cc`):**
+  - `rudder`'s terminal shortcuts bar (`PosShortcutsBar`, `GDK_KEY_Tab`) renders `"⭾"` (`U+2B7E`), yet `fc-list :charset=2b7e` was empty (`fonts-dejavu-core`/`fonts-lato`/`fonts-noto-cjk` lack `U+2B7E`), so `kgx` + `rudder` displayed a `[2B7E]` tofu box on the Tab button.
+  - Installed `fonts-noto-core` (`20201225-2`, pulling `fonts-noto-mono` `20201225-2`, `--no-install-recommends`) and ran `fc-cache -f`; `fc-list :charset=2b7e` resolved to `NotoSansSymbols2-Regular.ttf`, and scanning all non-ASCII characters across `rudder` (`20`) and `deck` (`10`) returned `0` missing glyphs (`rudder` screenshot confirmed the rendered `⭾` glyph after `rudder.service` restart).
+- **Compositor/shell thumbnail lifecycle (`omnipha/keel#30` -> `d944bd0`, `omnipha/deck#70` -> `35d8e9c`):**
+  - Guarded `view->wlr_surface` in `keel`'s `handle_get_thumbnail()` and `thumbnail_frame_handle_copy()` (`25/25 OK` incl. `/phoc/phosh/thumbnail/get-view-gone`).
+  - Tracked in-flight `PhoshToplevelThumbnail` refs on `PhoshActivity` (`pending-thumbnail`), freed `zwlr_screencopy_frame_v1` + SHM `PhoshWlBuffer` and emitted `"failed"` at `g_debug` instead of `g_warning ("screencopy failed! %p")`, and guarded `NULL` toplevels in `phosh_overview_refresh()` (`87 OK, 0 FAIL, 4 SKIP` incl. `/phosh/shell/toplevel-thumbnail-gone`).
+- **Measured live on `mb007` (`7.3.8-g688f5a7911cc`):**
+  - `3x` `KEY_LEFTMETA` Overview + concurrent `kgx` close stress (`OVER_CLOSE_3X_OK`): `0` `screencopy failed!` warnings and `0` `deck`/`keel` errors (`Deck ready after 1.33s`, `DSI-1` `1440x3040@60`, `Scale: 3.000000`).
+  - `deck` Quick Settings `Torch` swipe/tap toggle: `/sys/class/leds/white:torch/brightness` toggled `0 -> 10 -> 0`.
+  - `Snapshot` (`48.0.1`) live UI capture: saved `578K` `.jpeg` photo and `87K` `.webm` video with `0` warnings (`@DEFAULT_AUDIO_SINK@` kept `Volume: 0.59 [MUTED]`).
