@@ -1,8 +1,8 @@
 diff --git a/src/cad-pulse.c b/src/cad-pulse.c
-index 313c71c..5a2172b 100644
+index 313c71c..d268d2c 100644
 --- a/src/cad-pulse.c
 +++ b/src/cad-pulse.c
-@@ -38,14 +38,21 @@ struct _CadPulse
+@@ -38,16 +38,25 @@ struct _CadPulse
      pa_context        *ctx;
  
      int card_id;
@@ -23,8 +23,12 @@ index 313c71c..5a2172b 100644
 +    GHashTable *alt_sink_ports;
      GHashTable *source_ports;
  
++    guint reinit_id;
++
      CallAudioMode audio_mode;
-@@ -59,6 +66,7 @@ typedef struct _CadPulseOperation {
+     CallAudioSpeakerState speaker_state;
+     CallAudioMicState mic_state;
+@@ -59,6 +68,7 @@ typedef struct _CadPulseOperation {
      CadPulse *pulse;
      CadOperation *op;
      guint value;
@@ -32,7 +36,7 @@ index 313c71c..5a2172b 100644
  } CadPulseOperation;
  
  static void pulseaudio_cleanup(CadPulse *self);
-@@ -109,6 +117,8 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
+@@ -109,6 +119,8 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
      gboolean change = FALSE;
      guint i;
  
@@ -41,7 +45,7 @@ index 313c71c..5a2172b 100644
      if (eol != 0)
          return;
  
-@@ -120,6 +130,12 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
+@@ -120,6 +132,12 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
      if (info->index != self->source_id)
          return;
  
@@ -54,7 +58,7 @@ index 313c71c..5a2172b 100644
      for (i = 0; i < info->n_ports; i++) {
          pa_source_port_info *port = info->ports[i];
  
-@@ -155,10 +171,15 @@ static void process_new_source(CadPulse *self, const pa_source_info *info)
+@@ -155,10 +173,15 @@ static void process_new_source(CadPulse *self, const pa_source_info *info)
          return;
      if (info->monitor_of_sink != PA_INVALID_INDEX)
          return;
@@ -71,7 +75,7 @@ index 313c71c..5a2172b 100644
      if (self->source_ports)
          g_hash_table_destroy(self->source_ports);
      self->source_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-@@ -198,12 +219,12 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
+@@ -198,12 +221,12 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
      if (op)
          pa_operation_unref(op);
  
@@ -90,7 +94,7 @@ index 313c71c..5a2172b 100644
      }
  
      target_port = get_available_source_port(info, NULL);
-@@ -222,7 +243,9 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
+@@ -222,7 +245,9 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
   * sink (output)
   ******************************************************************************/
  
@@ -101,7 +105,7 @@ index 313c71c..5a2172b 100644
  {
      pa_sink_port_info *available_port = NULL;
      guint i;
-@@ -246,44 +269,135 @@ static const gchar *get_available_sink_port(const pa_sink_info *sink, const gcha
+@@ -246,44 +271,135 @@ static const gchar *get_available_sink_port(const pa_sink_info *sink, const gcha
          return available_port->name;
      }
  
@@ -248,7 +252,7 @@ index 313c71c..5a2172b 100644
      if (change) {
          target_port = get_available_sink_port(info, NULL);
          if (target_port) {
-@@ -303,10 +417,27 @@ static void process_new_sink(CadPulse *self, const pa_sink_info *info)
+@@ -303,10 +419,27 @@ static void process_new_sink(CadPulse *self, const pa_sink_info *info)
      prop = pa_proplist_gets(info->proplist, PA_PROP_DEVICE_CLASS);
      if (prop && g_strcmp0(prop, SINK_CLASS) != 0)
          return;
@@ -276,7 +280,7 @@ index 313c71c..5a2172b 100644
      if (self->sink_ports)
          g_hash_table_destroy(self->sink_ports);
      self->sink_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-@@ -358,6 +489,7 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+@@ -358,6 +491,7 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
  {
      CadPulse *self = data;
      const gchar *target_port;
@@ -284,7 +288,7 @@ index 313c71c..5a2172b 100644
      pa_operation *op;
  
      if (eol != 0)
-@@ -369,21 +501,39 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+@@ -369,21 +503,39 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
      }
  
      process_new_sink(self, info);
@@ -329,7 +333,7 @@ index 313c71c..5a2172b 100644
                  /*
                   * callaudiod likely restarted after being killed during a call
                   * during which the speaker was enabled. End processing here so
-@@ -404,9 +554,15 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+@@ -404,9 +556,15 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
               * Note: this code path is only used when the card doesn't have a
               * voice profile, otherwise things are easier to deal with.
               */
@@ -346,20 +350,33 @@ index 313c71c..5a2172b 100644
                  /*
                   * Don't touch routing as we're likely in the middle of a call,
                   * see above.
-@@ -425,6 +581,12 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+@@ -425,7 +583,24 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
          g_object_set(self->manager, "speaker-state", self->speaker_state, NULL);
      }
  
+-    target_port = get_available_sink_port(info, NULL);
 +    if (!self->alt_sink_available || self->speaker_state == CALL_AUDIO_SPEAKER_ON) {
 +        op = pa_context_set_default_sink(ctx, info->name, NULL, NULL);
 +        if (op)
 +            pa_operation_unref(op);
 +    }
 +
-     target_port = get_available_sink_port(info, NULL);
++    if (!self->has_voice_profile &&
++        self->audio_mode == CALL_AUDIO_MODE_CALL &&
++        self->speaker_state != CALL_AUDIO_SPEAKER_ON) {
++        target_port = get_available_sink_port(info, self->speaker_port);
++    } else if (!self->has_voice_profile &&
++               self->audio_mode == CALL_AUDIO_MODE_CALL &&
++               self->speaker_state == CALL_AUDIO_SPEAKER_ON &&
++               self->speaker_port) {
++        target_port = self->speaker_port;
++    } else {
++        target_port = get_available_sink_port(info, NULL);
++    }
      if (target_port) {
          g_debug("  Using sink port '%s'", target_port);
-@@ -442,6 +604,60 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
+         op = pa_context_set_sink_port_by_index(ctx, self->sink_id,
+@@ -442,6 +617,60 @@ static void init_sink_info(pa_context *ctx, const pa_sink_info *info, int eol, v
   * sound card
   ******************************************************************************/
  
@@ -420,7 +437,7 @@ index 313c71c..5a2172b 100644
  static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, void *data)
  {
      CadPulse *self = data;
-@@ -453,8 +669,22 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
+@@ -453,8 +682,22 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
  
      if (eol != 0) {
          if (self->card_id < 0) {
@@ -444,7 +461,7 @@ index 313c71c..5a2172b 100644
          return;
      }
  
-@@ -491,11 +721,21 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
+@@ -491,11 +734,21 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
      }
  
      if (!has_speaker || !has_earpiece) {
@@ -468,7 +485,7 @@ index 313c71c..5a2172b 100644
      self->card_id = info->index;
  
      g_debug("CARD: idx=%u name='%s'", info->index, info->name);
-@@ -512,20 +752,6 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
+@@ -512,20 +765,6 @@ static void init_card_info(pa_context *ctx, const pa_card_info *info, int eol, v
              break;
          }
      }
@@ -489,40 +506,72 @@ index 313c71c..5a2172b 100644
  }
  
  /******************************************************************************
-@@ -562,8 +788,22 @@ static gboolean init_pulseaudio_objects(gpointer data)
+@@ -557,13 +796,48 @@ static void init_module_info(pa_context *ctx, const pa_module_info *info, int eo
+     }
+ }
+ 
++static void reset_primary_card_state(CadPulse *self)
++{
++    self->card_id = -1;
++    self->sink_id = -1;
++    self->has_voice_profile = FALSE;
++    g_clear_pointer(&self->sink_name, g_free);
++    g_clear_pointer(&self->speaker_port, g_free);
++    g_clear_pointer(&self->earpiece_port, g_free);
++    g_clear_pointer(&self->sink_ports, g_hash_table_destroy);
++}
++
++static void reset_mic_card_state(CadPulse *self)
++{
++    self->mic_card_id = -1;
++    self->alt_sink_id = -1;
++    self->alt_sink_available = FALSE;
++    g_clear_pointer(&self->alt_sink_name, g_free);
++    g_clear_pointer(&self->alt_sink_ports, g_hash_table_destroy);
++}
++
++static void reset_source_state(CadPulse *self)
++{
++    self->source_id = -1;
++    self->source_card_id = -1;
++    g_clear_pointer(&self->source_ports, g_hash_table_destroy);
++}
++
++static void schedule_init_pulseaudio_objects(CadPulse *self)
++{
++    if (self->reinit_id == 0)
++        self->reinit_id = g_idle_add(init_pulseaudio_objects, self);
++}
++
+ static gboolean init_pulseaudio_objects(gpointer data)
+ {
      CadPulse *self = data;
      pa_operation *op;
  
 -    self->card_id = self->sink_id = self->source_id = -1;
 -    self->sink_ports = self->source_ports = NULL;
-+    self->card_id = self->mic_card_id = self->sink_id = self->alt_sink_id = self->source_id = self->source_card_id = -1;
-+    self->alt_sink_available = FALSE;
-+    g_clear_pointer(&self->sink_name, g_free);
-+    g_clear_pointer(&self->alt_sink_name, g_free);
-+    if (self->sink_ports) {
-+        g_hash_table_destroy(self->sink_ports);
-+        self->sink_ports = NULL;
-+    }
-+    if (self->alt_sink_ports) {
-+        g_hash_table_destroy(self->alt_sink_ports);
-+        self->alt_sink_ports = NULL;
-+    }
-+    if (self->source_ports) {
-+        g_hash_table_destroy(self->source_ports);
-+        self->source_ports = NULL;
-+    }
++    self->reinit_id = 0;
++    reset_primary_card_state(self);
++    reset_mic_card_state(self);
++    reset_source_state(self);
  
      op = pa_context_get_card_info_list(self->ctx, init_card_info, self);
      if (op)
-@@ -586,46 +826,93 @@ static void changed_cb(pa_context *ctx, pa_subscription_event_type_t type, uint3
-         if (idx == self->sink_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
+@@ -583,49 +857,111 @@ static void changed_cb(pa_context *ctx, pa_subscription_event_type_t type, uint3
+ 
+     switch (type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) {
+     case PA_SUBSCRIPTION_EVENT_SINK:
+-        if (idx == self->sink_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++        if (self->sink_id >= 0 && idx == (uint32_t)self->sink_id &&
++            kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
              g_debug("sink %u removed", idx);
              self->sink_id = -1;
 -            g_hash_table_destroy(self->sink_ports);
 -            self->sink_ports = NULL;
 +            g_clear_pointer(&self->sink_name, g_free);
 +            g_clear_pointer(&self->sink_ports, g_hash_table_destroy);
-+        } else if (idx == self->alt_sink_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++        } else if (self->alt_sink_id >= 0 && idx == (uint32_t)self->alt_sink_id &&
++                   kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
 +            g_debug("alt sink %u removed", idx);
 +            self->alt_sink_id = -1;
 +            self->alt_sink_available = FALSE;
@@ -539,7 +588,8 @@ index 313c71c..5a2172b 100644
              op = pa_context_get_sink_info_by_index(ctx, idx, init_sink_info, self);
              if (op)
                  pa_operation_unref(op);
-+        } else if ((idx == self->sink_id || idx == self->alt_sink_id) &&
++        } else if (((self->sink_id >= 0 && idx == (uint32_t)self->sink_id) ||
++                    (self->alt_sink_id >= 0 && idx == (uint32_t)self->alt_sink_id)) &&
 +                   kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
 +            op = pa_context_get_sink_info_by_index(ctx, idx, change_sink_info, self);
 +            if (op)
@@ -547,17 +597,15 @@ index 313c71c..5a2172b 100644
          }
          break;
      case PA_SUBSCRIPTION_EVENT_SOURCE:
-         if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
+-        if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++        if (self->source_id >= 0 && idx == (uint32_t)self->source_id &&
++            kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
              g_debug("source %u removed", idx);
-             self->source_id = -1;
+-            self->source_id = -1;
 -            g_hash_table_destroy(self->source_ports);
 -            self->source_ports = NULL;
-+            self->source_card_id = -1;
-+            if (self->source_ports) {
-+                g_hash_table_destroy(self->source_ports);
-+                self->source_ports = NULL;
-+            }
-+            if (self->card_id >= 0) {
++            reset_source_state(self);
++            if (self->card_id >= 0 || self->mic_card_id >= 0) {
 +                op = pa_context_get_source_info_list(ctx, init_source_info, self);
 +                if (op)
 +                    pa_operation_unref(op);
@@ -567,7 +615,8 @@ index 313c71c..5a2172b 100644
              op = pa_context_get_source_info_by_index(ctx, idx, init_source_info, self);
              if (op)
                  pa_operation_unref(op);
-+        } else if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
++        } else if (self->source_id >= 0 && idx == (uint32_t)self->source_id &&
++                   kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
 +            op = pa_context_get_source_info_by_index(ctx, idx, change_source_info, self);
 +            if (op)
 +                pa_operation_unref(op);
@@ -576,46 +625,80 @@ index 313c71c..5a2172b 100644
      case PA_SUBSCRIPTION_EVENT_CARD:
          if (self->card_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
              g_debug("card %u added, but no valid card detected yet, retrying...", idx);
-             g_idle_add(init_pulseaudio_objects, self);
+-            g_idle_add(init_pulseaudio_objects, self);
 -        } else if (idx == self->card_id && kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
-+        } else if (self->mic_card_id < 0 && self->source_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
++            schedule_init_pulseaudio_objects(self);
++        } else if (self->mic_card_id < 0 && kind == PA_SUBSCRIPTION_EVENT_NEW) {
 +            op = pa_context_get_card_info_by_index(ctx, idx, init_mic_card_info, self);
 +            if (op)
 +                pa_operation_unref(op);
-+        } else if ((idx == self->card_id || idx == self->mic_card_id ||
-+                    (self->source_card_id >= 0 && idx == self->source_card_id)) &&
++        } else if (((self->card_id >= 0 && idx == (uint32_t)self->card_id) ||
++                    (self->mic_card_id >= 0 && idx == (uint32_t)self->mic_card_id) ||
++                    (self->source_card_id >= 0 && idx == (uint32_t)self->source_card_id)) &&
 +                   kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
              g_debug("card %u changed", idx);
 -            if (self->sink_id != -1) {
-+            if (idx == self->card_id && self->sink_id != -1) {
++            if (self->card_id >= 0 && idx == (uint32_t)self->card_id && self->sink_id != -1) {
                  op = pa_context_get_sink_info_by_index(ctx, self->sink_id,
                                                         change_sink_info, self);
                  if (op)
                      pa_operation_unref(op);
              }
 -            if (self->source_id != -1) {
-+            if (idx == self->mic_card_id && self->alt_sink_id != -1) {
++            if (self->mic_card_id >= 0 && idx == (uint32_t)self->mic_card_id && self->alt_sink_id != -1) {
 +                op = pa_context_get_sink_info_by_index(ctx, self->alt_sink_id,
 +                                                       change_sink_info, self);
 +                if (op)
 +                    pa_operation_unref(op);
 +            }
-+            if (idx == self->source_card_id && self->source_id != -1) {
++            if (self->source_card_id >= 0 && idx == (uint32_t)self->source_card_id && self->source_id != -1) {
                  op = pa_context_get_source_info_by_index(ctx, self->source_id,
                                                           change_source_info, self);
                  if (op)
                      pa_operation_unref(op);
              }
-+        } else if (idx == self->mic_card_id && kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
-+            self->mic_card_id = -1;
-+            self->alt_sink_id = -1;
-+            self->alt_sink_available = FALSE;
-+            g_clear_pointer(&self->alt_sink_name, g_free);
-+            g_clear_pointer(&self->alt_sink_ports, g_hash_table_destroy);
++        } else if (self->card_id >= 0 && idx == (uint32_t)self->card_id &&
++                   kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++            g_debug("card %u removed", idx);
++            reset_primary_card_state(self);
++            if (self->source_card_id == (int)idx)
++                reset_source_state(self);
++            schedule_init_pulseaudio_objects(self);
++        } else if (self->mic_card_id >= 0 && idx == (uint32_t)self->mic_card_id &&
++                   kind == PA_SUBSCRIPTION_EVENT_REMOVE) {
++            gboolean had_alt_sink = (self->alt_sink_id >= 0 && self->alt_sink_available);
++            g_debug("mic card %u removed", idx);
++            reset_mic_card_state(self);
++            if (self->source_card_id == (int)idx)
++                reset_source_state(self);
++            if (had_alt_sink && self->sink_id >= 0) {
++                op = pa_context_get_sink_info_by_index(ctx, self->sink_id,
++                                                       restore_primary_sink_cb, self);
++                if (op)
++                    pa_operation_unref(op);
++            }
          }
          break;
      default:
-@@ -724,10 +1011,13 @@ static void dispose(GObject *object)
+@@ -658,7 +994,7 @@ static void pulse_state_cb(pa_context *ctx, void *data)
+                              PA_SUBSCRIPTION_MASK_SINK  | PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_CARD,
+                              NULL, self);
+         g_debug("PA is ready, initializing cards list");
+-        g_idle_add(init_pulseaudio_objects, self);
++        schedule_init_pulseaudio_objects(self);
+         break;
+     default:
+         g_return_if_reached();
+@@ -667,6 +1003,8 @@ static void pulse_state_cb(pa_context *ctx, void *data)
+ 
+ static void pulseaudio_cleanup(CadPulse *self)
+ {
++    g_clear_handle_id(&self->reinit_id, g_source_remove);
++
+     if (self->ctx) {
+         pa_context_disconnect(self->ctx);
+         pa_context_unref(self->ctx);
+@@ -724,10 +1062,10 @@ static void dispose(GObject *object)
      GObjectClass *parent_class = g_type_class_peek(G_TYPE_OBJECT);
      CadPulse *self = CAD_PULSE(object);
  
@@ -623,17 +706,14 @@ index 313c71c..5a2172b 100644
 -        g_free(self->speaker_port);
 -    if (self->earpiece_port)
 -        g_free(self->earpiece_port);
-+    g_clear_pointer(&self->sink_name, g_free);
-+    g_clear_pointer(&self->alt_sink_name, g_free);
-+    g_clear_pointer(&self->speaker_port, g_free);
-+    g_clear_pointer(&self->earpiece_port, g_free);
-+    g_clear_pointer(&self->sink_ports, g_hash_table_destroy);
-+    g_clear_pointer(&self->alt_sink_ports, g_hash_table_destroy);
-+    g_clear_pointer(&self->source_ports, g_hash_table_destroy);
++    g_clear_handle_id(&self->reinit_id, g_source_remove);
++    reset_primary_card_state(self);
++    reset_mic_card_state(self);
++    reset_source_state(self);
  
      pulseaudio_cleanup(self);
  
-@@ -750,6 +1040,13 @@ static void cad_pulse_class_init(CadPulseClass *klass)
+@@ -750,6 +1088,13 @@ static void cad_pulse_class_init(CadPulseClass *klass)
  static void cad_pulse_init(CadPulse *self)
  {
      self->manager = G_OBJECT(cad_manager_get_default());
@@ -647,7 +727,7 @@ index 313c71c..5a2172b 100644
      self->audio_mode = CALL_AUDIO_MODE_UNKNOWN;
      self->speaker_state = CALL_AUDIO_SPEAKER_UNKNOWN;
      self->mic_state = CALL_AUDIO_MIC_UNKNOWN;
-@@ -784,8 +1081,6 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+@@ -784,8 +1129,6 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
      if (operation) {
          if (operation->op) {
              operation->op->success = (gboolean)!!success;
@@ -656,7 +736,7 @@ index 313c71c..5a2172b 100644
  
              if (operation->op->success) {
                  guint new_value = GPOINTER_TO_UINT(operation->value);
-@@ -796,6 +1091,13 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+@@ -796,6 +1139,13 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
                          operation->pulse->audio_mode = new_value;
                          g_object_set(operation->pulse->manager, "audio-mode", new_value, NULL);
                      }
@@ -670,7 +750,7 @@ index 313c71c..5a2172b 100644
                      break;
                  case CAD_OPERATION_ENABLE_SPEAKER:
                      if (operation->pulse->speaker_state != new_value) {
-@@ -819,10 +1121,33 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
+@@ -819,10 +1169,33 @@ static void operation_complete_cb(pa_context *ctx, int success, void *data)
                  }
              }
  
@@ -706,7 +786,7 @@ index 313c71c..5a2172b 100644
      }
  }
  
-@@ -833,11 +1158,18 @@ static void set_card_profile(pa_context *ctx, const pa_card_info *info, int eol,
+@@ -833,11 +1206,18 @@ static void set_card_profile(pa_context *ctx, const pa_card_info *info, int eol,
      pa_operation *op = NULL;
      const char *target_verb = NULL;
  
@@ -725,7 +805,7 @@ index 313c71c..5a2172b 100644
          return;
      }
  
-@@ -890,12 +1222,20 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+@@ -890,12 +1270,20 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
      CadPulseOperation *operation = data;
      pa_operation *op = NULL;
      const gchar *target_port;
@@ -746,7 +826,7 @@ index 313c71c..5a2172b 100644
          return;
      }
  
-@@ -910,7 +1250,8 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+@@ -910,7 +1298,8 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
           * When switching back to normal mode, the highest priority port is to
           * be selected anyway.
           */
@@ -756,7 +836,7 @@ index 313c71c..5a2172b 100644
              target_port = get_available_sink_port(info, operation->pulse->speaker_port);
          else
              target_port = get_available_sink_port(info, NULL);
-@@ -927,23 +1268,100 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+@@ -927,23 +1316,100 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
              target_port = get_available_sink_port(info, operation->pulse->speaker_port);
      }
  
@@ -786,9 +866,9 @@ index 313c71c..5a2172b 100644
 -        operation_complete_cb(ctx, 1, operation);
 +        g_debug("%s: failed to enqueue sink operation", __func__);
 +        operation_complete_cb(ctx, 0, operation);
-     }
- }
- 
++    }
++}
++
 +static void set_alt_output_port(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
 +{
 +    CadPulseOperation *operation = data;
@@ -848,9 +928,9 @@ index 313c71c..5a2172b 100644
 +    } else {
 +        g_debug("%s: failed to enqueue alt sink operation", __func__);
 +        operation_complete_cb(ctx, 0, operation);
-+    }
-+}
-+
+     }
+ }
+ 
 +static gboolean should_route_to_alt_sink(CadPulse *pulse, gboolean want_speaker)
 +{
 +    return !want_speaker &&
@@ -862,7 +942,7 @@ index 313c71c..5a2172b 100644
  /**
   * cad_pulse_select_mode:
   * @mode:
-@@ -952,7 +1370,7 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+@@ -952,7 +1418,7 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
   */
  void cad_pulse_select_mode(CallAudioMode mode, CadOperation *cad_op)
  {
@@ -871,7 +951,7 @@ index 313c71c..5a2172b 100644
      pa_operation *op = NULL;
  
      if (!cad_op) {
-@@ -999,19 +1417,32 @@ void cad_pulse_select_mode(CallAudioMode mode, CadOperation *cad_op)
+@@ -999,19 +1465,32 @@ void cad_pulse_select_mode(CallAudioMode mode, CadOperation *cad_op)
                                                 operation->pulse->card_id,
                                                 set_card_profile, operation);
      } else {
@@ -912,7 +992,7 @@ index 313c71c..5a2172b 100644
  
      return;
  
-@@ -1020,14 +1451,17 @@ error:
+@@ -1020,14 +1499,17 @@ error:
          cad_op->success = FALSE;
          if (cad_op->callback)
              cad_op->callback(cad_op);
@@ -933,7 +1013,7 @@ index 313c71c..5a2172b 100644
      pa_operation *op = NULL;
  
      if (!cad_op) {
-@@ -1041,20 +1475,27 @@ void cad_pulse_enable_speaker(gboolean enable, CadOperation *cad_op)
+@@ -1041,20 +1523,27 @@ void cad_pulse_enable_speaker(gboolean enable, CadOperation *cad_op)
      g_assert(cad_op->type == CAD_OPERATION_ENABLE_SPEAKER);
  
      operation->pulse = cad_pulse_get_default();
@@ -970,7 +1050,7 @@ index 313c71c..5a2172b 100644
  
      return;
  
-@@ -1063,14 +1504,17 @@ error:
+@@ -1063,14 +1552,17 @@ error:
          cad_op->success = FALSE;
          if (cad_op->callback)
              cad_op->callback(cad_op);
