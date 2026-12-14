@@ -1072,3 +1072,15 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
 - **Measured on `mb007` (`7.3.8-g688f5a7911cc`, `@DEFAULT_AUDIO_SINK@` kept `[MUTED]`):**
   - Unit tests (`./_build/test-callaudiod-split-card -v`): `5/5 OK` (`plug-unplug-and-call`, `boot-hp-s10mic-first`, `boot-unplugged-alt-sink`, `late-s10mic-with-hp`, `card-remove-rebind-mid-call`).
   - Live `wireplumber.service` restart both mid-call (`SelectMode(1)`) and in `DEFAULT` mode (`SelectMode(0)`): `callaudiod.service` stayed up cleanly on the same `MainPID` (`61890`) with `0` warnings/errors, and subsequent `SelectMode(1)` (`mb007-s10-earpiece`), `EnableSpeaker(true)` (`mb007-s10-speaker`), `EnableSpeaker(false)` (`mb007-s10-earpiece`), `MuteMic(true/false)`, and `SelectMode(0)` (`mb007-s10-speaker`) all returned `(true,)`.
+
+## 87. 30-Minute 10-Tab Chromium Memory, `zram0` & PSI Soak on Live Shared Profile (`7.3.8-g688f5a7911cc`)
+
+- **Measured on `mb007` (`7.3.8-g688f5a7911cc`, `1800.0 s`, `31` samples at `60 s` intervals, `chromium 156.0.8078.149` launched as `debian` on `wayland-0` via `/usr/local/bin/omnipha-browser` with the live shared `--user-data-dir=/home/debian/.config/chromium-omnipha`, `--remote-debugging-port=9222`, `--renderer-process-limit=3`, `--process-per-site`, and `--enable-zero-copy`, no `--temp-profile`):**
+  - Served `10` distinct local origins (`127.0.0.1:18301..18310`), each holding a `4 MiB` `Uint8Array`, `600` DOM rows, and a `1 Hz` `1200×800` 2D canvas redraw + `window.__tick` counter update (`PowerSaveMode == 3` on `DSI-1`).
+  - **Cross-UID CDP & process stability:** `openclaw browser tabs` (running as `user`, uid `10000`) listed all `10` live `Soak 18301..18310` tabs over loopback `127.0.0.1:9222`; `pages` remained `10..10` across all `31` samples (`0` crashes/discards), `procs` stayed `9..9` (`renderers 2..2`), foreground `window.__tick` progressed `9 -> 1809` (`+1,800`), and background tabs throttled cleanly (`9..12 -> 289..326`).
+  - **Memory, swap & PSI (`smaps_rollup`, `/proc/meminfo`, `/sys/block/zram0/mm_stat`, `/proc/pressure/memory`):**
+    - `PSS`: `552.9 -> 528.9 MB` (`min 517.1 MB`, `max 552.9 MB`; `520.6 -> 528.9 MB` / `+8.3 MB` across `t=60..1800 s`).
+    - `RSS`: `1,117.3 -> 1,082.3 MB`; `USS`: `372.6 -> 349.7 MB`.
+    - `MemAvailable`: baseline `7,625.2 MB` -> soak `7,001.3 -> 7,245.8 MB` (`min 6,375.8 MB` during a concurrent `deck` `86/90` `xvfb-run` test run at `t=60..180 s`).
+    - `SwapUsed`: `234.9 -> 362.9 MB` (`zram0` `231.1->47.1` -> `358.2->82.2 MB`, flat from `t=120 s` through `t=1800 s`); PSI deltas `some = 1,399,104 us`, `full = 700,785 us` (`some avg10 max = 0.12`, settling to `0.0`); `panfrost_gem_shrinker_scan` delta `1` (`0` after `t=120 s`); `0` `dmesg` errors.
+  - **Clean teardown & profile preservation:** closed only the `10` test tabs via CDP and terminated main PID `63226` with `SIGTERM` (`0` leftover `Singleton*` locks); `/home/user/.config/chromium` stayed untouched (`48 -> 48` cookies), and `/home/debian/.config/chromium-omnipha` stayed intact (`52 -> 48` via Chromium's own expired-cookie cleanup).
