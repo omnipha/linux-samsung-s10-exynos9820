@@ -1,0 +1,30 @@
+diff --git a/src/gst/gstpipewiredeviceprovider.c b/src/gst/gstpipewiredeviceprovider.c
+index 5bdd09b..d8681a6 100644
+--- a/src/gst/gstpipewiredeviceprovider.c
++++ b/src/gst/gstpipewiredeviceprovider.c
+@@ -247,6 +247,15 @@ new_node (GstPipeWireDeviceProvider *self, struct node_data *data)
+     return NULL;
+   }
+ 
++  if (data->caps == NULL)
++    return NULL;
++
++  if (info->props) {
++    klass = spa_dict_lookup(info->props, PW_KEY_MEDIA_CLASS);
++    if (klass && g_str_has_prefix(klass, "Stream/"))
++      return NULL;
++  }
++
+   props = gst_structure_new ("pipewire-proplist", "is-default", G_TYPE_BOOLEAN, FALSE, NULL);
+   if (info->props) {
+     const struct spa_dict_item *item;
+@@ -599,7 +608,8 @@ sync_default_devices (GstPipeWireDeviceProvider * self)
+           GST_DEVICE_CAST (updated_device), GST_DEVICE_CAST (dev));
+ 
+       g_free (display_name);
+-      gst_caps_unref (caps);
++      if (caps)
++        gst_caps_unref (caps);
+     }
+     gst_structure_free (props);
+     g_free (klass);

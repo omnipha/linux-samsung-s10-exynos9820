@@ -28,3 +28,32 @@ sudo dpkg-divert --local --rename \
 sudo ln -sfn /usr/local/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so \
   /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so
 ```
+
+---
+
+# GStreamer `pipewiredeviceprovider` `NULL`-Caps & `Stream/*` Guard (`pipewire` `1.4.2`)
+
+Debian `trixie` packages `gstreamer1.0-pipewire` (`1.4.2-1`, MIT). In `src/gst/gstpipewiredeviceprovider.c`, `new_node()` previously constructed `GstPipeWireDevice` objects with `data->caps == NULL` and did not filter `media.class = "Stream/*"` client streams. Whenever an un-negotiated `Stream/*` node (e.g. `gst-launch-1.0 pipewiresrc num-buffers=5 ! fakesink`) appeared on PipeWire, `GstDeviceMonitor` callers such as `chatty` received a `GstDevice` with `caps == NULL` and logged pairs of criticals (`gst_caps_can_intersect: assertion 'GST_IS_CAPS (caps2)' failed` and `gst_mini_object_unref: assertion 'mini_object != NULL' failed`).
+
+[pipewire-gst-device-provider-caps-guard.patch](pipewire-gst-device-provider-caps-guard.patch) returns `NULL` from `new_node()` when `data->caps == NULL` or `PW_KEY_MEDIA_CLASS` has prefix `"Stream/"`, and guards `gst_caps_unref (caps)` in `sync_default_devices()`.
+
+## Apply & Install
+
+Built against upstream `pipewire` tag `1.4.2` (`d20a1523b6770dfa93a270bdda5d7c800d7ec191`, MIT) using system `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, and `libpipewire-0.3-dev`:
+
+```sh
+patch -p1 < pipewire-gst-device-provider-caps-guard.patch
+meson setup _build --prefix=/usr --libdir=lib/aarch64-linux-gnu \
+  -Dauto_features=disabled -Dgstreamer=enabled \
+  -Dgstreamer-device-provider=enabled -Dtests=disabled
+ninja -C _build src/gst/libgstpipewire.so
+DESTDIR=/tmp/pw-gst-stage meson install -C _build --no-rebuild --tags runtime
+sudo install -D -m 0755 \
+  /tmp/pw-gst-stage/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so \
+  /usr/local/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so
+sudo dpkg-divert --local --rename \
+  --divert /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so.distrib \
+  --add /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so
+sudo ln -sfn /usr/local/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so \
+  /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstpipewire.so
+```
