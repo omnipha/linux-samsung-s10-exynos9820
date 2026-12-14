@@ -407,18 +407,21 @@ static unsigned int s5p_mfc_dec_clamp_cpb_size(struct s5p_mfc_dev *dev,
 						 unsigned int sizeimage)
 {
 	const struct s5p_mfc_buf_size *buf_size = dev->variant->buf_size;
-	unsigned int def_size;
+	unsigned int min_size;
 
 	/*
 	 * Legacy DEF_CPB_SIZE (256 KiB) truncates 2K/4K keyframes when apps
-	 * leave sizeimage == 0 on S_FMT; use MAX_CPB_SIZE (capped at variant
-	 * limit) on MFCv12+.
+	 * leave sizeimage == 0 or pass a 256 KiB default (e.g. GStreamer
+	 * v4l2videodec); clamp MFCv12+ to [min(MAX_CPB_SIZE, buf_size->cpb), buf_size->cpb].
 	 */
-	def_size = IS_MFCV12(dev) ?
-		min_t(unsigned int, MAX_CPB_SIZE, buf_size->cpb) :
-		DEF_CPB_SIZE;
+	if (IS_MFCV12(dev)) {
+		min_size = min_t(unsigned int, MAX_CPB_SIZE, buf_size->cpb);
+		return clamp_t(unsigned int, sizeimage, min_size,
+			       buf_size->cpb);
+	}
+
 	if (sizeimage == 0)
-		return def_size;
+		return DEF_CPB_SIZE;
 
 	return min_t(unsigned int, sizeimage, buf_size->cpb);
 }

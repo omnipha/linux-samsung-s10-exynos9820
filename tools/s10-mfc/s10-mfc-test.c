@@ -751,6 +751,38 @@ static int run_enc_cap_size_check(const char *enc_dev)
 	return 0;
 }
 
+static int run_dec_src_size_check(const char *dec_dev)
+{
+	int fd = open(dec_dev, O_RDWR);
+	struct v4l2_format fmt = { 0 };
+	uint32_t sz;
+
+	if (fd < 0) {
+		perror("open decoder");
+		return -1;
+	}
+	fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+	fmt.fmt.pix_mp.width = 2016;
+	fmt.fmt.pix_mp.height = 1512;
+	fmt.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+	fmt.fmt.pix_mp.num_planes = 1;
+	fmt.fmt.pix_mp.plane_fmt[0].sizeimage = 262144;
+	if (xioctl(fd, VIDIOC_TRY_FMT, &fmt) < 0) {
+		perror("dec TRY_FMT OUT");
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	sz = fmt.fmt.pix_mp.plane_fmt[0].sizeimage;
+	if (sz < 4 * 1024 * 1024) {
+		fprintf(stderr, "[H264 dec 2016x1512 try_fmt] sizeimage=%u < 4MiB\n",
+			sz);
+		return -1;
+	}
+	printf("[H264 dec 2016x1512 try_fmt] sizeimage=%u OK\n", sz);
+	return 0;
+}
+
 static int run_codec_case(const char *enc_dev, const char *dec_dev,
 			  uint32_t fourcc, const char *name,
 			  int w, int h, int nframes, int joined_hdr)
@@ -843,6 +875,7 @@ int main(int argc, char **argv)
 	rc |= run_codec_case(enc_dev, dec_dev, V4L2_PIX_FMT_HEVC,
 			     "HEVC", 3840, 2160, 4, 0);
 	rc |= run_enc_cap_size_check(enc_dev);
+	rc |= run_dec_src_size_check(dec_dev);
 	rc |= run_encode_eos_empty_dst(enc_dev);
 	return rc ? 1 : 0;
 }
