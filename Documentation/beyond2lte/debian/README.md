@@ -165,7 +165,7 @@ sudo bootctl set-oneshot debian-s10.conf
 ## 7. Bare-metal `console-ui` & Sole Browser (`chromium`)
 
 On bare-metal Debian `trixie` (`mb007`, `debian-s10.conf`), the shared
-[../../profiles/console-ui/README.md](https://github.com/omnipha/deck/blob/main/contrib/console-ui/README.md)
+[contrib/console-ui/README.md](https://github.com/omnipha/deck/blob/main/contrib/console-ui/README.md)
 setup installs `chromium` (`156.0.8078.149-1~deb13u1`, sole browser with no
 fallback browser; `epiphany-browser` purged) with native Wayland +
 `zwp_text_input_v3` OSK flags, always-on loopback CDP
