@@ -104,7 +104,7 @@
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Boot & memory | Boots Linux `7.3.8` in `~48 s` (`5 s` menu timeout, `~5 s` kernel) with `12 GiB` RAM ([dram-12g-239.md](dram-12g-239.md), [systemd-boot-timeout-447.md](systemd-boot-timeout-447.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
+| ✅ | Boot & memory | Boots Linux `7.3.8` in `31.2–31.4 s` (`16.6 s` firmware + `5.4 s` loader + `4.9–5.0 s` kernel + `4.4–4.5 s` userspace; ~15 s modem CP deferred after `graphical.target`) with `12 GiB` RAM ([dram-12g-239.md](dram-12g-239.md), [systemd-boot-timeout-447.md](systemd-boot-timeout-447.md), [modem-boot-454.md](modem-boot-454.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
 | ✅ | Stability under load | `3 h` full-system soak (`364 GiB` writes, `577` GPU/codec/cam cycles) and 10-tab browser soak pass ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Cross-unit stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
 | 🟡 | Flip-cover Hall sensor | Dual magnetic cover-switch inputs register on boot ([hall-sensors-261.md](hall-sensors-261.md)) | [Magnet cover test (#423)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/423) |
 | ✅ | Video & JPEG codecs | Hardware `4K` H.264/HEVC, VP8 and JPEG encode/decode pass ([mfc-231.md](mfc-231.md)) | None |
