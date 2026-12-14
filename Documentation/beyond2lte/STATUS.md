@@ -66,7 +66,7 @@
 | ✅ | Camera: rear telephoto (`s5k3m3`) | `2016×1512` RAW10 + `4032×3024` SoftISP, `CSIS2` mux, `Megapixels` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
 | ✅ | Camera: rear ultra-wide (`s5k3p9`) | `2304×1728` RAW10 + `4608×3456` SoftISP, `192 MiB` CMA, `Megapixels` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
 | ✅ | Camera: front (`s5k3j1`) | `1824×1368` RAW10 + `3648×2736` SoftISP, `CSIS2` mux, `Megapixels` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
-| 🟡 | Camera: front depth (`s5k4ha`) | `768×576` RAW10 `137.8` vs `64.1` LSB on `7.2` ([camera-s5k4ha-224.md](camera-s5k4ha-224.md)); `cam`/`wpctl` on `7.3.8` | Dedicated `7.3.8` capture (#430) |
+| ✅ | Camera: front depth (`s5k4ha`) | `768×576` (`124.7` vs `64.1` LSB) & `3104×2326` RAW10 (`351.2` LSB, `192 MiB` CMA) + SoftISP `3100×2326` (`7.3.8`, [camera-s5k4ha-224.md](camera-s5k4ha-224.md), #430) | None |
 | 🟡 | Camera autofocus (`ak7374`) | 3 VCMs probe (`0x0e`), `s10-focus-sweep` + torch CAF `4.05 D` ([camera-autofocus-200.md](camera-autofocus-200.md), #373) | Physical near/far sweep (#432) |
 | 🟡 | Camera OIS & aperture | `s10-ois-mcu` `hw=CDA1 fw=MA1M`, `f/1.5` `2.06×` flux, sine test on `7.2` ([ois-mcu-271.md](ois-mcu-271.md), #373) | Physical OIS/AF check (#432) |
 | ✅ | Camera flash & torch | `s2mpb02` `white:torch` `0..10` (`845.7` LSB) + `strobe` (`996.0` LSB, [camera-flash-202.md](camera-flash-202.md), `7.3.8` write OK) | None |
