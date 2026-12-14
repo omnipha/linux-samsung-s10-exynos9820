@@ -1038,3 +1038,13 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
     - `RSS`: `1,128.5 MB` -> `1,216.8 MB` (`max 1,217.3 MB`); `USS`: `321.0 MB` -> `352.5 MB` (`min 319.1 MB`, `max 352.5 MB`).
     - `MemAvailable`: baseline `7,375.9 MB` -> soak `6,972.6 -> 7,151.6 MB` (`min 6,807.5 MB`).
     - `SwapUsed`: `173.8 -> 173.8 MB` (`zram0` `170.6 -> 29.6 MB` unchanged, `0` swap growth); memory PSI deltas `some = 1,563 us`, `full = 1,422 us` (`some avg10 max = 0.0`); `panfrost_gem_shrinker_scan` delta `0`; `0` `dmesg` errors.
+
+## 84. `xdg-desktop-portal` `1.20.3` `pidfd` PID-Namespace Fix (`7.3.8-g688f5a7911cc`)
+
+- **Measured on `mb007` (`7.3.8-g688f5a7911cc`, Debian `trixie` `xdg-desktop-portal 1.20.3+ds-1`):**
+  - **Before (`stock 1.20.3+ds-1`):** calling `org.freedesktop.portal.Realtime.MakeThreadRealtimeWithPID` on a `pidfd` failed with `GDBus.Error:org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code4: Could not get pidns for pid 49800: Could not fstatat ns/pid: Not a directory (4)` because `xdp_app_info_get_pidns()` passed `priv->pidfd` into `xdp_pidfd_get_namespace()`, which called `fstatat(pidfd, "ns/pid", ...)`.
+  - **Fix (`tools/s10-debian/portals/xdg-desktop-portal-pidfd-pidns.patch`):** ported upstream `flatpak/xdg-desktop-portal` (`LGPL-2.1-or-later`) commits `dd08d451e301` and `522236e41043` onto `1.20.3` (`23a76c392170dbbd26230f85ef56c3a57e52b857`), adding `xdp_pidfd_get_pidns()` via `ioctl(pidfd, PIDFD_GET_PID_NAMESPACE, 0)` (`_IO(0xFF, 5)`, supported by Linux `7.3.8` `fs/pidfs.c`) + `fstat()` while keeping `xdp_pid_dirfd_get_pidns()` for `/proc/<pid>` directory fds. Built with `--prefix=/usr --sysconfdir=/etc --libexecdir=/usr/libexec`, installed at `/usr/local/libexec/xdg-desktop-portal`, and activated via `dpkg-divert` on `/usr/libexec/xdg-desktop-portal`.
+  - **After:**
+    - Unit test `test_pidns` verified `xdp_pidfd_get_pidns(pidfd)` == `xdp_pid_dirfd_get_pidns(dirfd)` and PID mapping (`ns_pidfd=4026531836 ns_dirfd=4026531836 mapped_pid=50967`).
+    - Live D-Bus calls via `systemd-run --user` (`test-rt-portal.service`): `MakeThreadRealtimeWithPID(5)` returned `()`, promoting the thread from `SCHED_OTHER` to `SCHED_RR|SCHED_RESET_ON_FORK`; `MakeThreadHighPriorityWithPID(-5)` returned `()`, setting `SCHED_OTHER|SCHED_RESET_ON_FORK nice: -5`.
+    - `org.freedesktop.portal.Settings.ReadOne`, `Camera.IsCameraPresent`, `Camera.OpenPipeWireRemote` (`fd: 7`), `gst-launch-1.0 pipewiresrc num-buffers=5 ! fakesink`, and `test-beyond2lte-screencast-chooser` (`4/4 OK`) passed with `0` `xdg-desktop-portal` errors (`xdg-desktop-portal.service` `active (running)`).
