@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Update the systemd-boot timeout setting in /boot/loader/loader.conf.
+
+Preserves all other lines byte-for-byte, writes the timeout line in place or
+appends it if absent, supports --dry-run, creates a dated backup before
+writing, and refuses to touch /boot/ubootefi.var, /boot/loader/entries/*.conf,
+or safemode.conf.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+import sys
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+FALLBACK_LIB_DIR = Path("/usr/local/lib")
+for _cand in (LIB_DIR, FALLBACK_LIB_DIR):
+    if (_cand / "debian_s10_ubootefi.py").is_file() and str(_cand) not in sys.path:
+        sys.path.insert(0, str(_cand))
+        break
+
+from debian_s10_ubootefi import (  # noqa: E402
+    DEFAULT_ENTRIES_DIR,
+    DEFAULT_LOADER_CONF,
+    DEFAULT_VAR_PATH,
+    SAFEMODE_ENTRY,
+    atomic_write_bytes,
+    md5_bytes,
+)
+
+MAX_TIMEOUT_SECONDS = 86400
+TIMEOUT_VALUE_RE = re.compile(r"^(0|[1-9][0-9]*)$")
+TIMEOUT_LINE_RE = re.compile(rb"^([ \t]*)timeout(?:[ \t]+.*)?$")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Safely update timeout in /boot/loader/loader.conf."
+    )
+    parser.add_argument(
+        "timeout_pos",
+        nargs="?",
+        help="Timeout value in seconds (non-negative integer).",
+    )
+    parser.add_argument(
+        "--timeout",
+        dest="timeout_opt",
+        help="Timeout value in seconds (non-negative integer).",
+    )
+    parser.add_argument(
+        "--loader-conf",
+        type=Path,
+        default=DEFAULT_LOADER_CONF,
+        help=f"Path to loader.conf (default: {DEFAULT_LOADER_CONF})",
+    )
+    parser.add_argument(
+        "--var",
+        type=Path,
+        default=DEFAULT_VAR_PATH,
+        help=f"Protected ubootefi.var path (never touched; default: {DEFAULT_VAR_PATH})",
+    )
+    parser.add_argument(
+        "--entries-dir",
+        type=Path,
+        default=DEFAULT_ENTRIES_DIR,
+        help=f"Protected loader entries dir (never touched; default: {DEFAULT_ENTRIES_DIR})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resulting loader.conf to stdout without writing any files.",
+    )
+    return parser.parse_args(argv)
+
+
+def validate_timeout(raw: str | None) -> str:
+    """Validate and return a canonical non-negative integer timeout string."""
+    if raw is None:
+        raise ValueError("timeout is required (pass --timeout N or positional N)")
+    if not TIMEOUT_VALUE_RE.fullmatch(raw):
+        raise ValueError(
+            f"invalid timeout {raw!r}: expected non-negative integer without leading zeros"
+        )
+    seconds = int(raw)
+    if seconds > MAX_TIMEOUT_SECONDS:
+        raise ValueError(
+            f"invalid timeout {raw!r}: exceeds maximum {MAX_TIMEOUT_SECONDS} s"
+        )
+    return raw
+
+
+def validate_loader_conf_path(
+    loader_conf: Path,
+    var_path: Path = DEFAULT_VAR_PATH,
+    entries_dir: Path = DEFAULT_ENTRIES_DIR,
+) -> str | None:
+    """Return an error reason if loader_conf targets a protected or invalid path."""
+    if loader_conf.is_symlink():
+        return f"refusing symlink loader.conf target: {loader_conf}"
+
+    name = loader_conf.name
+    if (
+        SAFEMODE_ENTRY in name
+        or "ubootefi" in name
+        or ".orig" in name
+        or ".bak-" in name
+    ):
+        return f"refusing protected target: {loader_conf}"
+
+    resolved = loader_conf.resolve()
+    protected_exact = {
+        var_path.resolve(),
+        DEFAULT_VAR_PATH.resolve(),
+        Path("/boot/ubootefi.var.orig").resolve(),
+        Path("/boot/loader/entries/safemode.conf").resolve(),
+    }
+    if resolved in protected_exact:
+        return f"refusing protected file: {resolved}"
+
+    for protected_dir in (entries_dir.resolve(), DEFAULT_ENTRIES_DIR.resolve()):
+        if resolved == protected_dir or protected_dir in resolved.parents:
+            return f"refusing loader entries target: {resolved}"
+
+    if resolved.suffix == ".efi" or resolved.name.startswith(("vmlinuz", "initramfs")):
+        return f"refusing kernel/EFI artifact target: {resolved}"
+
+    return None
+
+
+def _split_line_eol(raw_line: bytes) -> tuple[bytes, bytes]:
+    if raw_line.endswith(b"\r\n"):
+        return raw_line[:-2], b"\r\n"
+    if raw_line.endswith(b"\n"):
+        return raw_line[:-1], b"\n"
+    return raw_line, b""
+
+
+def rewrite_loader_conf(orig_bytes: bytes, timeout_value: str) -> bytes:
+    """Rewrite or append timeout in loader.conf bytes, preserving other lines verbatim."""
+    timeout_bytes = timeout_value.encode("ascii")
+    out_lines: list[bytes] = []
+    replaced = False
+
+    for raw_line in orig_bytes.splitlines(keepends=True):
+        body, eol = _split_line_eol(raw_line)
+        match = TIMEOUT_LINE_RE.match(body)
+        if match:
+            if not replaced:
+                indent = match.group(1)
+                out_lines.append(indent + b"timeout " + timeout_bytes + eol)
+                replaced = True
+            continue
+        out_lines.append(raw_line)
+
+    if not replaced:
+        if out_lines and not out_lines[-1].endswith(b"\n"):
+            out_lines.append(b"\n")
+        out_lines.append(b"timeout " + timeout_bytes + b"\n")
+
+    return b"".join(out_lines)
+
+
+def make_dated_loader_backup(loader_conf: Path, orig_bytes: bytes) -> Path:
+    """Create a dated backup next to loader_conf (no colons for vfat)."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    candidate = loader_conf.with_name(f"{loader_conf.name}.bak-{stamp}")
+    suffix = 1
+    while candidate.exists():
+        candidate = loader_conf.with_name(f"{loader_conf.name}.bak-{stamp}.{suffix}")
+        suffix += 1
+    atomic_write_bytes(candidate, orig_bytes)
+    if candidate.read_bytes() != orig_bytes:
+        raise OSError(f"backup verification failed for {candidate}")
+    return candidate
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.timeout_pos is not None and args.timeout_opt is not None:
+        print(
+            "ERROR: pass either --timeout or positional timeout, not both",
+            file=sys.stderr,
+        )
+        return 2
+
+    raw_timeout = args.timeout_opt if args.timeout_opt is not None else args.timeout_pos
+    try:
+        timeout_value = validate_timeout(raw_timeout)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    loader_conf: Path = args.loader_conf
+    path_err = validate_loader_conf_path(loader_conf, args.var, args.entries_dir)
+    if path_err is not None:
+        print(f"ERROR: {path_err}", file=sys.stderr)
+        return 2
+
+    if not loader_conf.is_file():
+        print(f"ERROR: loader.conf not found: {loader_conf}", file=sys.stderr)
+        return 2
+
+    orig_bytes = loader_conf.read_bytes()
+    new_bytes = rewrite_loader_conf(orig_bytes, timeout_value)
+    before_md5 = md5_bytes(orig_bytes)
+    after_md5 = md5_bytes(new_bytes)
+
+    if args.dry_run:
+        sys.stdout.buffer.write(new_bytes)
+        sys.stdout.buffer.flush()
+        print(
+            f"dry-run: loader_conf={loader_conf} before_md5={before_md5} "
+            f"after_md5={after_md5} bytes={len(new_bytes)} (no files written)",
+            file=sys.stderr,
+        )
+        return 0
+
+    backup_path = make_dated_loader_backup(loader_conf, orig_bytes)
+    atomic_write_bytes(loader_conf, new_bytes)
+    disk_bytes = loader_conf.read_bytes()
+    if disk_bytes != new_bytes:
+        print("ERROR: disk bytes differ from written bytes", file=sys.stderr)
+        return 2
+
+    print("mode:         write")
+    print(f"loader_conf:  {loader_conf}")
+    print(f"backup_path:  {backup_path}")
+    print(f"timeout:      {timeout_value}")
+    print(f"before_md5:   {before_md5} ({len(orig_bytes)} bytes)")
+    print(f"after_md5:    {md5_bytes(disk_bytes)} ({len(disk_bytes)} bytes)")
+    print("content:")
+    sys.stdout.buffer.write(disk_bytes)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

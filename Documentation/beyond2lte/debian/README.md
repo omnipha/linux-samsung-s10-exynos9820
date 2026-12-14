@@ -194,3 +194,15 @@ Measured on `mb007` (`7.3.8-g7a8c815a42e0`, `DSI-1` `1440x3040@60`,
 - `xdg-open https://example.org` rendered `Example Domain` natively on Wayland (`0` X11 windows, `0` keyring prompts, `W=532 H=973 DPR=3`).
 - Touch tap in `<input>` and omnibox opened `rudder` (`sm.puri.OSK0.Visible = true`) and delivered key taps; touch swipe scrolled cleanly; 2-tab switch worked.
 - 60 s live run (`2` tabs): survived `60 s` cleanly (`12` processes, `PSS 453.5 -> 452.7 MB`, `RSS sum 1118.6 -> 1119.6 MB`).
+
+## 8. `systemd-boot` Menu Timeout & Reimage Persistence (`#447`, `#450`)
+
+- Reference `loader.conf` for `samsung-beyond2lte`: [`devices/samsung-beyond2lte/loader.conf`](https://github.com/omnipha/images/blob/main/devices/samsung-beyond2lte/loader.conf) in `omnipha/images` ([`devices/samsung-beyond2lte/README.md`](https://github.com/omnipha/images/blob/main/devices/samsung-beyond2lte/README.md)).
+- **Exact device file path:** `/boot/loader/loader.conf`
+- **Exact line to write after an ESP reimage:** `timeout 5` (preserving `default` and `console-mode`, while `LoaderEntryDefault=debian-s10.conf` stays in `/boot/ubootefi.var`).
+- **Writer tool & offline tests:** [`tools/s10-debian/loader/debian-s10-loader-timeout`](../../../tools/s10-debian/loader/debian-s10-loader-timeout) (installed at `/usr/local/sbin/debian-s10-loader-timeout`, unit tests [`test-debian-s10-loader-timeout.py`](../../../tools/s10-debian/loader/test-debian-s10-loader-timeout.py)):
+  ```sh
+  sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5 --dry-run
+  sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5
+  ```
+- See [systemd-boot-timeout-447.md](../systemd-boot-timeout-447.md) and [debian-userspace.md](debian-userspace.md) §91–§92.
