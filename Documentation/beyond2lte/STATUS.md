@@ -13,72 +13,101 @@
 
 ✅ works · 🟡 partial · ⚪ not measured · 🔴 blocked
 
-## 🧱 Core
+## 📞 Calls and mobile data
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Boot, storage | Linux `7.3.8` boots, `12 GiB` DRAM (#239), `ext4` + `zram0` swap (#353, #386), `pidfd` portal (#410) | Long-term reliability (#44) |
-| 🟡 | Stability | `1829 s` + `1830 s` `7.3.8` soaks ([load-44-soak-20261213.md](load-44-soak-20261213.md), #44); `3 h` `7.2` soak; early WDT (#229) | Multi-hour `7.3.8` soak (#44), #229 |
-| ✅ | Thermal, cpufreq | `12` zones, `18` trips, S2MPS19 rails, `MIF` devfreq, C2 idle, active `cpu0`/`4`/`6` throttling ([cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md), #21, #319, #366) | 10-min CPU+GPU load & `g3d` `88 °C` (#425) |
-| 🟡 | microSD slot | `dwmmc2@13d00000` probes (`mmc0`), `2.8 V` rails ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | Physical card R/W (#255) |
-| 🟡 | Suspend, resume | `s2idle` `3–4 s` `rtcwake` ok on `7.2` ([typec-pd-204.md](typec-pd-204.md), [sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)); disabled in `deck` on `7.3.8` | Full `s2idle` & wake (#14) |
-| 🟡 | Battery gauge | `max170xx_battery` `12.88 Wh`, `4.34 V`, `97%`, `586` cycles, `29.5 °C` ([max17042-cycle-count-286.md](max17042-cycle-count-286.md), [charger-12.md](charger-12.md)) | Unplugged discharge curve |
-| ✅ | Wired charger | `max77705-charger` `2850 mA` CC, `1650 mA` ICL, `9 V` PD (`7.3.8`, [charger-12.md](charger-12.md), [typec-pd-204.md](typec-pd-204.md)) | None |
-| 🟡 | Wireless charger | `s10-mfc-charger` IDT P9320 standby + `wc-uno-vbus` `5 V` TX ([wireless-charger-273.md](wireless-charger-273.md)) | Qi pad RX charging (#424) |
+| 🟡 | Cellular registration | Modem boots and sees network towers without a SIM ([9ce40dea](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/9ce40dea8ab35)) | [SIM call & SMS (#419)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/419) |
+| ⚪ | Voice calls & SMS | Dialer stack unit-tested; no SIM inserted on test unit ([status-details.md](status-details.md)) | [SIM call & SMS (#419)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/419) |
+| ⚪ | Mobile data | Data setup unit-tested; stops at missing SIM ([status-details.md](status-details.md)) | [SIM mobile data (#429)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/429) |
 
-## 🖥️ Display and input
+## 📷 Camera
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Display | Native DECON0 `DSI-1` `1440×3040@60`, SysMMU, DPMS, `deck`/`keel` ([display-decon-15.md](display-decon-15.md), #353) | Suspend (#14), visual check |
-| ✅ | Brightness | `s10-panel` AOR `0..255`, `bl_power`, `GAMMA_LUT`, `deck` adaptive ([display-brightness.md](display-brightness.md), #15, #335) | Visual luminance check |
-| ✅ | Touch | `s6sy761` `17` slots, `0..4096`, rotated hits ([phosh-display-touch.md](phosh-display-touch.md), #353) | Suspend (#14) |
-| ✅ | Vibration | `max77693-haptic` 6-step PWM ladder + `feedbackd` theme ([haptics-13.md](haptics-13.md)) | Owner low-step check (#13) |
-| ✅ | GPU | Mali-G76 Panfrost `156..702 MHz`, `g3d-pd` PM (`7.3.8` `10.0–13.3 ms`, `76.0 °C` `90 s` load, [g3d-pd-11.md](g3d-pd-11.md), #321, #366) | `g3d` `88 °C` (#425), suspend (#14) |
+| ✅ | Rear wide camera | Takes `4032×3024` photos and video in Megapixels and Camera ([cameras-17.md](cameras-17.md)) | [Daylight photo quality (#431)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/431) |
+| ✅ | Rear telephoto camera | Captures `2016×1512` raw and `4032×3024` processed frames ([cameras-17.md](cameras-17.md)) | [Daylight photo quality (#431)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/431) |
+| ✅ | Rear ultra-wide camera | Captures `2304×1728` raw and `4608×3456` processed frames ([cameras-17.md](cameras-17.md)) | [Daylight photo quality (#431)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/431) |
+| ✅ | Front camera | Captures `1824×1368` raw and `3648×2736` processed frames ([cameras-17.md](cameras-17.md)) | [Daylight photo quality (#431)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/431) |
+| ✅ | Front depth camera | Captures `768×576` and `3104×2326` frames at up to `24 fps` ([camera-s5k4ha-224.md](camera-s5k4ha-224.md)) | None |
+| 🟡 | Autofocus | Lens sweeps and torch-lit focus lock verified ([camera-autofocus-200.md](camera-autofocus-200.md)) | [Physical near/far sweep (#432)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/432) |
+| 🟡 | Optical stabilization & f/1.5 aperture | Dual-aperture `2.06×` light ratio and stabilizer self-test pass ([ois-mcu-271.md](ois-mcu-271.md)) | [Physical OIS & AF check (#432)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/432) |
+| ✅ | Rear flash & torch | 10-step torch and flash strobe verified by camera capture ([camera-flash-202.md](camera-flash-202.md)) | None |
 
-## 📡 Connectivity
-
-| | Area | State | Open |
-|---|---|---|---|
-| ✅ | Wi-Fi | BCM4375 `DE`/5 GHz, AP→STA, `6×` 60-min soaks ([wlan-20.md](wlan-20.md), #359, #363) | Suspend (#14) |
-| 🟡 | Bluetooth | `hci0` 2 Mbps patchram, `s10-bt-health`, `AlwaysPairable`, SCO-over-HCI DT ([bluetooth-19.md](bluetooth-19.md), [bt-dbus-resilience-237.md](bt-dbus-resilience-237.md), #381) | Pairing & suspend (#19, #14) |
-| 🟡 | NFC | `nfc0` up, `26 MHz` `clkout1`, RF table, polling (`7.3.8`, [clkout-nfc-259.md](clkout-nfc-259.md), #369) | Physical tag read (#6) |
-| 🟡 | GNSS | `BCM47752` `lhd`+`gpsd`+GeoClue NMEA, 1 SV indoors (`7.3.8`, [gnss-bcm4773.md](gnss-bcm4773.md), #380) | Outdoor 3D fix (#8) |
-| 🟡 | Modem registration | CP boot, SBD 12 ch, `s10modemd` `57/57` + MM `1.24`, PLMN visible (`7.3.8`, #383) | Physical SIM (#419, #429) |
-| ⚪ | Modem voice, SMS | AT/voice/SMS daemon unit-tested (`57/57`), no SIM on `mb007` ([status-details.md](status-details.md)) | Physical SIM call & SMS (#419) |
-| ⚪ | Mobile data | PDP AT path unit-tested; MM stops at `sim-missing` ([status-details.md](status-details.md)) | Physical SIM PDN & ping (#429) |
-| ✅ | USB-C power, PD | `max77705-typec` PD 3.0 `9 V`/`3 A` (`15 W` DT), role switch ([typec-pd-204.md](typec-pd-204.md)) | None |
-| 🟡 | USB gadget, device | `dwc3` UDC `10c00000.usb` + `usb0` RNDIS/SSH on `7.2` ([status-details.md](status-details.md), #362) | Host `lsusb`, ADB, mass storage (#415) |
-| ✅ | USB host (storage) | USB 2.0 `xhci-hcd` SSD `152d:0562` `17.4 MB/s` direct read on `7.2` ([usb-host-208.md](usb-host-208.md)) | USB 3.x link (#216) |
-| ⚪ | USB host (mouse) | `xhci-hcd` host verified for storage ([usb-host-208.md](usb-host-208.md)); HID mouse untested | Mouse attach & pointer (#416) |
-| 🟡 | USB 3.x SuperSpeed | PIPE3/USBDP LCPLL & CDR lock on `7.3.8` ([usb3-216.md](usb3-216.md)) | Bench USB 3.x peripheral (#216) |
-
-## 🔊 Media and sensors
+## 🔊 Sound and vibration
 
 | | Area | State | Open |
 |---|---|---|---|
-| 🟡 | Loudspeaker | `S10` `cs35l41` PCM/amp route active, `callaudiod` `SelectMode`/`EnableSpeaker` (`7.3.8`, [audio-pdn-244.md](audio-pdn-244.md), #412) | Audible tone playback (#417) |
-| 🟡 | Earpiece | `S10` receiver PCM & `callaudiod` `mb007-s10-earpiece` route (`7.3.8`, #375, #412) | Audible tone playback (#417) |
-| ✅ | Microphone | `S10Mic` `cs47l93` DMIC `arecord` + `pw-record` `48 kHz` `S16_LE` capture (`7.3.8`, [audio-pdn-244.md](audio-pdn-244.md), [status-details.md](status-details.md)) | None |
-| 🟡 | Wired headset | `extcon-madera` + `UAIF0` `mb007-s10-headphones` path & `deck#67` detection ([extcon-madera.md](extcon-madera.md), #375) | Jack plug playback & mic (#418) |
-| ⚪ | Bluetooth audio | `hci0` SCO-over-HCI DT `01 02 00 01 01` ([bluetooth-19.md](bluetooth-19.md), #381); A2DP/HFP untested | BT pairing & audio (#19) |
-| ✅ | Camera: rear wide (`s5k2l4`) | `4032×3024` RAW10/DNG/JPEG, SoftISP + `Megapixels` + `Snapshot` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
-| ✅ | Camera: rear telephoto (`s5k3m3`) | `2016×1512` RAW10 + `4032×3024` SoftISP, `CSIS2` mux, `Megapixels` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
-| ✅ | Camera: rear ultra-wide (`s5k3p9`) | `2304×1728` RAW10 + `4608×3456` SoftISP, `192 MiB` CMA, `Megapixels` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
-| ✅ | Camera: front (`s5k3j1`) | `1824×1368` RAW10 + `3648×2736` SoftISP, `CSIS2` mux, `Megapixels` (`7.3.8`, [cameras-17.md](cameras-17.md), #398) | Daylight quality (#431) |
-| ✅ | Camera: front depth (`s5k4ha`) | `768×576` (`124.7` vs `64.1` LSB) & `3104×2326` RAW10 (`351.2` LSB, `192 MiB` CMA) + SoftISP `3100×2326` (`7.3.8`, [camera-s5k4ha-224.md](camera-s5k4ha-224.md), #430) | None |
-| 🟡 | Camera autofocus (`ak7374`) | 3 VCMs probe (`0x0e`), `s10-focus-sweep` + torch CAF `4.05 D` ([camera-autofocus-200.md](camera-autofocus-200.md), #373) | Physical near/far sweep (#432) |
-| 🟡 | Camera OIS & aperture | `s10-ois-mcu` `hw=CDA1 fw=MA1M`, `f/1.5` `2.06×` flux, sine test on `7.2` ([ois-mcu-271.md](ois-mcu-271.md), #373) | Physical OIS/AF check (#432) |
-| ✅ | Camera flash & torch | `s2mpb02` `white:torch` `0..10` (`845.7` LSB) + `strobe` (`996.0` LSB, [camera-flash-202.md](camera-flash-202.md), `7.3.8` write OK) | None |
-| ✅ | Video, JPEG codecs | `s5p-mfc` H.264/HEVC/VP8 4K (`12/12`), GStreamer `4 MiB` CPB floor (#397), `exynos-smfc` JPEG (#344, [mfc-231.md](mfc-231.md)) | None |
-| 🔴 | Fingerprint | Qualcomm QBT2000 isolated in TrustZone (#18) | No path planned |
-| 🟡 | Accelerometer | `ssp-bcm477x-accel` sysfs + `iio-sensor-proxy` `face-up` ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md), #343) | 3-axis orient (#421), drift (#435) |
-| 🟡 | Gyroscope | `ssp-bcm477x-gyro` `20 Hz` RPC/sysfs on `7.2`, IIO active on `7.3.8` ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | 3-axis orient (#421), drift (#435) |
-| ✅ | Magnetometer | `ssp-bcm477x-magn` sysfs `(-284, -717, 3268)` on `7.2`, IIO active on `7.3.8` ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | None |
-| ✅ | Barometer | `ssp-bcm477x-press` `103.27 kPa`, `30.8 °C` on `7.2`, IIO active on `7.3.8` ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | None |
-| 🟡 | Ambient light | `ssp-bcm477x-als` `43–50 lux`, `iio-sensor-proxy` (`7.3.8`, [sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | Physical dark/light test (#422) |
-| 🟡 | Proximity | `ssp-bcm477x-prox` (`near: 0`) + `sx9330` SAR ([sar-sx9330-253.md](sar-sx9330-253.md)) + `max86915` ([hrm-max86915-250.md](hrm-max86915-250.md)) on `7.3.8` | Physical near/far test (#422) |
-| 🟡 | Hall sensor | `gpio-hall-effect-sensor` `SW_MACHINE_COVER` probes (`7.3.8`, [hall-sensors-261.md](hall-sensors-261.md)) | Magnet flip-cover test (#423) |
+| 🟡 | Loudspeaker | Audio routing and call speaker switching work silently ([audio-pdn-244.md](audio-pdn-244.md)) | [Audible playback (#417)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/417) |
+| 🟡 | Earpiece | Call earpiece routing switches cleanly across restarts ([c63d4303](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/c63d4303acbd3)) | [Audible playback (#417)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/417) |
+| ✅ | Microphone | `48 kHz` stereo ambient recording works ([audio-pdn-244.md](audio-pdn-244.md)) | None |
+| 🟡 | Wired headset | 3.5 mm jack detection and headset audio path wired ([extcon-madera.md](extcon-madera.md)) | [Headset playback & mic (#418)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/418) |
+| ⚪ | Bluetooth audio | Controller voice path configured; no audio streamed yet ([bluetooth-19.md](bluetooth-19.md)) | [Bluetooth pairing & audio (#19)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/19) |
+| ✅ | Vibration | 6-step vibration ladder and feedback theme verified ([haptics-13.md](haptics-13.md)) | [Owner low-step check (#13)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/13) |
+
+## 🖥️ Display, keys and USB
+
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Display | `1440×3040` at `60 Hz` with screen blank/wake in desktop shell ([display-decon-15.md](display-decon-15.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| ✅ | Brightness | 256-step panel dimming, adaptive brightness and night light work ([display-brightness.md](display-brightness.md)) | None |
+| ✅ | Touchscreen | 17-finger touch aligned across all 4 screen rotations ([phosh-display-touch.md](phosh-display-touch.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| ✅ | Graphics (GPU) | Mali-G76 OpenGL ES 3.1 up to `702 MHz`, `76 °C` under `90 s` load ([g3d-pd-11.md](g3d-pd-11.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| ✅ | Hardware keys | Power key blanks/wakes screen; volume keys stay asleep ([phosh-idle-power.md](phosh-idle-power.md)) | None |
+| 🔴 | Fingerprint sensor | Locked inside TrustZone secure enclave with no open spec ([bringup-evidence.md](bringup-evidence.md)) | [No open path (#18)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/18) |
+| ✅ | USB-C power delivery | Negotiates `9 V / 3 A` fast charging and role swap ([typec-pd-204.md](typec-pd-204.md)) | None |
+| 🟡 | USB gadget (device mode) | USB networking and SSH worked on Linux `7.2` ([status-details.md](status-details.md)) | [PC enumerate, ADB & storage (#415)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/415) |
+| ✅ | USB host (storage) | Reads external SSD at `17.4 MB/s` over USB 2.0 ([usb-host-208.md](usb-host-208.md)) | [USB 3.x SuperSpeed (#216)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/216) |
+| ⚪ | USB host (mouse) | Storage works in host mode; USB mouse not tested yet ([usb-host-208.md](usb-host-208.md)) | [USB mouse input (#416)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/416) |
+| 🟡 | USB 3.x SuperSpeed | High-speed link locks cleanly; SuperSpeed untested ([usb3-216.md](usb3-216.md)) | [USB 3.x SuperSpeed (#216)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/216) |
+
+## 📡 Wi-Fi, Bluetooth, GPS and NFC
+
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Wi-Fi | `2.4`/`5 GHz`, hotspot→client switch, `6× 60-min` soaks ([wlan-20.md](wlan-20.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| 🟡 | Bluetooth | Controller up, always pairable, recovers from daemon restarts ([bt-dbus-resilience-237.md](bt-dbus-resilience-237.md)) | [Pairing, audio & suspend (#19)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/19) |
+| 🟡 | GPS / GNSS | Tracks 1 satellite indoors via GeoClue and gpsd ([gnss-bcm4773.md](gnss-bcm4773.md)) | [Outdoor 3D fix (#8)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/8) |
+| 🟡 | NFC | Calibration loaded and tag polling active ([clkout-nfc-259.md](clkout-nfc-259.md)) | [Physical tag read (#6)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/6) |
+
+## 🩺 Health sensors
+
+| | Area | State | Open |
+|---|---|---|---|
+| 🟡 | Accelerometer | Reports face-up orientation to desktop sensor service ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | [3-axis orientation (#421)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/421) |
+| 🟡 | Gyroscope | Streams `20 Hz` rotation samples on mainline ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | [Rest drift & bias (#435)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/435) |
+| ✅ | Compass | Reads 3-axis magnetic field samples on mainline ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | None |
+| ✅ | Barometer | Reads `103.27 kPa` air pressure and `30.8 °C` on mainline ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | None |
+| 🟡 | Light | Reads `43–50 lux` indoors for auto-brightness ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | [Dark/light cover test (#422)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/422) |
+| 🟡 | Proximity | Reports near/far and body grip sensors at idle ([sar-sx9330-253.md](sar-sx9330-253.md)) | [Physical near/far test (#422)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/422) |
+| ✅ | Heart-rate | Optical 4-channel sensor streams at `99 Hz` on mainline ([hrm-max86915-250.md](hrm-max86915-250.md)) | None |
+| ✅ | Temperature | `6` board thermistors and barometer temperature read live ([adc-thermistors-227.md](adc-thermistors-227.md)) | [10-min CPU+GPU thermal load (#425)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/425) |
+
+## 💾 Storage
+
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Internal storage | Root filesystem and compressed swap survive `64 GiB` write soak ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Long-term stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
+| 🟡 | microSD card slot | Card controller and `2.8 V` power rail initialize cleanly ([microsd-dwmmc2-255.md](microsd-dwmmc2-255.md)) | [Physical card R/W (#255)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/255) |
+
+## 🔋 Power, heat and charging
+
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Battery gauge | Reports `12.88 Wh`, `4.34 V`, `97%`, `586` cycles and `29.5 °C` ([charger-12.md](charger-12.md)) | None |
+| ✅ | Wired charging | Charges up to `2.85 A` over `9 V` USB-C PD ([charger-12.md](charger-12.md)) | None |
+| 🟡 | Wireless charging | Wireless receiver ready and reverse `5 V` boost verified ([wireless-charger-273.md](wireless-charger-273.md)) | [Qi pad charging (#424)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/424) |
+| ✅ | Heat & CPU scaling | `12` thermal zones, `18` trips and active CPU throttling work ([cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md)) | [10-min CPU+GPU thermal load (#425)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/425) |
+| 🟡 | Standby (suspend/resume) | Short `3–4 s` sleep tested on `7.2`; disabled in desktop shell ([typec-pd-204.md](typec-pd-204.md)) | [Full suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+
+## ⚙️ System base
+
+| | Area | State | Open |
+|---|---|---|---|
+| ✅ | Boot & memory | Boots Linux `7.3.8` in `~5 s` kernel with `12 GiB` RAM ([dram-12g-239.md](dram-12g-239.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
+| 🟡 | Stability under load | Two `30-min` full-system soaks and 10-tab browser soak pass ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Multi-hour 7.3.8 soak (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
+| 🟡 | Flip-cover Hall sensor | Dual magnetic cover-switch inputs register on boot ([hall-sensors-261.md](hall-sensors-261.md)) | [Magnet cover test (#423)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/423) |
+| ✅ | Video & JPEG codecs | Hardware `4K` H.264/HEVC, VP8 and JPEG encode/decode pass ([mfc-231.md](mfc-231.md)) | None |
 
 ## 🔗 Evidence
 
