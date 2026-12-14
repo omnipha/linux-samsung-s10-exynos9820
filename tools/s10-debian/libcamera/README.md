@@ -7,7 +7,13 @@ Debian `trixie` packages `libcamera` `0.4.0-7` (`LGPL-2.1-or-later`). The upstre
 1. **`libcamera-softisp-stop-fix.patch`** (upstream `libcamera` `LGPL-2.1-or-later` commits `9bc8b6a573a6`, `b72d78947557`, `ba4715ffedea`, `cd32e069ecf2`, `72a890e11ada`, `86ffaf936dc6`, `ebe53fdbe64e`, and `8c30369119f4`):
    - Makes `SoftwareIsp` inherit `Object` so its signals dispatch on the `CameraManager` thread, tracks `queuedInputBuffers_` / `queuedOutputBuffers_` across `SoftwareIsp::queueBuffers()` and `stop()`, adds `Thread::dispatchMessages(..., Object *receiver)` and public `Thread::removeMessages()`, and drains/cancels in-flight SoftISP buffers before `PipelineHandler::stop()` asserts `queuedRequests_.empty()`.
    - Fixes `pipewire` crashing with `SIGABRT` (`FATAL default pipeline_handler.cpp:375 assertion "data->queuedRequests_.empty()" failed in stop()`) when `snapshot` or a PipeWire `libcamera` stream disconnects mid-frame.
-2. **`libcamera-exynos9820-beyond2lte.patch`**:
+2. **`libcamera-softisp-awb-lut-fix.patch`** (adapted from upstream `libcamera` `LGPL-2.1-or-later` commits `4ec1d75fdda9`, `d3e76fe1d1fb`, `0201e11f276d`, `6a7fe29a1870`, `07240afa12d2`, `d5d00b9`, `1102a9685460`, `7d650a23d168`, and `852ffae2a01a`):
+   - **`src/libcamera/software_isp/debayer_cpu.cpp`**: pass window-relative `y - window_.y` (and `yEnd - window_.y`) to `stats_->processLine0()` / `stats_->processLine2()`, fixing zero-pixel SoftISP stats on cropped output sizes such as `640x480` (`window_.y = 516 >= 480`) and missed bottom rows on `1920x1080`.
+   - **`src/libcamera/software_isp/swstats_cpu.{h,cpp}`**: normalize 10-bit/12-bit unpacked `sumR_`/`sumG_`/`sumB_` to 8-bit scale in `finishFrame()` (`sumShift_ = 2` for 10-bit unpacked `BA10`/`SGRBG10`) so RGB sums match the 8-bit `yHistogram` and `blackLevel`.
+   - **`src/ipa/simple/algorithms/awb.cpp`**: use `uint64_t(0)` in `std::accumulate`, subtract `blackLevel * nPixels` equally from `sumR_`, `sumG_`, `sumB_` (one sample per superpixel, not `offset/4` and `offset/2`), clamp against `uint64_t` underflow, and skip gain updates on pitch-dark/empty frames (`mean <= 0.2`) instead of driving AWB gains to `4.0`.
+   - **`src/ipa/simple/algorithms/blc.cpp`**: initialize default `blc.level` fallback to `16` and guard `total == 0` in `BlackLevel::process()`.
+   - **`src/ipa/simple/algorithms/lut.cpp`**: apply black-level subtraction before AWB channel gains (`black level -> gains -> gamma`, `gamma = 1.0 / 2.2`) so `blackLevel` pixels remain `(0, 0, 0)` regardless of R/B gains instead of turning bright magenta when AWB gains exceed `1.0`.
+3. **`libcamera-exynos9820-beyond2lte.patch`**:
    - **`src/libcamera/pipeline/simple/simple.cpp`**:
      - Registers `{ "exynos9820-csis", {}, true }` in `supportedDevices[]` with `swIspEnabled = true`, enabling CPU SoftISP (`debayer_cpu` + `IPASoftSimple` AE/AWB/BLC) over `/dev/udmabuf` (accessible to the active seat user via Debian's `70-uaccess.rules`).
    - **`src/ipa/libipa/camera_sensor_helper.cpp`**:
@@ -27,6 +33,7 @@ Built against Debian `trixie` `libcamera` `0.4.0-7` (`libyaml-dev`, `libgnutls28
 
 ```sh
 patch -p1 < libcamera-softisp-stop-fix.patch
+patch -p1 < libcamera-softisp-awb-lut-fix.patch
 patch -p1 < libcamera-exynos9820-beyond2lte.patch
 meson setup _build --prefix=/usr/local --libdir=lib/aarch64-linux-gnu \
   -Dgstreamer=enabled -Dtracing=disabled -Dpycamera=disabled \
