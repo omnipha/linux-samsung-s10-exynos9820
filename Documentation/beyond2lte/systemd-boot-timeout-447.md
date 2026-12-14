@@ -49,9 +49,35 @@ All three consecutive reboots ran `7.3.8-g688f5a7911cc` (`debian-s10.conf`):
 | Boot 2/3 (`timeout 5`) | `6627f624-0535-48e7-824f-7aa91a168c78` | `16.563s` | `5.373s` | `4.934s` | `21.766s` | `48.638s` | `16563925` / `16603294` / `21937588` |
 | Boot 3/3 (`timeout 5`) | `05fbafa4-c594-46cd-9261-1b2f7a213768` | `16.559s` | `5.374s` | `4.759s` | `21.614s` | `48.309s` | `16559955` / `16599293` / `21934823` |
 
-### Invariants verified on every boot (`1/3`, `2/3`, `3/3`)
+### Invariants verified on every boot (`1/3`, `2/3`, `3/3`) (`measured`)
 
-- **Loader menu active with `5 s` window:** `LoaderTimeExecUSec - LoaderTimeMenuUSec` was `5.334–5.335 s` (`LoaderTimeMenuUSec - LoaderTimeInitUSec` `~39.3–39.4 ms`), showing the menu still initializes for key-press selection before booting, and `LoaderEntries` listed all `11` entries (`pmos-s10-prod-c08cce262.conf`, `pmos-mb007.conf`, `debian-s10.conf`, `7 × debian-s10-prev-*`, `safemode.conf`).
-- **Default & boot targets intact:** `LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`, `uname -r == 7.3.8-g688f5a7911cc`, `/boot/loader/loader.conf` md5 `d99dcde9b70c26e0a7ae28525cf562d7`, `/boot/ubootefi.var` md5 `c9e9d904eae5f593dbe5621390ccee12`, `safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd` (and its kernel/initramfs/DTB checksums unchanged), all `11` `/boot/loader/entries/*.conf` files present.
-- **System health:** `systemctl is-system-running == running`, `0` failed units (`system`, `user@1000`, `user@10000`), `debian-s10-boot-health-gate --dry-run --no-reboot` `last_result=healthy consecutive_unhealthy=0/5`, `dmesg -l err,crit,alert,emerg` empty, `journalctl -b -p err..emerg` empty (Boot 3/3), and `/sys/fs/pstore/` empty.
-- **Note on `in-tree` recovery backup:** `Documentation/beyond2lte/recovery/loader/loader.conf` retains the original Nura recovery baseline (`timeout 30`) and was left untouched.
+- **Loader countdown & entry list (`measured`):** `LoaderTimeExecUSec - LoaderTimeMenuUSec` was `5.334–5.335 s` (`LoaderTimeMenuUSec - LoaderTimeInitUSec` `~39.3–39.4 ms`, `systemd-analyze dump` on Boot 3/3 `Timestamp firmware: 21.934823s`, `Timestamp loader: 5.374868s`), showing the menu initialized and ran the `5 s` countdown before executing `debian-s10.conf`. `LoaderEntries` listed all `11` entries matching `/boot/loader/entries/*.conf`:
+  - `pmos-s10-prod-c08cce262.conf`
+  - `pmos-mb007.conf`
+  - `debian-s10.conf`
+  - `debian-s10-prev-862391494.conf`
+  - `debian-s10-prev-134d47b0a.conf`
+  - `debian-s10-prev-2e0608af1.conf`
+  - `debian-s10-prev-0e73f67ea.conf`
+  - `debian-s10-prev-f137a212d.conf`
+  - `debian-s10-prev-e95de81b2.conf`
+  - `debian-s10-prev-fa6dfc041760.conf`
+  - `safemode.conf`
+- **Default & boot targets intact (`measured`):** `LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`, no `LoaderEntryOneShot` efivar present, `uname -r == 7.3.8-g688f5a7911cc`, `/boot/loader/loader.conf` md5 `d99dcde9b70c26e0a7ae28525cf562d7`, `/boot/ubootefi.var` md5 `c9e9d904eae5f593dbe5621390ccee12`, `safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd` (and kernel `788de8cb5e3f51f50bd47d945163e0e7`, initramfs `49d095b15680683bd15447d9dc2b7aa4`, DTB `a1f32f9807f352d88cd1a5c0163661a4` unchanged), all `11` `/boot/loader/entries/*.conf` files intact.
+- **System health (`measured`):** `systemctl is-system-running == running`, `0` failed units (`system`, `user@1000`, `user@10000`), `debian-s10-boot-health-gate.service` (`Result=success`, `ExecMainStatus=0`) and `debian-s10-boot-health-gate --dry-run --no-reboot` (`last_result=healthy consecutive_unhealthy=0/5`), `dmesg -l err,crit,alert,emerg` empty, `journalctl -b -p err..emerg` empty (Boot 3/3), and `/sys/fs/pstore/` empty.
+
+### Not measured
+
+- **Interactive physical key-press reachability (`not measured`):** physically pressing a hardware key (e.g., volume key) during the `5 s` `systemd-boot` countdown to interrupt auto-boot and select another menu entry was not exercised on the device. Only the `~5.33 s` menu timer window (`LoaderTimeMenuUSec` -> `LoaderTimeExecUSec`) and the `11`-entry menu list (`LoaderEntries` / `/boot/loader/entries/*.conf`) were measured.
+
+---
+
+## 4. Reimage Persistence (`in-tree`)
+
+- Neither `omnipha/images` (`devices/samsung-beyond2lte/`) nor `omnipha/linux-samsung-s10-exynos9820` carries the active device `/boot/loader/loader.conf` (`Documentation/beyond2lte/recovery/loader/loader.conf` is only a Nura recovery backup retaining `timeout 30` and was left untouched).
+- Because the repository does not carry `/boot/loader/loader.conf`, surviving a reimage requires setting `timeout 5` directly on the device in `/boot/loader/loader.conf` (keeping `default` and `console-mode`):
+  ```
+  default pmos-s10-prod-c08cce262.conf
+  timeout 5
+  console-mode max
+  ```
