@@ -163,25 +163,21 @@ static void s5p_mfc_watchdog(struct timer_list *t)
 	add_timer(&dev->watchdog_timer);
 }
 
-static void s5p_mfc_watchdog_worker(struct work_struct *work)
+/*
+ * Reset MFC hardware after a timeout while tearing down or recovering hung work.
+ * Caller must hold dev->mfc_mutex (or be the watchdog worker after trylock).
+ */
+static void s5p_mfc_recover_hw(struct s5p_mfc_dev *dev)
 {
-	struct s5p_mfc_dev *dev;
 	struct s5p_mfc_ctx *ctx;
 	unsigned long flags;
-	int mutex_locked;
 	int i, ret;
 
-	dev = container_of(work, struct s5p_mfc_dev, watchdog_work);
-
-	mfc_err("Driver timeout error handling\n");
-	/*
-	 * Lock the mutex that protects open and release.
-	 * This is necessary as they may load and unload firmware.
-	 */
-	mutex_locked = mutex_trylock(&dev->mfc_mutex);
-	if (!mutex_locked)
-		mfc_err("Error: some instance may be closing/opening\n");
 	spin_lock_irqsave(&dev->irqlock, flags);
+	if (!test_bit(0, &dev->hw_lock)) {
+		spin_unlock_irqrestore(&dev->irqlock, flags);
+		return;
+	}
 
 	s5p_mfc_clock_off(dev);
 
@@ -196,6 +192,7 @@ static void s5p_mfc_watchdog_worker(struct work_struct *work)
 		wake_up_ctx(ctx, S5P_MFC_R2H_CMD_ERR_RET, 0);
 	}
 	clear_bit(0, &dev->hw_lock);
+	atomic_set(&dev->watchdog_cnt, 0);
 	spin_unlock_irqrestore(&dev->irqlock, flags);
 
 	/* De-init MFC */
@@ -209,7 +206,7 @@ static void s5p_mfc_watchdog_worker(struct work_struct *work)
 		ret = s5p_mfc_load_firmware(dev);
 		if (ret) {
 			mfc_err("Failed to reload FW\n");
-			goto unlock;
+			return;
 		}
 		s5p_mfc_clock_on(dev);
 		ret = s5p_mfc_init_hw(dev);
@@ -217,7 +214,81 @@ static void s5p_mfc_watchdog_worker(struct work_struct *work)
 		if (ret)
 			mfc_err("Failed to reinit FW\n");
 	}
-unlock:
+}
+
+static bool s5p_mfc_ctx_has_hw_lock(struct s5p_mfc_ctx *ctx)
+{
+	struct s5p_mfc_dev *dev = ctx->dev;
+	unsigned long flags;
+	bool active;
+
+	spin_lock_irqsave(&dev->irqlock, flags);
+	active = test_bit(0, &dev->hw_lock) && dev->curr_ctx == ctx->num;
+	spin_unlock_irqrestore(&dev->irqlock, flags);
+
+	return active;
+}
+
+/*
+ * Unschedule @ctx and wait until MFC hardware is no longer executing it before
+ * vb2 unmaps its DMA buffers. If hardware times out holding hw_lock for @ctx,
+ * reset MFC so IOMMU mappings are never pulled from under an active RISC.
+ */
+bool s5p_mfc_quiesce_ctx(struct s5p_mfc_ctx *ctx, bool *aborted)
+{
+	struct s5p_mfc_dev *dev = ctx->dev;
+	unsigned long flags;
+	bool need_wait = false;
+	bool did_abort = false;
+
+	spin_lock_irqsave(&dev->irqlock, flags);
+	clear_work_bit(ctx);
+	if (test_bit(0, &dev->hw_lock) && dev->curr_ctx == ctx->num) {
+		if (ctx->state == MFCINST_FINISHING ||
+		    ctx->state == MFCINST_RUNNING) {
+			ctx->state = MFCINST_ABORT;
+			did_abort = true;
+		}
+		need_wait = true;
+	}
+	spin_unlock_irqrestore(&dev->irqlock, flags);
+
+	if (aborted)
+		*aborted = did_abort;
+
+	if (!need_wait)
+		return ctx->state != MFCINST_ERROR;
+
+	if (!wait_event_timeout(ctx->queue, !s5p_mfc_ctx_has_hw_lock(ctx),
+				msecs_to_jiffies(MFC_INT_TIMEOUT)) &&
+	    s5p_mfc_ctx_has_hw_lock(ctx)) {
+		mfc_err("Timed out waiting for MFC idle (ctx %d, state %d); resetting HW\n",
+			ctx->num, ctx->state);
+		s5p_mfc_recover_hw(dev);
+		if (aborted)
+			*aborted = false;
+		return false;
+	}
+
+	return ctx->state != MFCINST_ERROR;
+}
+
+static void s5p_mfc_watchdog_worker(struct work_struct *work)
+{
+	struct s5p_mfc_dev *dev;
+	int mutex_locked;
+
+	dev = container_of(work, struct s5p_mfc_dev, watchdog_work);
+
+	mfc_err("Driver timeout error handling\n");
+	/*
+	 * Lock the mutex that protects open and release.
+	 * This is necessary as they may load and unload firmware.
+	 */
+	mutex_locked = mutex_trylock(&dev->mfc_mutex);
+	if (!mutex_locked)
+		mfc_err("Error: some instance may be closing/opening\n");
+	s5p_mfc_recover_hw(dev);
 	if (mutex_locked)
 		mutex_unlock(&dev->mfc_mutex);
 }
