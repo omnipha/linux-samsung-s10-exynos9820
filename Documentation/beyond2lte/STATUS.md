@@ -52,9 +52,9 @@
 | ✅ | Display | `1440×3040` at `60 Hz` with screen blank/wake in desktop shell ([display-decon-15.md](display-decon-15.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
 | ✅ | Brightness | 256-step panel dimming, adaptive brightness and night light work ([display-brightness.md](display-brightness.md)) | None |
 | ✅ | Touchscreen | 17-finger touch aligned across all 4 screen rotations ([phosh-display-touch.md](phosh-display-touch.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
-| ✅ | Graphics (GPU) | Mali-G76 OpenGL ES 3.1 up to `702 MHz`, `76 °C` under `90 s` load ([g3d-pd-11.md](g3d-pd-11.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| ✅ | Graphics (GPU) | Mali-G76 OpenGL ES 3.1 at `702 MHz`, `106.2 fps`, `84 °C` over `10-min` load ([g3d-pd-11.md](g3d-pd-11.md), [thermal-load-425.md](thermal-load-425.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
 | ✅ | Hardware keys | Power key blanks/wakes screen; volume keys stay asleep ([phosh-idle-power.md](phosh-idle-power.md)) | None |
-| 🔴 | Fingerprint sensor | Locked inside TrustZone secure enclave with no open spec ([bringup-evidence.md](bringup-evidence.md)) | [No open path (#18)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/18) |
+| 🔴 | Fingerprint sensor | Locked inside TrustZone secure enclave with no open spec ([bringup-evidence.md](bringup-evidence.md)) | None |
 | ✅ | USB-C power delivery | Negotiates `9 V / 3 A` fast charging and role swap ([typec-pd-204.md](typec-pd-204.md)) | None |
 | 🟡 | USB gadget (device mode) | USB networking and SSH worked on Linux `7.2` ([status-details.md](status-details.md)) | [PC enumerate, ADB & storage (#415)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/415) |
 | ✅ | USB host (storage) | Reads external SSD at `17.4 MB/s` over USB 2.0 ([usb-host-208.md](usb-host-208.md)) | [USB 3.x SuperSpeed (#216)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/216) |
@@ -104,7 +104,7 @@
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Boot & memory | Boots Linux `7.3.8` in `~5 s` kernel with `12 GiB` RAM ([dram-12g-239.md](dram-12g-239.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
+| ✅ | Boot & memory | Boots Linux `7.3.8` in `~48 s` (`5 s` menu timeout, `~5 s` kernel) with `12 GiB` RAM ([dram-12g-239.md](dram-12g-239.md), [systemd-boot-timeout-447.md](systemd-boot-timeout-447.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
 | ✅ | Stability under load | `3 h` full-system soak (`364 GiB` writes, `577` GPU/codec/cam cycles) and 10-tab browser soak pass ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Cross-unit stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
 | 🟡 | Flip-cover Hall sensor | Dual magnetic cover-switch inputs register on boot ([hall-sensors-261.md](hall-sensors-261.md)) | [Magnet cover test (#423)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/423) |
 | ✅ | Video & JPEG codecs | Hardware `4K` H.264/HEVC, VP8 and JPEG encode/decode pass ([mfc-231.md](mfc-231.md)) | None |
