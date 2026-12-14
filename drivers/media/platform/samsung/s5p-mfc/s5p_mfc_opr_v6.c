@@ -594,14 +594,24 @@ static int s5p_mfc_set_dec_stream_buffer_v6(struct s5p_mfc_ctx *ctx,
 	struct s5p_mfc_dev *dev = ctx->dev;
 	const struct s5p_mfc_regs *mfc_regs = dev->mfc_regs;
 	const struct s5p_mfc_buf_size *buf_size = dev->variant->buf_size;
+	/*
+	 * Ensure DEC_CPB_BUFFER_SIZE reflects the mapped VB2 plane size
+	 * (ctx->dec_src_buf_size) rather than the variant ceiling so the MFC
+	 * parser cannot read past the IOVA allocation on smaller/truncated buffers.
+	 */
+	unsigned int cpb_size;
 
 	mfc_debug_enter();
+	cpb_size = ctx->dec_src_buf_size ?
+		min_t(unsigned int, ctx->dec_src_buf_size, buf_size->cpb) :
+		buf_size->cpb;
 	mfc_debug(2, "inst_no: %d, buf_addr: 0x%08x,\n"
-		"buf_size: 0x%08x (%d)\n",
-		ctx->inst_no, buf_addr, strm_size, strm_size);
+		"strm_size: 0x%08x (%d), cpb_size: 0x%08x (%u)\n",
+		ctx->inst_no, buf_addr, strm_size, strm_size,
+		cpb_size, cpb_size);
 	writel(strm_size, mfc_regs->d_stream_data_size);
 	writel(buf_addr, mfc_regs->d_cpb_buffer_addr);
-	writel(buf_size->cpb, mfc_regs->d_cpb_buffer_size);
+	writel(cpb_size, mfc_regs->d_cpb_buffer_size);
 	writel(start_num_byte, mfc_regs->d_cpb_buffer_offset);
 
 	mfc_debug_leave();

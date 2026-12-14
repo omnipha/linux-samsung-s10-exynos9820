@@ -403,6 +403,26 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 }
 
 /* Try format */
+static unsigned int s5p_mfc_dec_clamp_cpb_size(struct s5p_mfc_dev *dev,
+						 unsigned int sizeimage)
+{
+	const struct s5p_mfc_buf_size *buf_size = dev->variant->buf_size;
+	unsigned int def_size;
+
+	/*
+	 * Legacy DEF_CPB_SIZE (256 KiB) truncates 2K/4K keyframes when apps
+	 * leave sizeimage == 0 on S_FMT; use MAX_CPB_SIZE (capped at variant
+	 * limit) on MFCv12+.
+	 */
+	def_size = IS_MFCV12(dev) ?
+		min_t(unsigned int, MAX_CPB_SIZE, buf_size->cpb) :
+		DEF_CPB_SIZE;
+	if (sizeimage == 0)
+		return def_size;
+
+	return min_t(unsigned int, sizeimage, buf_size->cpb);
+}
+
 static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
 	struct s5p_mfc_dev *dev = video_drvdata(file);
@@ -410,6 +430,8 @@ static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 
 	mfc_debug(2, "Type is %d\n", f->type);
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
+
 		fmt = find_format(f, MFC_FMT_DEC);
 		if (!fmt) {
 			mfc_debug(2, "Unsupported format for source.\n");
@@ -423,7 +445,10 @@ static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 			mfc_debug(2, "Unsupported format by this MFC version.\n");
 			return -EINVAL;
 		}
-		f->fmt.pix_mp.field = V4L2_FIELD_NONE;
+		pix_mp->field = V4L2_FIELD_NONE;
+		pix_mp->plane_fmt[0].sizeimage =
+			s5p_mfc_dec_clamp_cpb_size(dev,
+						   pix_mp->plane_fmt[0].sizeimage);
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		fmt = find_format(f, MFC_FMT_RAW);
 		if (!fmt) {
@@ -447,7 +472,6 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
 	int ret = 0;
 	struct v4l2_pix_format_mplane *pix_mp;
-	const struct s5p_mfc_buf_size *buf_size = dev->variant->buf_size;
 
 	mfc_debug_enter();
 	ret = vidioc_try_fmt(file, priv, f);
@@ -471,13 +495,10 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		mfc_debug(2, "The codec number is: %d\n", ctx->codec_mode);
 		pix_mp->height = 0;
 		pix_mp->width = 0;
-		if (pix_mp->plane_fmt[0].sizeimage == 0)
-			pix_mp->plane_fmt[0].sizeimage = ctx->dec_src_buf_size =
-								DEF_CPB_SIZE;
-		else if (pix_mp->plane_fmt[0].sizeimage > buf_size->cpb)
-			ctx->dec_src_buf_size = buf_size->cpb;
-		else
-			ctx->dec_src_buf_size = pix_mp->plane_fmt[0].sizeimage;
+		ctx->dec_src_buf_size =
+			s5p_mfc_dec_clamp_cpb_size(dev,
+						   pix_mp->plane_fmt[0].sizeimage);
+		pix_mp->plane_fmt[0].sizeimage = ctx->dec_src_buf_size;
 		pix_mp->plane_fmt[0].bytesperline = 0;
 		ctx->state = MFCINST_INIT;
 		ret = 0;
@@ -1093,19 +1114,13 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 	unsigned long flags;
 	struct s5p_mfc_ctx *ctx = vb2_get_drv_priv(q);
 	struct s5p_mfc_dev *dev = ctx->dev;
-	int aborted = 0;
+	bool aborted = false;
+
+	s5p_mfc_quiesce_ctx(ctx, &aborted);
 
 	spin_lock_irqsave(&dev->irqlock, flags);
-	if ((ctx->state == MFCINST_FINISHING ||
-		ctx->state ==  MFCINST_RUNNING) &&
-		dev->curr_ctx == ctx->num && dev->hw_lock) {
-		ctx->state = MFCINST_ABORT;
-		spin_unlock_irqrestore(&dev->irqlock, flags);
-		s5p_mfc_wait_for_done_ctx(ctx,
-					S5P_MFC_R2H_CMD_FRAME_DONE_RET, 0);
-		aborted = 1;
-		spin_lock_irqsave(&dev->irqlock, flags);
-	}
+	if (aborted && ctx->state == MFCINST_ABORT)
+		ctx->state = MFCINST_RUNNING;
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		ctx->eos_pending = false;
 		s5p_mfc_cleanup_queue(&ctx->dst_queue, &ctx->vq_dst);
@@ -1113,23 +1128,22 @@ static void s5p_mfc_stop_streaming(struct vb2_queue *q)
 		ctx->dst_queue_cnt = 0;
 		ctx->dpb_flush_flag = 1;
 		ctx->dec_dst_flag = 0;
-		if (IS_MFCV6_PLUS(dev) && (ctx->state == MFCINST_RUNNING)) {
+		if (IS_MFCV6_PLUS(dev) && ctx->state == MFCINST_RUNNING) {
 			ctx->state = MFCINST_FLUSH;
-			set_work_bit_irqsave(ctx);
-			s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
+			set_work_bit(ctx);
 			spin_unlock_irqrestore(&dev->irqlock, flags);
+			s5p_mfc_hw_call(dev->mfc_ops, try_run, dev);
 			if (s5p_mfc_wait_for_done_ctx(ctx,
 				S5P_MFC_R2H_CMD_DPB_FLUSH_RET, 0))
 				mfc_err("Err flushing buffers\n");
-			spin_lock_irqsave(&dev->irqlock, flags);
+			s5p_mfc_quiesce_ctx(ctx, NULL);
+			return;
 		}
 	} else if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		s5p_mfc_cleanup_queue(&ctx->src_queue, &ctx->vq_src);
 		INIT_LIST_HEAD(&ctx->src_queue);
 		ctx->src_queue_cnt = 0;
 	}
-	if (aborted)
-		ctx->state = MFCINST_RUNNING;
 	spin_unlock_irqrestore(&dev->irqlock, flags);
 }
 
@@ -1270,6 +1284,7 @@ void s5p_mfc_dec_init(struct s5p_mfc_ctx *ctx)
 	else
 		f.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12MT;
 	ctx->dst_fmt = find_format(&f, MFC_FMT_RAW);
+	ctx->dec_src_buf_size = s5p_mfc_dec_clamp_cpb_size(ctx->dev, 0);
 	mfc_debug(2, "Default src_fmt is %p, dest_fmt is %p\n",
 			ctx->src_fmt, ctx->dst_fmt);
 }
