@@ -8,6 +8,7 @@
 
 #define pr_fmt(fmt) "CPUidle PSCI: " fmt
 
+#include <linux/context_tracking.h>
 #include <linux/cpuhotplug.h>
 #include <linux/cpu_cooling.h>
 #include <linux/cpuidle.h>
@@ -229,10 +230,18 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 	/*
 	 * Fall back to WFI when a CPU_PM_ENTER notifier vetoes deeper idle
 	 * (e.g. Exynos9820 C2 group exclusion or s2idle sys_insuspend).
-	 * RCU idle was already entered by cpuidle_enter_state().
+	 * States parsed from DT set CPUIDLE_FLAG_RCU_IDLE, so cpuidle core
+	 * skips ct_cpuidle_enter(); enter RCU idle around WFI or the
+	 * tickless CPU leaves RCU watching and stalls synchronize_rcu().
 	 */
 	if (cpu_pm_enter()) {
-		cpu_do_idle();
+		if (drv->states[idx].flags & CPUIDLE_FLAG_RCU_IDLE) {
+			ct_cpuidle_enter();
+			cpu_do_idle();
+			ct_cpuidle_exit();
+		} else {
+			cpu_do_idle();
+		}
 		return 0;
 	}
 

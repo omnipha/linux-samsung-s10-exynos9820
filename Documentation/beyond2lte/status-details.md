@@ -2,17 +2,17 @@
 
 [⬅ Short status](STATUS.md)
 
-Reconciled through `7.3.8-ga1d739876e72` (Linux `7.3.8`, unit `mb007`, `SM-G975F`). The measurements below come from one unit and do not apply to other models.
+Reconciled through `7.3.8-ga6d96fdf9fee` (Linux `7.3.8`, unit `mb007`, `SM-G975F`). The measurements below come from one unit and do not apply to other models.
 
 **Status: experimental, not a finished phone OS or an installation image.** Exynos 9820 patches are out-of-tree on top of upstream Linux `7.3.8`.
 
-## Linux 7.3.8 measured summary (reconciled through #44 / #386)
+## Linux 7.3.8 measured summary (reconciled through #44 / #386 / `cpuidle-psci`)
 
-Verified on `mb007` (`7.3.8-00388-g76cb3ec3fd29` through `7.3.8-ga1d739876e72`, Debian trixie + `keel`/`deck`/`rudder`, see [kernel-7.3-rebase.md](kernel-7.3-rebase.md)):
+Verified on `mb007` (`7.3.8-00388-g76cb3ec3fd29` through `7.3.8-ga6d96fdf9fee`, Debian trixie + `keel`/`deck`/`rudder`, see [kernel-7.3-rebase.md](kernel-7.3-rebase.md)):
 
 | Area | `7.3.8` measured evidence | Topic docs / commits |
 |---|---|---|
-| Core, memory & swap | `MemTotal: 11646148 kB` (`12 GiB`, `192 MiB` CMA), `ext4`/`jbd2` 100-cycle stress pass (`#353`), `zram0` + buffered `ext4` writeback (`86,097` swap-out pages, `0` alloc warnings, `#386`), `__dma_direct_alloc_pages()` `MAX_PAGE_ORDER` guard (`0` `page_alloc.c` warnings under CMA exhaustion), `1829.2 s` combined soak (`13.48M` CPU iters, `64.08 GiB` writes, `107` GPU/MFC/SMFC/cam/sensor runs, `0` errs, `tainted=4100`, `#44`), `s3c2410-wdt` early watchdog active (`#229`). | [kernel-7.3-rebase.md](kernel-7.3-rebase.md), [load-44-soak-20261213.md](load-44-soak-20261213.md), [dram-12g-239.md](dram-12g-239.md), [early-watchdog-229.md](early-watchdog-229.md) |
+| Core, memory & swap | `MemTotal: 11646148 kB` (`12 GiB`, `192 MiB` CMA), `ext4`/`jbd2` 100-cycle stress pass (`#353`), `zram0` + buffered `ext4` writeback (`86,097` swap-out pages, `0` alloc warnings, `#386`), `__dma_direct_alloc_pages()` `MAX_PAGE_ORDER` guard (`0` `page_alloc.c` warnings under CMA exhaustion), `cpuidle-psci` RCU idle WFI fallback fix (`[pmOS-rd]: Switching root` `80.79 s -> 4.68 s`, `systemd-analyze` `2m 42.7s -> 1m 13.4s`, `close(/dev/input/event5)` median `7.71 ms`, C2 active on `cpu0..7`), `1829.2 s` combined soak (`13.48M` CPU iters, `64.08 GiB` writes, `107` GPU/MFC/SMFC/cam/sensor runs, `0` errs, `tainted=4100`, `#44`), `s3c2410-wdt` early watchdog active (`#229`). | [kernel-7.3-rebase.md](kernel-7.3-rebase.md), [cpuidle-psci-rcu-idle.md](cpuidle-psci-rcu-idle.md), [load-44-soak-20261213.md](load-44-soak-20261213.md), [dram-12g-239.md](dram-12g-239.md), [early-watchdog-229.md](early-watchdog-229.md) |
 | Display & backlight | Native `exynos9820-decon` (`card1-DSI-1`, `1440×3040@60 Hz`), SysMMU DPU0 (`0` faults), DPMS `PowerSaveMode` `3 -> 0` wake (`#353`), blend-mode property (`#359`), `GAMMA_LUT` (`#335`), `/sys/class/backlight/s10-panel` (`0..255` AOR, `bl_power`) driven by `deck` adaptive brightness. | [display-decon-15.md](display-decon-15.md), [display-brightness.md](display-brightness.md) |
 | Touch, haptics & GPU | `s6sy761` `17` MT slots (`0..4096`, `#290`, `#353`); `max77693-haptic` 6-step PWM ladder (`#13`) + `s10-haptic-check.sh` pass (`7.3.8-geb852d9537ba`); Mali-G76 Panfrost (`156..702 MHz` OPPs `#321`, `g3d-pd` PM `#11`, `MIF` floor `#319`), `debian-s10-gpu-probe` `10.044 ms` `PASS` (`7.3.8-geb852d9537ba`). | [haptics-13.md](haptics-13.md), [g3d-pd-11.md](g3d-pd-11.md), [mif-devfreq.md](mif-devfreq.md) |
 | Wi-Fi & Bluetooth | `BCM4375` PCIe `wlp1s0` `UP`, `DE`/5 GHz (`#20`), escan abort fix (`#359`), `AP -> STA` hotspot + `nft` NAT/masquerade (`#360`, `#361`, `#363`); `hci0` 2 Mbps patchram, `s10-bt-health` (`68/68` tests, `healthy`), `brcm,bt-pcm-int-params` SCO-over-HCI DT routing (`#381`) verified on `7.3.8`. | [wlan-20.md](wlan-20.md), [bluetooth-19.md](bluetooth-19.md) |
