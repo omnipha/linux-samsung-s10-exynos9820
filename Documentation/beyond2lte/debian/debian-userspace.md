@@ -899,5 +899,20 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
   - `1829.2 s` `#44` combined soak: `107/107` `cam -c <1..5> -C2` captures (`0` errors, `ISPPRE off-0`), `0` bad `dmesg` lines, `tainted=4100->4100`.
   - `gio mime inode/directory` for `debian`: `org.gnome.Nautilus.desktop`.
 
+## 74. `libcamera` SoftISP Cropped Stats Window, 10-bit Sum Normalization, AWB & LUT Black-Level Fix
+
+- **Root causes observed on `mb007` (`7.3.8-ga6d96fdf9fee`)**:
+  - `pipewiresrc` / Chromium `getUserMedia` (`640x480`) and `cam -c {1,2,4} -s width=640,height=480` output solid bright magenta (`R=112.15, G=0.05, B=112.06`), while `1920x1080` skewed AWB gains to `0.929 / 0.929`.
+  - `DebayerCpu::configure()` sets `stats_->setWindow(Rectangle(window_.size()))` (`0..height`), yet `DebayerCpu::process2()` / `process4()` passed `y` starting at `window_.y` (`516 >= 480` for `640x480` on `2016x1512`), causing `SwStatsCpu::processLine0()` to skip all stats lines (`exposureMSV 0`, `agc` bins all `0`).
+  - `SwStatsCpu::statsBGGR10Line0()` accumulated raw 10-bit `sumR_/G_/B_` while `Awb::process()` subtracted 8-bit `blackLevel` divided by `4`/`2`/`4` (`offset/4`, `offset/2`) without underflow or dark-frame guards, driving AWB gains to `4.0/4.0`.
+  - `Lut::prepare()` multiplied `i * gains.{red,blue}` before `gammaTable` subtracted `blackIndex`, lifting black pixels (`16`) to `gammaTable[256] ≈ 112` whenever R/B gains exceeded `1.0`.
+- **Changes**:
+  - Added [libcamera/libcamera-softisp-awb-lut-fix.patch](../../../tools/s10-debian/libcamera/libcamera-softisp-awb-lut-fix.patch) (adapted from upstream `libcamera` `LGPL-2.1-or-later` commits `4ec1d75fdda9`, `d3e76fe1d1fb`, `0201e11f276d`, `6a7fe29a1870`, `07240afa12d2`, `d5d00b9`, `1102a9685460`, `7d650a23d168`, and `852ffae2a01a`) and updated [libcamera/README.md](../../../tools/s10-debian/libcamera/README.md).
+  - Rebuilt and installed `libcamera` to `/usr/local`, ran `sudo ldconfig`, and restarted `debian` `pipewire`/`pipewire-pulse`/`wireplumber`.
+- **Measured on `mb007` (`7.3.8-ga6d96fdf9fee`)**:
+  - Dark `640x480` (`cam -c 1..5 -s width=640,height=480 -C5`): `agc` bin `0` populated (`9129 -> 8853`, `exposureMSV 1`); `cam 1..5` pixel averages `(0.03, 0.06, 0.03)`, `(0.00, 0.00, 0.00)`, `(0.00, 0.00, 0.00)`, `(0.01, 0.01, 0.01)`, `(0.00, 0.01, 0.00)` (`0` magenta cast).
+  - Lit `640x480` (`cam -c 1` with `white:torch=1` restored to `0`): `gain R/B 1.71669/2.00934`, `exposureMSV 1.00182`, neutral gray output `(74.90, 76.21, 75.30)`.
+  - `1920x1080` (`cam -c 1`, `agc` bin `0: 59172`, `0.03/0.06/0.03`), `4028x3024` (`cam -c 1 -C2` OK), `pipewiresrc` `640x480` (`0.03/0.06/0.03`) and `pipewiresrc ! videoconvert ! v4l2h264enc ! h264parse ! fakesink` OK, `snapshot` (`48.0.1`) launch OK, and Chromium (`156.0.8078.149`, CDP `getUserMedia` `640x480`) streamed `480x640` with neutral `(0.11, 0.10, 0.10)`.
+
 
 

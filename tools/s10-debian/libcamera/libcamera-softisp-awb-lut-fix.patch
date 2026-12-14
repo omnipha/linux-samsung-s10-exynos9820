@@ -1,0 +1,207 @@
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index 195de41..335c6fd 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -44,11 +44,23 @@ void Awb::process(IPAContext &context,
+ 	 * rather than from the sensor range.
+ 	 */
+ 	const uint64_t nPixels = std::accumulate(
+-		histogram.begin(), histogram.end(), 0);
++		histogram.begin(), histogram.end(), uint64_t(0));
++	if (!nPixels)
++		return;
++
+ 	const uint64_t offset = blackLevel * nPixels;
+-	const uint64_t sumR = stats->sumR_ - offset / 4;
+-	const uint64_t sumG = stats->sumG_ - offset / 2;
+-	const uint64_t sumB = stats->sumB_ - offset / 4;
++	const uint64_t minValid = 1;
++	const uint64_t sumR = stats->sumR_ > offset ? stats->sumR_ - offset : minValid;
++	const uint64_t sumG = stats->sumG_ > offset ? stats->sumG_ - offset : minValid;
++	const uint64_t sumB = stats->sumB_ > offset ? stats->sumB_ - offset : minValid;
++
++	/*
++	 * Minimum mean value below which AWB can't operate (dark/covered frames),
++	 * matching upstream SoftIspAwbStats::valid().
++	 */
++	const double minSum = 0.2 * nPixels;
++	if (sumR <= minSum && sumG <= minSum && sumB <= minSum)
++		return;
+ 
+ 	/*
+ 	 * Calculate red and blue gains for AWB.
+diff --git a/src/ipa/simple/algorithms/blc.cpp b/src/ipa/simple/algorithms/blc.cpp
+index 1d7d370..edae688 100644
+--- a/src/ipa/simple/algorithms/blc.cpp
++++ b/src/ipa/simple/algorithms/blc.cpp
+@@ -41,7 +41,7 @@ int BlackLevel::configure(IPAContext &context,
+ 	if (definedLevel_.has_value())
+ 		context.configuration.black.level = definedLevel_;
+ 	context.activeState.blc.level =
+-		context.configuration.black.level.value_or(255);
++		context.configuration.black.level.value_or(16);
+ 	return 0;
+ }
+ 
+@@ -68,6 +68,10 @@ void BlackLevel::process(IPAContext &context,
+ 	constexpr float ignoredPercentage = 0.02;
+ 	const unsigned int total =
+ 		std::accumulate(begin(histogram), end(histogram), 0);
++	if (total == 0) {
++		LOG(IPASoftBL, Debug) << "Not guessing black level, histogram is empty";
++		return;
++	}
+ 	const unsigned int pixelThreshold = ignoredPercentage * total;
+ 	const unsigned int histogramRatio = 256 / SwIspStats::kYHistogramSize;
+ 	const unsigned int currentBlackIdx =
+diff --git a/src/ipa/simple/algorithms/lut.cpp b/src/ipa/simple/algorithms/lut.cpp
+index 0ba2391..0c88e11 100644
+--- a/src/ipa/simple/algorithms/lut.cpp
++++ b/src/ipa/simple/algorithms/lut.cpp
+@@ -35,7 +35,7 @@ int Lut::configure(IPAContext &context,
+ 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+ 	/* Gamma value is fixed */
+-	context.configuration.gamma = 0.5;
++	context.configuration.gamma = 1.0 / 2.2;
+ 	context.activeState.knobs.contrast = std::optional<double>();
+ 	updateGammaTable(context);
+ 
+@@ -58,13 +58,11 @@ void Lut::updateGammaTable(IPAContext &context)
+ {
+ 	auto &gammaTable = context.activeState.gamma.gammaTable;
+ 	const auto blackLevel = context.activeState.blc.level;
+-	const unsigned int blackIndex = blackLevel * gammaTable.size() / 256;
+ 	const auto contrast = context.activeState.knobs.contrast.value_or(1.0);
+ 
+-	std::fill(gammaTable.begin(), gammaTable.begin() + blackIndex, 0);
+-	const float divisor = gammaTable.size() - blackIndex - 1.0;
+-	for (unsigned int i = blackIndex; i < gammaTable.size(); i++) {
+-		double normalized = (i - blackIndex) / divisor;
++	const float divisor = gammaTable.size() - 1.0;
++	for (unsigned int i = 0; i < gammaTable.size(); i++) {
++		double normalized = i / divisor;
+ 		/* Convert 0..2 to 0..infinity; avoid actual inifinity at tan(pi/2) */
+ 		double contrastExp = tan(std::clamp(contrast * M_PI_4, 0.0, M_PI_2 - 0.00001));
+ 		/* Apply simple S-curve */
+@@ -98,19 +96,22 @@ void Lut::prepare(IPAContext &context,
+ 	auto &gains = context.activeState.gains;
+ 	auto &gammaTable = context.activeState.gamma.gammaTable;
+ 	const unsigned int gammaTableSize = gammaTable.size();
++	const double blackIndex = context.activeState.blc.level *
++				  static_cast<double>(DebayerParams::kRGBLookupSize) / 256.0;
++	const double div = std::max(DebayerParams::kRGBLookupSize - blackIndex, 1.0);
++	const double scale = gammaTableSize / div;
+ 
+ 	for (unsigned int i = 0; i < DebayerParams::kRGBLookupSize; i++) {
+-		const double div = static_cast<double>(DebayerParams::kRGBLookupSize) /
+-				   gammaTableSize;
+-		/* Apply gamma after gain! */
++		/* Processing order: black level -> gains -> gamma. */
++		const double signal = i > blackIndex ? i - blackIndex : 0.0;
+ 		unsigned int idx;
+-		idx = std::min({ static_cast<unsigned int>(i * gains.red / div),
++		idx = std::min({ static_cast<unsigned int>(signal * gains.red * scale),
+ 				 gammaTableSize - 1 });
+ 		params->red[i] = gammaTable[idx];
+-		idx = std::min({ static_cast<unsigned int>(i * gains.green / div),
++		idx = std::min({ static_cast<unsigned int>(signal * gains.green * scale),
+ 				 gammaTableSize - 1 });
+ 		params->green[i] = gammaTable[idx];
+-		idx = std::min({ static_cast<unsigned int>(i * gains.blue / div),
++		idx = std::min({ static_cast<unsigned int>(signal * gains.blue * scale),
+ 				 gammaTableSize - 1 });
+ 		params->blue[i] = gammaTable[idx];
+ 	}
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 31ab96a..4e568f0 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -643,7 +643,7 @@ void DebayerCpu::process2(const uint8_t *src, uint8_t *dst)
+ 	for (unsigned int y = window_.y; y < yEnd; y += 2) {
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		stats_->processLine0(y, linePointers);
++		stats_->processLine0(y - window_.y, linePointers);
+ 		(this->*debayer0_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+ 		dst += outputConfig_.stride;
+@@ -658,7 +658,7 @@ void DebayerCpu::process2(const uint8_t *src, uint8_t *dst)
+ 	if (window_.y == 0) {
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		stats_->processLine0(yEnd, linePointers);
++		stats_->processLine0(yEnd - window_.y, linePointers);
+ 		(this->*debayer0_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+ 		dst += outputConfig_.stride;
+@@ -695,7 +695,7 @@ void DebayerCpu::process4(const uint8_t *src, uint8_t *dst)
+ 	for (unsigned int y = window_.y; y < yEnd; y += 4) {
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		stats_->processLine0(y, linePointers);
++		stats_->processLine0(y - window_.y, linePointers);
+ 		(this->*debayer0_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+ 		dst += outputConfig_.stride;
+@@ -708,7 +708,7 @@ void DebayerCpu::process4(const uint8_t *src, uint8_t *dst)
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		stats_->processLine2(y, linePointers);
++		stats_->processLine2(y - window_.y, linePointers);
+ 		(this->*debayer2_)(dst, linePointers);
+ 		src += inputConfig_.stride;
+ 		dst += outputConfig_.stride;
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index c520c80..fbb4ff2 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -319,6 +319,11 @@ void SwStatsCpu::startFrame(void)
+ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ {
+ 	*sharedStats_ = stats_;
++	if (sumShift_) {
++		sharedStats_->sumR_ >>= sumShift_;
++		sharedStats_->sumG_ >>= sumShift_;
++		sharedStats_->sumB_ >>= sumShift_;
++	}
+ 	statsReady.emit(frame, bufferId);
+ }
+ 
+@@ -374,12 +379,15 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg)
+ 		switch (bayerFormat.bitDepth) {
+ 		case 8:
+ 			stats0_ = &SwStatsCpu::statsBGGR8Line0;
++			sumShift_ = 0;
+ 			return 0;
+ 		case 10:
+ 			stats0_ = &SwStatsCpu::statsBGGR10Line0;
++			sumShift_ = 2;
+ 			return 0;
+ 		case 12:
+ 			stats0_ = &SwStatsCpu::statsBGGR12Line0;
++			sumShift_ = 4;
+ 			return 0;
+ 		}
+ 	}
+@@ -391,6 +399,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg)
+ 		/* Skip every 3th and 4th line, sample every other 2x2 block */
+ 		ySkipMask_ = 0x02;
+ 		xShift_ = 0;
++		sumShift_ = 0;
+ 
+ 		switch (bayerFormat.order) {
+ 		case BayerFormat::BGGR:
+diff --git a/src/libcamera/software_isp/swstats_cpu.h b/src/libcamera/software_isp/swstats_cpu.h
+index 26a2f46..68be2b1 100644
+--- a/src/libcamera/software_isp/swstats_cpu.h
++++ b/src/libcamera/software_isp/swstats_cpu.h
+@@ -89,6 +89,7 @@ private:
+ 	Size patternSize_;
+ 
+ 	unsigned int xShift_;
++	unsigned int sumShift_ = 0;
+ 
+ 	SharedMemObject<SwIspStats> sharedStats_;
+ 	SwIspStats stats_;
