@@ -1084,3 +1084,13 @@ Verified live on `mb007` (`7.2.0-rc2-g8701d290901f`, `omnipha/linux-samsung-s10-
     - `MemAvailable`: baseline `7,625.2 MB` -> soak `7,001.3 -> 7,245.8 MB` (`min 6,375.8 MB` during a concurrent `deck` `86/90` `xvfb-run` test run at `t=60..180 s`).
     - `SwapUsed`: `234.9 -> 362.9 MB` (`zram0` `231.1->47.1` -> `358.2->82.2 MB`, flat from `t=120 s` through `t=1800 s`); PSI deltas `some = 1,399,104 us`, `full = 700,785 us` (`some avg10 max = 0.12`, settling to `0.0`); `panfrost_gem_shrinker_scan` delta `1` (`0` after `t=120 s`); `0` `dmesg` errors.
   - **Clean teardown & profile preservation:** closed only the `10` test tabs via CDP and terminated main PID `63226` with `SIGTERM` (`0` leftover `Singleton*` locks); `/home/user/.config/chromium` stayed untouched (`48 -> 48` cookies), and `/home/debian/.config/chromium-omnipha` stayed intact (`52 -> 48` via Chromium's own expired-cookie cleanup).
+
+## 88. `deck` `force-adaptive` Alignment with `console-ui` Chromium (`7.3.8-g688f5a7911cc`)
+
+- **Mismatch observed on `mb007` (`7.3.8-g688f5a7911cc`):**
+  - `90_beyond2lte_deck.gschema.override` (`/usr/local/share/glib-2.0/schemas/`) has higher priority than `omnipha/deck`'s `80_omnipha_console_ui_browser.gschema.override`, so `gsettings get mobi.phosh.shell force-adaptive` under `XDG_CURRENT_DESKTOP=Phosh:GNOME` dropped `'chromium.desktop'` (`['org.gnome.Calendar.desktop', 'org.gnome.Loupe.desktop', 'org.gnome.Showtime.desktop', 'org.gnome.Evince.desktop', 'org.gnome.SystemMonitor.desktop']`).
+- **Fix ([`tools/s10-debian/kiosk-session/90_beyond2lte_deck.gschema.override`](../../../tools/s10-debian/kiosk-session/90_beyond2lte_deck.gschema.override)):**
+  - Included `'chromium.desktop'` in `force-adaptive`, installed to `/usr/local/share/glib-2.0/schemas/90_beyond2lte_deck.gschema.override`, compiled `/usr/local/share/glib-2.0/schemas/`, and restarted `greetd.service`.
+- **Measured on `mb007` (`7.3.8-g688f5a7911cc`):**
+  - `gsettings get mobi.phosh.shell force-adaptive` returned `['org.gnome.Calendar.desktop', 'org.gnome.Loupe.desktop', 'org.gnome.Showtime.desktop', 'org.gnome.Evince.desktop', 'org.gnome.SystemMonitor.desktop', 'chromium.desktop']`.
+  - `deck.service` (`Deck ready after 1.34s`), `rudder.service` (`sm.puri.OSK0.SetVisible` `true -> false`), `DSI-1` (`1440x3040 px, 60.000000 Hz, Scale: 3.000000`), and `gio launch /usr/local/share/applications/chromium.desktop about:blank` (`Chrome/156.0.8078.149` loopback `127.0.0.1:9222` CDP, `0` `Singleton*` locks after `SIGTERM`) ran with `0` `deck.service` warnings or errors while `@DEFAULT_AUDIO_SINK@` stayed `Volume: 0.59 [MUTED]`.
