@@ -1,0 +1,67 @@
+# vim:syntax=apparmor
+# SPDX-License-Identifier: GPL-2.0-only
+# AppArmor profile for Rudder OSK on Galaxy S10+ (beyond2lte, #472).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile rudder /usr/local/bin/rudder flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/dbus-session>
+  include <abstractions/gnome>
+  include <abstractions/wayland>
+
+  network inet stream,
+  network netlink raw,
+  network unix,
+
+  signal (receive) set=(term, int) peer=unconfined,
+
+  dbus bind bus=session name=sm.puri.OSK0,
+  dbus (send, receive) bus=session,
+
+  /usr/local/bin/rudder mr,
+  /usr/local/lib{,/**}/*.so* mr,
+  /usr/local/share/rudder/ r,
+  /usr/local/share/rudder/** r,
+  /usr/local/share/glib-2.0/schemas/** r,
+  /usr/lib/**/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner mrix,
+
+  /etc/xdg/** r,
+  /usr/share/hunspell/** r,
+  /usr/share/myspell/** r,
+  /usr/share/presage/** r,
+  /usr/share/libhangul/** r,
+  /usr/share/gstreamer-1.0/** r,
+  /usr/share/xml/iso-codes/** r,
+
+  @{PROC}/*/cgroup r,
+  @{run}/systemd/users/* r,
+  @{run}/udev/data/* r,
+
+  owner @{HOME}/.config/dconf/user r,
+  owner @{HOME}/.local/share/rudder/** rwk,
+  owner @{HOME}/.cache/gstreamer-1.0/ rw,
+  owner @{HOME}/.cache/gstreamer-1.0/** rwk,
+  owner @{run}/user/@{uid}/dconf/user rw,
+
+  # Wayland / Mesa / Vulkan / EGL shader cache (GTK4 GL/Vulkan + GStreamer)
+  /dev/ r,
+  /dev/dri/ r,
+  /dev/dri/renderD* rw,
+  /etc/vulkan/** r,
+  /usr/share/vulkan/** r,
+  /sys/devices/** r,
+  /sys/bus/ r,
+  /sys/class/ r,
+  /sys/class/drm/ r,
+  /sys/class/drm/** r,
+  # GStreamer plugin scanner probes V4L2/media sysfs during gst_init(); OSK does not use cameras
+  deny /sys/bus/media/{,**} r,
+  deny /sys/class/video4linux/{,**} r,
+  owner @{HOME}/.cache/mesa_shader_cache/** rwk,
+  owner @{HOME}/.cache/fontconfig/** rwk,
+
+  include if exists <local/usr.local.bin.rudder>
+}

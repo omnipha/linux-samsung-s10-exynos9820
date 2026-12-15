@@ -1,0 +1,45 @@
+# vim:syntax=apparmor
+# SPDX-License-Identifier: GPL-2.0-only
+# AppArmor profile for feedbackd on Galaxy S10+ (beyond2lte, #472).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile feedbackd /usr/libexec/feedbackd flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/dbus-session>
+  include <abstractions/gnome>
+
+  network netlink,
+  network unix,
+
+  signal (receive) set=(term, int) peer=unconfined,
+
+  dbus bind bus=session name=org.sigxcpu.Feedback,
+  dbus (send, receive) bus=session,
+
+  /usr/libexec/feedbackd mr,
+  /usr/local/lib{,/**}/*.so* mr,
+
+  /dev/input/event* rw,
+  /sys/bus/ r,
+  /sys/bus/** r,
+  /sys/class/ r,
+  /sys/class/** r,
+  /sys/class/leds/** rw,
+  /sys/devices/** r,
+  /sys/firmware/devicetree/base/compatible r,
+  /etc/feedbackd/ r,
+  /etc/feedbackd/** r,
+  /usr/share/feedbackd/ r,
+  /usr/share/feedbackd/** r,
+  /usr/share/glib-2.0/schemas/** r,
+  @{run}/udev/data/* r,
+
+  owner @{HOME}/.config/feedbackd/** r,
+  owner @{HOME}/.config/dconf/user r,
+  owner @{run}/user/@{uid}/dconf/user rw,
+
+  include if exists <local/usr.libexec.feedbackd>
+}

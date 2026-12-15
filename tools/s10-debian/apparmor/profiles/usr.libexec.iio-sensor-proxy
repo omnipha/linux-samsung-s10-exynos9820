@@ -1,0 +1,36 @@
+# vim:syntax=apparmor
+# SPDX-License-Identifier: GPL-2.0-only
+# AppArmor profile for iio-sensor-proxy on Galaxy S10+ (beyond2lte, #472).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile iio-sensor-proxy /usr/libexec/iio-sensor-proxy flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/dbus>
+
+  capability net_admin,
+
+  network netlink,
+  network unix,
+
+  signal (receive) set=(term, int) peer=unconfined,
+
+  dbus bind bus=system name=net.hadess.SensorProxy,
+  dbus (send, receive) bus=system,
+
+  /usr/libexec/iio-sensor-proxy mr,
+
+  /dev/iio:device* r,
+  /sys/bus/ r,
+  /sys/bus/** r,
+  /sys/class/ r,
+  /sys/class/** r,
+  /sys/devices/** r,
+  /sys/devices/**/iio:device*/** rw,
+  /etc/udev/** r,
+  @{run}/udev/data/* r,
+
+  include if exists <local/usr.libexec.iio-sensor-proxy>
+}
