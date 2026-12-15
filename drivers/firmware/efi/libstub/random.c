@@ -5,6 +5,7 @@
 
 #include <linux/efi.h>
 #include <asm/efi.h>
+#include <soc/samsung/exynos-trng-smc.h>
 
 #include "efistub.h"
 
@@ -43,10 +44,25 @@ efi_status_t efi_get_random_bytes(unsigned long size, u8 *out)
 	efi_rng_protocol_t *rng = NULL;
 
 	status = efi_bs_call(locate_protocol, &rng_proto, NULL, (void **)&rng);
-	if (status != EFI_SUCCESS)
-		return status;
+	if (status == EFI_SUCCESS) {
+		status = efi_call_proto(rng, get_rng, NULL, size, out);
+		if (status == EFI_SUCCESS)
+			return EFI_SUCCESS;
+	}
 
-	return efi_call_proto(rng, get_rng, NULL, size, out);
+#if defined(CONFIG_ARM64) && defined(CONFIG_ARCH_EXYNOS) && \
+    defined(CONFIG_EFI_PARAMS_FROM_FDT)
+	{
+		unsigned long fdt_size;
+		const void *fdt = get_fdt(&fdt_size);
+
+		if (exynos_trng_smc_fdt_enabled(fdt) &&
+		    !exynos_trng_smc_read_early(out, size))
+			return EFI_SUCCESS;
+	}
+#endif
+
+	return status;
 }
 
 /**
