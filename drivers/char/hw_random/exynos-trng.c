@@ -23,6 +23,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
+#include <soc/samsung/exynos-trng-smc.h>
 
 #define EXYNOS_TRNG_CLKDIV		0x0
 
@@ -48,26 +49,20 @@
 /* Driver feature flags */
 #define EXYNOS_SMC			BIT(0)
 
-#define EXYNOS_SMC_CALL_VAL(func_num)			\
-	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,		\
-			   ARM_SMCCC_SMC_32,		\
-			   ARM_SMCCC_OWNER_SIP,		\
-			   func_num)
-
 /* SMC command for DTRNG access */
-#define SMC_CMD_RANDOM			EXYNOS_SMC_CALL_VAL(0x1012)
+#define SMC_CMD_RANDOM			EXYNOS_SMC_CMD_RANDOM
 
 /* SMC_CMD_RANDOM: arguments */
-#define HWRNG_INIT			0x0
-#define HWRNG_EXIT			0x1
-#define HWRNG_GET_DATA			0x2
-#define HWRNG_RESUME			0x3
+#define HWRNG_INIT			EXYNOS_HWRNG_INIT
+#define HWRNG_EXIT			EXYNOS_HWRNG_EXIT
+#define HWRNG_GET_DATA			EXYNOS_HWRNG_GET_DATA
+#define HWRNG_RESUME			EXYNOS_HWRNG_RESUME
 
 /* SMC_CMD_RANDOM: return values */
-#define HWRNG_RET_OK			0x0
-#define HWRNG_RET_RETRY_ERROR		0x2
+#define HWRNG_RET_OK			EXYNOS_HWRNG_RET_OK
+#define HWRNG_RET_RETRY_ERROR		EXYNOS_HWRNG_RET_RETRY_ERROR
 
-#define HWRNG_MAX_TRIES			100
+#define HWRNG_MAX_TRIES			EXYNOS_HWRNG_MAX_TRIES
 
 struct exynos_trng_dev {
 	struct device	*dev;

@@ -15,6 +15,7 @@
 #include <asm/archrandom.h>
 #include <asm/memory.h>
 #include <asm/pgtable.h>
+#include <soc/samsung/exynos-trng-smc.h>
 
 #include "pi.h"
 
@@ -37,6 +38,18 @@ static u64 __init get_kaslr_seed(void *fdt, int node)
 	return ret;
 }
 
+static u64 __init get_exynos_trng_seed(const void *fdt)
+{
+	u64 seed = 0;
+
+#if defined(CONFIG_ARCH_EXYNOS)
+	if (exynos_trng_smc_fdt_enabled(fdt) &&
+	    !exynos_trng_smc_read_early(&seed, sizeof(seed)))
+		return seed;
+#endif
+	return 0;
+}
+
 u64 __init kaslr_early_init(void *fdt, int chosen)
 {
 	u64 seed, range;
@@ -45,11 +58,11 @@ u64 __init kaslr_early_init(void *fdt, int chosen)
 		return 0;
 
 	seed = get_kaslr_seed(fdt, chosen);
-	if (!seed) {
-		if (!__early_cpu_has_rndr() ||
-		    !__arm64_rndr((unsigned long *)&seed))
-			return 0;
-	}
+	if (!seed && (!__early_cpu_has_rndr() ||
+		      !__arm64_rndr((unsigned long *)&seed)))
+		seed = get_exynos_trng_seed(fdt);
+	if (!seed)
+		return 0;
 
 	/*
 	 * OK, so we are proceeding with KASLR enabled. Calculate a suitable
