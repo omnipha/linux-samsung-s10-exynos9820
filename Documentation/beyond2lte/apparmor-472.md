@@ -122,6 +122,16 @@ Measured after rebooting into the default `debian-s10.conf` entry on
     `Permission denied` silently, `aa-exec -p rudder -- gst-inspect-1.0` on
     `video4linux2`/`libcamera` and restarting `rudder.service` + toggling
     `sm.puri.OSK0.SetVisible` produced `0` new `DENIED` entries in `dmesg`.
+- **Fresh-boot `0`-denial proof (`measured`, `boot_id=e5ea4ae1-5565-4612-9ee5-a7efd47cdb37`, `2026-12-15 21:49:34 UTC`)**:
+  - After a full default reboot (`debian-s10.conf`, `7.3.8-g91626bb030c0`),
+    `sudo dmesg | grep -E 'DENIED|ALLOWED'` returned empty (`0` denials),
+    `apparmor.service` reached `active (exited)`, `sudo aa-status` reported
+    `118` profiles loaded (`19` enforce, `23` complain, `76` unconfined) with
+    `8/8` matching running processes in `enforce` mode, `systemctl
+    is-system-running` = `running` (`0` failed units), `journalctl -b -p
+    err..emerg` and `dmesg -l err,crit,alert,emerg` and `/sys/fs/pstore/` empty,
+    `s10-bt-health --json` `healthy` (`exit_code=0`), `debian-s10-boot-health-gate`
+    `healthy` (`0/5`), and `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
 - **Protected boot state**:
   - `LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`,
     `LoaderEntryOneShot` absent; `safemode.conf` (`51fb0408a791aa6c96e8a050e6105fbd`),
@@ -134,10 +144,6 @@ Measured after rebooting into the default `debian-s10.conf` entry on
   `chromium --headless --user-data-dir=... --dump-dom about:blank` probe
   returned `<html><head></head><body></body></html>`; interactive browser
   soak was already completed separately).
-- A second full reboot solely to re-confirm `0` `DENIED` entries on boot after
-  adding the `rudder` `deny` rules (live `reload apparmor.service`,
-  `aa-exec -p rudder`, and `rudder.service` restart verified `0` new `DENIED`
-  entries).
 - Audio playback feedback (`fbcli` audio output disabled per policy) and
   physical SIM / outdoor GNSS fixes under the enforced profiles.
 
