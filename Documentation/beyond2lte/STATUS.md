@@ -65,7 +65,7 @@
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Wi-Fi | `2.4`/`5 GHz`, hotspot→client switch, `6× 60-min` soaks ([wlan-20.md](wlan-20.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| ✅ | Wi-Fi | `2.4`/`5 GHz`, hotspot→client switch, `6× 60-min` soaks, `mb007-s10.local` mDNS ([wlan-20.md](wlan-20.md), [mdns-hostname-465.md](mdns-hostname-465.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
 | 🟡 | Bluetooth | Controller up, always pairable, recovers from daemon restarts ([bt-dbus-resilience-237.md](bt-dbus-resilience-237.md)) | [Pairing, audio & suspend (#19)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/19) |
 | 🟡 | GPS / GNSS | Tracks 1 satellite indoors via GeoClue and gpsd ([gnss-bcm4773.md](gnss-bcm4773.md)) | [Outdoor 3D fix (#8)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/8) |
 | 🟡 | NFC | Calibration loaded and tag polling active ([clkout-nfc-259.md](clkout-nfc-259.md)) | [Physical tag read (#6)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/6) |

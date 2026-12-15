@@ -51,3 +51,43 @@ observed on `mb007`) or **in-tree** (verified in repository source).
   - `sudo dmesg -l err,crit,alert,emerg` empty, `sudo journalctl -b -p err..emerg` empty, `/sys/fs/pstore/` empty.
   - `card1-DSI-1` `connected`; `s10-bt-health --json` `status=healthy` (`exit_code=0`); `debian-s10-boot-health-gate --dry-run --no-reboot` `last_result=healthy` (`consecutive_unhealthy=0/5`); `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
   - `LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`, `LoaderEntryOneShot=<absent>`, `safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd`, `/boot/loader/loader.conf` md5 `d99dcde9b70c26e0a7ae28525cf562d7`, `/boot/ubootefi.var` md5 `c9e9d904eae5f593dbe5621390ccee12`.
+
+### Before / After Summary (`measured`)
+
+| Check | Before (`boot_id=8e437b73-ed97-4bad-96ef-120d16f5c860`) | After (`boot_id=a50627bc-1f64-46ed-bb50-34ed104fa9bc`) |
+|---|---|---|
+| `avahi-daemon` conflicts (`journalctl -b \| grep -c 'Host name conflict'`) | `1` (`retrying with mb007-2`) | `0` |
+| Published Avahi mDNS name (`Server startup complete`) | `mb007.local` -> `mb007-2.local` | `mb007-s10.local` |
+| `hostname` / `/etc/hostname` / `/etc/hosts` `127.0.1.1` | `mb007` | `mb007-s10` |
+| `/etc/avahi/avahi-daemon.conf` `host-name` | Unset | `host-name=mb007-s10` |
+| `getent hosts mb007-s10.local` | Not published | Resolves to `wlp1s0` DHCPv4 address |
+| `getent hosts mb007.local` | Separate LAN host (collision) | Separate LAN host (untouched) |
+| Boot health (`systemctl --failed`, `err` logs, `debian-s10.conf`) | Healthy | Healthy (`0` failed units, `0` errors) |
+
+---
+
+## 4. Install & Rollback (`in-tree` + `measured`)
+
+### Install and apply
+
+```sh
+make -C tools/s10-debian/hostname test
+sudo make -C tools/s10-debian/hostname install
+sudo /usr/local/sbin/debian-s10-hostname --hostname mb007-s10 --dry-run
+sudo /usr/local/sbin/debian-s10-hostname --hostname mb007-s10
+```
+
+### Rollback
+
+`debian-s10-hostname` writes timestamped `.bak-YYYYMMDDTHHMMSSZ` backups beside any modified `/etc/avahi/avahi-daemon.conf`, `/etc/hosts`, and `/etc/hostname` before replacing them. To revert:
+
+1. Either switch to another hostname directly via `sudo /usr/local/sbin/debian-s10-hostname --hostname <previous-name>`, or restore the `.bak-*` files for `/etc/avahi/avahi-daemon.conf`, `/etc/hosts`, and `/etc/hostname`.
+2. If restoring `.bak-*` files manually, also revert `hostnamectl set-hostname <previous-name>`, update any NetworkManager `ipv4.dhcp-hostname` / `ipv6.dhcp-hostname` connection properties if desired, and run `sudo systemctl restart avahi-daemon.service`.
+
+---
+
+## 5. What Was Not Measured (`not measured`)
+
+- External LAN client mDNS queries (`avahi-resolve` / `getent hosts mb007-s10.local` from a separate machine on the same subnet).
+- DHCP client hostname display in the upstream LAN router's lease table.
+- Behaviour on hardware units other than `mb007`.
