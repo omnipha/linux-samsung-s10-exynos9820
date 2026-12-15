@@ -72,6 +72,19 @@ for tbl in "$SRCDIR/firmware/samsung/s10/"*.s5k; do
     sha256sum "$FWDIR/$(basename "$tbl")"
 done
 
+# Early-boot initramfs hooks (e.g. S3C2410 hardware watchdog arm/handoff, #229).
+HOOKS_SRC="$SRCDIR/tools/s10-debian/initramfs-watchdog"
+for hdir in hooks hooks-cleanup; do
+    if [ -d "$HOOKS_SRC/$hdir" ]; then
+        mkdir -p "$STAGE/$hdir"
+        chmod 0755 "$STAGE/$hdir"
+        for h in "$HOOKS_SRC/$hdir/"*.sh; do
+            [ -f "$h" ] || continue
+            install -m 0755 "$h" "$STAGE/$hdir/"
+        done
+    fi
+done
+
 OUT=${S10_INITRAMFS_OUT:-/tmp/initramfs-$REL-fw}
 (cd "$STAGE" && find . | cpio -o -H newc --quiet) \
     | xz --check=crc32 --lzma2=dict=64MiB -T1 > "$OUT"
