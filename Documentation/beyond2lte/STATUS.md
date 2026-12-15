@@ -104,7 +104,7 @@
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Boot & memory | Boots Linux `7.3.8` in `31.2–31.4 s` (`16.6 s` firmware + `5.4 s` loader + `4.9–5.0 s` kernel + `4.4–4.5 s` userspace; ~15 s modem CP deferred after `graphical.target`) with `12 GiB` RAM and `KASLR enabled` via Exynos TRNG SMC ([dram-12g-239.md](dram-12g-239.md), [systemd-boot-timeout-447.md](systemd-boot-timeout-447.md), [modem-boot-454.md](modem-boot-454.md), [kaslr-seed-463.md](kaslr-seed-463.md)) | [Boot hang monitoring (#229)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/229) |
+| ✅ | Boot & memory | Boots Linux `7.3.8` in `31.2–31.4 s` (`16.6 s` firmware + `5.4 s` loader + `4.8–5.0 s` kernel + `4.4–4.5 s` userspace; ~15 s modem CP deferred after `graphical.target`) with `12 GiB` RAM, `KASLR enabled` via Exynos TRNG SMC, `AppArmor` + `yama` + mainline hardening, and `99/99` healthy boots behind the `0.14 s` early watchdog ([dram-12g-239.md](dram-12g-239.md), [early-watchdog-229.md](early-watchdog-229.md), [systemd-boot-timeout-447.md](systemd-boot-timeout-447.md), [modem-boot-454.md](modem-boot-454.md), [kaslr-seed-463.md](kaslr-seed-463.md)) | None |
 | ✅ | Stability under load | `3 h` full-system soak (`364 GiB` writes, `577` GPU/codec/cam cycles) and 10-tab browser soak pass ([load-44-soak-20261213.md](load-44-soak-20261213.md)) | [Cross-unit stability (#44)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/44) |
 | 🟡 | Flip-cover Hall sensor | Dual magnetic cover-switch inputs register on boot ([hall-sensors-261.md](hall-sensors-261.md)) | [Magnet cover test (#423)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/423) |
 | ✅ | Video & JPEG codecs | Hardware `4K` H.264/HEVC, VP8 and JPEG encode/decode pass ([mfc-231.md](mfc-231.md)) | None |
@@ -113,4 +113,4 @@
 
 [Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Debian userspace](debian/) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Reconciled on Linux `7.3.8` (`7.3.8-g688f5a7911cc`); some deep-dive soaks (`6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
+Reconciled on Linux `7.3.8` (`7.3.8-g91626bb030c0`); some deep-dive soaks (`6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
