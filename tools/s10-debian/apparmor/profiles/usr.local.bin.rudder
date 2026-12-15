@@ -57,6 +57,9 @@ profile rudder /usr/local/bin/rudder flags=(attach_disconnected) {
   /sys/class/ r,
   /sys/class/drm/ r,
   /sys/class/drm/** r,
+  # GStreamer plugin scanner probes V4L2/media sysfs during gst_init(); OSK does not use cameras
+  deny /sys/bus/media/{,**} r,
+  deny /sys/class/video4linux/{,**} r,
   owner @{HOME}/.cache/mesa_shader_cache/** rwk,
   owner @{HOME}/.cache/fontconfig/** rwk,
 

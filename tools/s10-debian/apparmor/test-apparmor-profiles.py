@@ -36,6 +36,11 @@ class AppArmorProfilesTest(unittest.TestCase):
             self.assertIn(attachment, text, name)
             self.assertNotRegex(text, r"flags=\([^)]*\b(complain|unconfined)\b", name)
 
+    def test_rudder_silences_gst_v4l2_media_probes(self) -> None:
+        text = (PROFILES_DIR / "usr.local.bin.rudder").read_text(encoding="utf-8")
+        self.assertIn("deny /sys/bus/media/{,**} r,", text)
+        self.assertIn("deny /sys/class/video4linux/{,**} r,", text)
+
     def test_geoclue_local_override(self) -> None:
         text = (LOCAL_DIR / "usr.libexec.geoclue").read_text(encoding="utf-8")
         self.assertIn("@{run}/gps-share.sock rw,", text)
