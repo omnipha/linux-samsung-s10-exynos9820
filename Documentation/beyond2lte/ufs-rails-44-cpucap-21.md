@@ -1326,3 +1326,44 @@ Strikte Einhaltung aller Sitzungsregeln:
   - Aktives GPU-Throttling (`cooling_device3` `cur_state > 0` bei `g3d >= 88.0 °C`) — auch unter 15-Min-CPU+GPU-Volllast erreichte `g3d` maximal `80.0 °C` (`8.0 °C` Reserve).
   - Live-Ausloesung von `big-hotplug` (`96.0 °C`, `cdev1` State `18` -> `520 MHz` auf `policy6`; `cpucl2` max `89.0 °C`, `7.0 °C` Reserve).
   - Kombi-Volllast bei Umgebungstemperatur `> 30 °C` (`max170xx_battery = 29.5 °C` flat) oder ueber `900 s` hinaus, Live-Spannung des G3D-Rails (`mali` / S2MPS20 `BUCK1S`, #44), obere GPU-Vendor-Rates (`> 433 MHz`, bleiben gesperrt), Audio und Debugfs-Reads (`pinctrl`/`gpio`).
+
+---
+
+## Part E — Issue #44 Work Item 1: UFS `vdd-hba` / `vccq` / `vccq2` Trace & Verification (`7.3.8-g688f5a7911cc`, 2026-12-15)
+
+Audited all UFS power-supply properties (`vdd-hba`, `vcc`, `vccq`, `vccq2`) for `beyond2lte` (`SM-G975F`, unit `mb007`) on `7.3.8-g688f5a7911cc` (`boot_id=629bb71c-69bc-4a2a-bd68-5947f18906d7`, `main` `927038fc3e831`) against:
+1. Vendor GPL tree `LineageOS/android_kernel_samsung_exynos9820` (`arch/arm64/boot/dts/exynos/exynos9820.dts`, `arch/arm64/boot/dts/samsung/exynos9820-beyond2lte_common.dtsi`, `exynos9820-beyond2lte_eur_open_26.dts`, `exynos9820-beyond2lte_eur_open_gpio_07.dtsi`, `drivers/scsi/ufs/ufshcd-pltfrm.c`, `drivers/scsi/ufs/ufshcd.c`, `drivers/scsi/ufs/ufs-exynos.c`, `drivers/regulator/s2mps19_regulator.c`, `drivers/regulator/s2mps20_regulator.c`);
+2. On-device stock base DTB (`/dev/sda12`, `ufs@0x13D60000`, `fixedregulator@0`) and stock DTBO overlay 9 (`/dev/sda13`, `compatible = "samsung,BEYOND2LTE EUR OPEN 26"`, `fragment@40`, `fragment@73`, `fragment@74`);
+3. Mainline `7.3.8` sources (`arch/arm64/boot/dts/exynos/exynos9820-beyond2lte.dts`, `exynos9820-common.dtsi`, `arch/arm64/boot/dts/exynos/google/gs101-pixel-common.dtsi`, `Documentation/devicetree/bindings/ufs/ufs-common.yaml`, `drivers/ufs/host/ufshcd-pltfrm.c`, `drivers/ufs/core/ufshcd.c`, `drivers/ufs/host/ufs-exynos.c`) and live `/sys/kernel/debug/regulator/regulator_summary`.
+
+### E1. Per-Rail Classification (`stock evidence` + `reference` + `measured`)
+
+| Rail / property | Feeding regulator | Always-on status | Evidence class & exact source lines | Disposition |
+|---|---|---|---|---|
+| `vcc-supply` | `ufs_vcc` (`regulator-fixed` `"ufs-vcc"`, GPIO `<&gpd0 2 GPIO_ACTIVE_HIGH>`, `enable-active-high`, `regulator-boot-on`, no `min/max-microvolt`) | Boot-on, **not** always-on (`ufs-exynos.c:292` powers `ufs-vcc` off on system suspend `spm_lvl = UFS_PM_LVL_5`) | **Stock evidence**: `/dev/sda12` `ufs@0x13D60000` (`vcc-supply = <&ufs_fixed_vcc>`, `fixedregulator@0`); LineageOS `exynos9820.dts:1030-1031,1087-1093`. **Measured**: `exynos9820-beyond2lte.dts:48-54,252`; `regulator.3` (`ufs-vcc`, `state=enabled`, `num_users=1`, consumer `13d60000.ufs-vcc`). | **Bound** (`<&ufs_vcc>`) |
+| `vdd-hba-supply` | Unidentified always-on internal/generic SoC PMIC rail (no named `vdd-hba` PMIC node) | Always-on in hardware; `ufshcd_populate_vreg(dev, "vdd-hba", &info->vdd_hba, true)` leaves `info->vdd_hba = NULL`, so `ufshcd_setup_hba_vreg()` -> `ufshcd_toggle_vreg()` is a no-op | **Stock evidence**: omitted in `/dev/sda12` `ufs@0x13D60000`, `/dev/sda13` OV9, and LineageOS `exynos9820.dts:987-1093` / `beyond2lte_common.dtsi`. **Tree inspection**: `ufshcd-pltfrm.c:133-138,181`, `ufshcd.c:9807-9812`. | **Documented, intentionally unbound** |
+| `vccq-supply` | Unidentified PMIC/SoC rail (stock/vendor DT labels candidate S2MPS19/S2MPS20 LDOs generically as `m_vdd_ldo*` / `s_vdd_ldo*`, e.g. `LDO9M` `1.2 V` `always-on`, or unmapped `ldo7s..12s`, with zero UFS phandles) | Always-on in hardware (`regulator-always-on` on candidate rails in stock OV9; `info->vccq = NULL` in `ufshcd`, no toggle) | **Stock evidence**: omitted in `/dev/sda12`, `/dev/sda13` OV9, and LineageOS `exynos9820.dts` / `beyond2lte_common.dtsi` / `beyond2lte_eur_open_26.dts`; LineageOS `ufshcd-pltfrm.c:153-155` & `ufshcd.c:7508` skip `NULL` `vccq`. **Reference**: `gs101-pixel-common.dtsi:587-593` (`ldo8s` `vccq_ufs`) is SoC-specific and cannot be assumed for Exynos 9820. **Measured**: live `regulator_summary` shows only generic `ldo*m`/`ldo*s` rails (`ldo9m` `1200 mV`, `ldo8s`/`ldo9s` `1000 mV`, etc.). | **Documented, intentionally unbound** |
+| `vccq2-supply` | Unidentified PMIC/SoC rail (multiple 1.8 V candidates exist — `LDO4M` `m_vdd_ldo4`, `LDO2S` `s_vdd_ldo2`, `ldo7s`/`10s`/`11s` — with zero UFS phandles in stock/vendor DT) | Always-on in hardware (`regulator-always-on` on `LDO4M`/`LDO2S` in stock OV9; `info->vccq2 = NULL` in `ufshcd`, no toggle) | **Stock evidence**: omitted in `/dev/sda12`, `/dev/sda13` OV9, and LineageOS `exynos9820.dts` / `beyond2lte_common.dtsi`. **Tree inspection**: `ufshcd-pltfrm.c:133-138,193`, `ufshcd.c:9796`. **Measured**: live `regulator_summary` (`ldo4m` `1800 mV`, `s_vdd_ldo2` `1800 mV`, `ldo7s`/`10s`/`11s` `1800 mV`). | **Documented, intentionally unbound** |
+| `vcc-max-microamp` | Not encoded in DT | `vreg->max_uA = 0` (`ufshcd_config_vreg()` returns `0` cleanly when `regulator_count_voltages() <= 0`) | **Stock evidence**: omitted in `/dev/sda12` and LineageOS `exynos9820.dts`. **Tree inspection**: `ufshcd-pltfrm.c:153-157`, `ufshcd.c:9732-9739`. | **Informational (`max_uA = 0`), omitted** |
+
+- **Why no DT change was made**: None of `vdd-hba`, `vccq`, or `vccq2` can be mapped to a concrete feeding PMIC LDO without board schematics, and synthesizing GPIO-less `regulator-fixed` placeholders would add no-op nodes rather than real rail bindings. Leaving those three properties unbound matches stock `/dev/sda12` + `/dev/sda13` OV9 and `LineageOS/android_kernel_samsung_exynos9820` (`exynos9820-beyond2lte.dts:244-255`), so `ufshcd_populate_vreg()` logs `Unable to find ... assuming enabled` (`3` lines) and skips toggling them.
+- **Live voltage telemetry**: `not-measured` (`regulator-ufs-vcc` has no ADC, and the underlying `vdd-hba`/`vccq`/`vccq2` PMIC nodes are unmapped in DT).
+
+### E2. Live `7.3.8-g688f5a7911cc` Verification (`measured` on `mb007`)
+
+- **DTB & sysfs check (`dtc -I dtb -O dts` on `/boot/dtbs/exynos/7.3.8-g688f5a7911cc.dtb`)**:
+  - `ufs@13d60000`: `status = "okay"`, `vcc-supply = <0x78>` (`regulator-ufs-vcc`, `gpio = <0x101 0x02 0x00>`, `enable-active-high`, `regulator-boot-on`), `limit-hs-gear = <0x02>`; `vdd-hba-supply`, `vccq-supply`, and `vccq2-supply` absent.
+  - `/sys/class/regulator/regulator.3`: `name=ufs-vcc`, `state=enabled`, `num_users=1`; `/sys/kernel/debug/regulator/regulator_summary`: `ufs-vcc` (`use=1 open=1`) -> `13d60000.ufs-vcc` (`0` UFS consumers on `dummy_reg`).
+- **`dmesg` (`sudo dmesg | grep -c "ufshcd_populate_vreg: Unable to find"` == `3`)**:
+  - `[    0.339537] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: Unable to find vdd-hba-supply regulator, assuming enabled`
+  - `[    0.339622] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: unable to find vcc-max-microamp`
+  - `[    0.339672] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: Unable to find vccq-supply regulator, assuming enabled`
+  - `[    0.341183] exynos-ufshc 13d60000.ufs: ufshcd_populate_vreg: Unable to find vccq2-supply regulator, assuming enabled`
+  - `[    0.624957] exynos-ufshc 13d60000.ufs: Power mode changed to : FAST series_B G_2 L_2`
+  - `0` SCSI/UFS errors in `dmesg`; `power_info`: `FAST_MODE`, `HS_GEAR2`, `HS_RATE_B`, `lane=2`, `link_state=ACTIVE`, `dev_pm=ACTIVE`.
+- **LUNs, rootfs I/O, and filesystem health**:
+  - `0:0:0:0..4` (+ WLUN `49456`/`49476`/`49488`): `SAMSUNG KLUGGAR1FA-B2C1` rev `0001`.
+  - `16 MiB` (`16,777,216 B`) write + `fsync` + SHA-256 readback on `/var/tmp` (`/dev/sda32`): `match=True` (`sha256=754b87dadf994f759b84942a27d81bf81918246fd85dae74b3b50d19d0e092a8`), `os.sync()` clean.
+  - `sudo dumpe2fs -h /dev/sda32`: `Filesystem state: clean`; `/sys/fs/ext4/sda32/errors_count == 0`; `0` ext4 errors in `dmesg` (note: running read-only `sudo e2fsck -fn /dev/sda32` while `/` is mounted `rw` reports live in-flight orphan-file/bitmap checksum differences). `sudo fsck.vfat -n /dev/sda31`: `249 files, 270312/523232 clusters` (unchanged).
+  - `systemctl --failed` (`system` + `user@1000`): `0` failed units; `LoaderEntryDefault=debian-s10.conf`, no `LoaderEntryOneShot`, `/boot/loader/entries/safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd` unchanged.
+- **Remaining open in `#44`**: `beyond1lte` (`mb013`) load stability protocol (not applicable to `mb007`).
