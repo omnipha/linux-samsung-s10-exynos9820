@@ -30,6 +30,7 @@
 #include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
@@ -60,6 +61,7 @@
 #include <drm/drm_rect.h>
 #include <drm/drm_simple_kms_helper.h>
 #include <drm/drm_vblank.h>
+#include <drm/exynos9820_decon.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/s10_decon.h>
@@ -509,6 +511,20 @@ static int s10_panel_set_aor(struct s10_decon *priv, int brightness)
 	return ret ?: lock_ret;
 }
 
+static BLOCKING_NOTIFIER_HEAD(s10_panel_bl_notifiers);
+
+int s10_panel_backlight_register_notifier(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_register(&s10_panel_bl_notifiers, nb);
+}
+EXPORT_SYMBOL_GPL(s10_panel_backlight_register_notifier);
+
+void s10_panel_backlight_unregister_notifier(struct notifier_block *nb)
+{
+	blocking_notifier_chain_unregister(&s10_panel_bl_notifiers, nb);
+}
+EXPORT_SYMBOL_GPL(s10_panel_backlight_unregister_notifier);
+
 static int s10_panel_backlight_update(struct backlight_device *bd)
 {
 	struct s10_decon *priv = bl_get_data(bd);
@@ -534,6 +550,9 @@ static int s10_panel_backlight_update(struct backlight_device *bd)
 	}
 out:
 	mutex_unlock(&priv->panel_lock);
+	blocking_notifier_call_chain(&s10_panel_bl_notifiers,
+				     clamp(backlight_get_brightness(bd), 0, 255),
+				     bd);
 	return ret;
 }
 
@@ -1249,6 +1268,11 @@ static int s10_decon_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "failed to register panel backlight\n");
 	}
+
+	blocking_notifier_call_chain(&s10_panel_bl_notifiers,
+				     clamp(backlight_get_brightness(priv->backlight),
+					   0, 255),
+				     priv->backlight);
 
 	drm_client_setup_with_fourcc(drm, DRM_FORMAT_XRGB8888);
 	return 0;
