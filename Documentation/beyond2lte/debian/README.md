@@ -206,3 +206,15 @@ Measured on `mb007` (`7.3.8-g7a8c815a42e0`, `DSI-1` `1440x3040@60`,
   sudo /usr/local/sbin/debian-s10-loader-timeout --timeout 5
   ```
 - See [systemd-boot-timeout-447.md](../systemd-boot-timeout-447.md) and [debian-userspace.md](debian-userspace.md) §91–§92.
+
+## 9. Unique Hostname & Avahi mDNS Name (`#465`)
+
+- **Tool & offline tests:** [`tools/s10-debian/hostname/debian-s10-hostname`](../../../tools/s10-debian/hostname/debian-s10-hostname) (installed at `/usr/local/sbin/debian-s10-hostname`, unit tests [`test-debian-s10-hostname.py`](../../../tools/s10-debian/hostname/test-debian-s10-hostname.py)):
+  ```sh
+  make -C tools/s10-debian/hostname test
+  sudo make -C tools/s10-debian/hostname install
+  sudo /usr/local/sbin/debian-s10-hostname --hostname mb007-s10 --dry-run
+  sudo /usr/local/sbin/debian-s10-hostname --hostname mb007-s10
+  ```
+- Keeps `/etc/avahi/avahi-daemon.conf` (`host-name=mb007-s10`), `/etc/hosts` (`127.0.1.1`), `/etc/hostname`, `systemd-hostnamed`, and matching NetworkManager `dhcp-hostname` fields aligned so `mb007-s10.local` does not collide with another LAN host sharing `mb007`.
+- See [mdns-hostname-465.md](../mdns-hostname-465.md) and [debian-userspace.md](debian-userspace.md) §93.

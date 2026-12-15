@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Configure a stable system hostname and Avahi mDNS host-name consistently.
+
+Updates /etc/avahi/avahi-daemon.conf ([server] host-name=...), /etc/hosts
+(127.0.1.1), and /etc/hostname, then synchronizes systemd-hostnamed, matching
+NetworkManager dhcp-hostname entries, and avahi-daemon when running live.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_HOSTNAME = "mb007-s10"
+DEFAULT_AVAHI_CONF = Path("/etc/avahi/avahi-daemon.conf")
+DEFAULT_HOSTS_PATH = Path("/etc/hosts")
+DEFAULT_HOSTNAME_PATH = Path("/etc/hostname")
+
+HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+SECTION_RE = re.compile(rb"^[ \t]*\[([^\]]+)\][ \t]*$")
+AVAHI_ACTIVE_HOSTNAME_RE = re.compile(rb"^[ \t]*host-name[ \t]*=.*$")
+AVAHI_COMMENT_HOSTNAME_RE = re.compile(rb"^[ \t]*#[ \t]*host-name[ \t]*=.*$")
+HOSTS_127_0_1_1_RE = re.compile(rb"^[ \t]*127\.0\.1\.1(?:[ \t]+.*)?$")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Configure consistent hostname and Avahi mDNS host-name."
+    )
+    parser.add_argument(
+        "hostname_pos",
+        nargs="?",
+        help=f"Target hostname without .local suffix (default: {DEFAULT_HOSTNAME}).",
+    )
+    parser.add_argument(
+        "--hostname",
+        dest="hostname_opt",
+        help=f"Target hostname without .local suffix (default: {DEFAULT_HOSTNAME}).",
+    )
+    parser.add_argument(
+        "--avahi-conf",
+        type=Path,
+        default=DEFAULT_AVAHI_CONF,
+        help=f"Path to avahi-daemon.conf (default: {DEFAULT_AVAHI_CONF})",
+    )
+    parser.add_argument(
+        "--hosts",
+        type=Path,
+        default=DEFAULT_HOSTS_PATH,
+        help=f"Path to /etc/hosts (default: {DEFAULT_HOSTS_PATH})",
+    )
+    parser.add_argument(
+        "--hostname-file",
+        type=Path,
+        default=DEFAULT_HOSTNAME_PATH,
+        help=f"Path to /etc/hostname (default: {DEFAULT_HOSTNAME_PATH})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show planned changes without modifying files or system services.",
+    )
+    parser.add_argument(
+        "--no-live",
+        action="store_true",
+        help="Only rewrite files; do not call hostnamectl, nmcli, or systemctl.",
+    )
+    parser.add_argument(
+        "--no-restart",
+        action="store_true",
+        help="Do not restart avahi-daemon.service after modifying configuration.",
+    )
+    parser.add_argument(
+        "--no-nm",
+        action="store_true",
+        help="Do not update NetworkManager dhcp-hostname fields matching the old hostname.",
+    )
+    return parser.parse_args(argv)
+
+
+def validate_hostname(raw: str | None) -> str:
+    """Validate and return a canonical single-label RFC 1123 lowercase hostname."""
+    if raw is None:
+        return DEFAULT_HOSTNAME
+    if raw.endswith(".local"):
+        raise ValueError(
+            f"invalid hostname {raw!r}: omit the .local mDNS suffix"
+        )
+    if not HOSTNAME_RE.fullmatch(raw):
+        raise ValueError(
+            f"invalid hostname {raw!r}: expected lowercase [a-z0-9-], 1..63 chars, no leading/trailing '-'"
+        )
+    return raw
+
+
+def _split_lines_keepends(raw: bytes) -> list[bytes]:
+    return raw.splitlines(keepends=True)
+
+
+def _split_line_ending(line: bytes) -> tuple[bytes, bytes]:
+    if line.endswith(b"\r\n"):
+        return line[:-2], b"\r\n"
+    if line.endswith(b"\n"):
+        return line[:-1], b"\n"
+    return line, b""
+
+
+def rewrite_avahi_conf(raw: bytes, hostname: str) -> bytes:
+    """Set host-name=<hostname> in [server] of avahi-daemon.conf, preserving all else."""
+    target_bytes = hostname.encode("ascii")
+    lines = _split_lines_keepends(raw)
+    out: list[bytes] = []
+
+    in_server = False
+    seen_server = False
+    replaced_in_server = False
+    server_insert_idx: int | None = None
+    comment_candidate_idx: int | None = None
+    comment_candidate_eol = b"\n"
+
+    for line in lines:
+        body, eol = _split_line_ending(line)
+        sec_m = SECTION_RE.match(body)
+        if sec_m:
+            section_name = sec_m.group(1).strip().lower()
+            if in_server and not replaced_in_server:
+                if comment_candidate_idx is not None:
+                    out[comment_candidate_idx] = (
+                        b"host-name=" + target_bytes + comment_candidate_eol
+                    )
+                    replaced_in_server = True
+                elif server_insert_idx is not None:
+                    out.insert(server_insert_idx, b"host-name=" + target_bytes + b"\n")
+                    replaced_in_server = True
+            in_server = section_name == b"server"
+            if in_server:
+                seen_server = True
+            out.append(line)
+            if in_server:
+                server_insert_idx = len(out)
+            continue
+
+        if in_server:
+            if AVAHI_ACTIVE_HOSTNAME_RE.match(body):
+                if not replaced_in_server:
+                    newline = eol if eol else b"\n"
+                    out.append(b"host-name=" + target_bytes + newline)
+                    replaced_in_server = True
+                continue
+            if (
+                not replaced_in_server
+                and comment_candidate_idx is None
+                and AVAHI_COMMENT_HOSTNAME_RE.match(body)
+            ):
+                comment_candidate_idx = len(out)
+                comment_candidate_eol = eol if eol else b"\n"
+
+        out.append(line)
+
+    if in_server and not replaced_in_server:
+        if comment_candidate_idx is not None:
+            out[comment_candidate_idx] = (
+                b"host-name=" + target_bytes + comment_candidate_eol
+            )
+            replaced_in_server = True
+        elif server_insert_idx is not None:
+            out.insert(server_insert_idx, b"host-name=" + target_bytes + b"\n")
+            replaced_in_server = True
+
+    if not seen_server:
+        if out and not out[-1].endswith((b"\n", b"\r\n")):
+            out[-1] = out[-1] + b"\n"
+        out.append(b"[server]\n")
+        out.append(b"host-name=" + target_bytes + b"\n")
+
+    return b"".join(out)
+
+
+def rewrite_hosts(raw: bytes, hostname: str) -> bytes:
+    """Update 127.0.1.1 entry in /etc/hosts to <hostname>, preserving other lines."""
+    target_bytes = hostname.encode("ascii")
+    lines = _split_lines_keepends(raw)
+    out: list[bytes] = []
+    replaced = False
+
+    for line in lines:
+        body, eol = _split_line_ending(line)
+        if HOSTS_127_0_1_1_RE.match(body):
+            if not replaced:
+                newline = eol if eol else b"\n"
+                out.append(b"127.0.1.1\t" + target_bytes + newline)
+                replaced = True
+            continue
+        out.append(line)
+
+    if not replaced:
+        if out and not out[-1].endswith((b"\n", b"\r\n")):
+            out[-1] = out[-1] + b"\n"
+        out.append(b"127.0.1.1\t" + target_bytes + b"\n")
+
+    return b"".join(out)
+
+
+def md5_bytes(data: bytes) -> str:
+    return hashlib.md5(data).hexdigest()
+
+
+def check_target_path(path: Path) -> str | None:
+    """Refuse symlinked targets to avoid accidental redirection."""
+    if path.is_symlink():
+        return f"refusing symlink target: {path}"
+    return None
+
+
+def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
+    """Atomically write data to path with explicit world-readable permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.tmp.", dir=str(path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def create_backup(path: Path, raw: bytes) -> Path:
+    """Create a dated .bak-* backup alongside path before modifying it."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    candidate = path.with_name(f"{path.name}.bak-{stamp}")
+    suffix = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}.bak-{stamp}.{suffix}")
+        suffix += 1
+    atomic_write_bytes(candidate, raw, mode=0o644)
+    return candidate
+
+
+def read_current_hostname(hostname_file: Path) -> str:
+    if hostname_file.is_file():
+        return hostname_file.read_text(encoding="utf-8", errors="replace").strip()
+    return socket.gethostname()
+
+
+def sync_nm_dhcp_hostname(old_hostname: str, new_hostname: str) -> int:
+    """Update NetworkManager profiles whose dhcp-hostname matches old_hostname."""
+    if not old_hostname or old_hostname == new_hostname:
+        return 0
+    if shutil.which("nmcli") is None:
+        return 0
+
+    proc = subprocess.run(
+        ["nmcli", "-t", "-f", "UUID", "connection", "show"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return 0
+
+    updated = 0
+    for uuid_str in (line.strip() for line in proc.stdout.splitlines() if line.strip()):
+        for prop in ("ipv4.dhcp-hostname", "ipv6.dhcp-hostname"):
+            val_proc = subprocess.run(
+                ["nmcli", "-g", prop, "connection", "show", uuid_str],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if val_proc.returncode == 0 and val_proc.stdout.strip() == old_hostname:
+                mod_proc = subprocess.run(
+                    ["nmcli", "connection", "modify", uuid_str, prop, new_hostname],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if mod_proc.returncode == 0:
+                    updated += 1
+    return updated
+
+
+def avahi_live_hostname() -> str | None:
+    """Return Avahi's live published host name via D-Bus, or None if unavailable."""
+    if shutil.which("busctl") is None:
+        return None
+    proc = subprocess.run(
+        [
+            "busctl",
+            "--system",
+            "call",
+            "org.freedesktop.Avahi",
+            "/",
+            "org.freedesktop.Avahi.Server",
+            "GetHostName",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    # Output format: s "mb007-s10"
+    m = re.search(r'"([^"]*)"', proc.stdout)
+    return m.group(1) if m else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if (
+        args.hostname_pos is not None
+        and args.hostname_opt is not None
+        and args.hostname_pos != args.hostname_opt
+    ):
+        print(
+            f"error: conflicting hostnames {args.hostname_pos!r} vs {args.hostname_opt!r}",
+            file=sys.stderr,
+        )
+        return 2
+
+    raw_hostname = (
+        args.hostname_opt if args.hostname_opt is not None else args.hostname_pos
+    )
+    try:
+        hostname = validate_hostname(raw_hostname)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    for target in (args.avahi_conf, args.hosts, args.hostname_file):
+        err = check_target_path(target)
+        if err is not None:
+            print(f"error: {err}", file=sys.stderr)
+            return 2
+
+    if not args.avahi_conf.is_file():
+        print(f"error: avahi config not found: {args.avahi_conf}", file=sys.stderr)
+        return 1
+
+    avahi_orig = args.avahi_conf.read_bytes()
+    avahi_new = rewrite_avahi_conf(avahi_orig, hostname)
+
+    hosts_orig = args.hosts.read_bytes() if args.hosts.is_file() else b""
+    hosts_new = rewrite_hosts(hosts_orig, hostname)
+
+    hostname_orig = (
+        args.hostname_file.read_bytes() if args.hostname_file.is_file() else b""
+    )
+    hostname_new = (hostname + "\n").encode("ascii")
+
+    if args.dry_run:
+        print(f"hostname={hostname}")
+        print(
+            f"avahi_conf={args.avahi_conf} changed={avahi_orig != avahi_new} "
+            f"before_md5={md5_bytes(avahi_orig)} after_md5={md5_bytes(avahi_new)}"
+        )
+        print(
+            f"hosts={args.hosts} changed={hosts_orig != hosts_new} "
+            f"before_md5={md5_bytes(hosts_orig)} after_md5={md5_bytes(hosts_new)}"
+        )
+        print(
+            f"hostname_file={args.hostname_file} changed={hostname_orig != hostname_new} "
+            f"before_md5={md5_bytes(hostname_orig)} after_md5={md5_bytes(hostname_new)}"
+        )
+        return 0
+
+    old_hostname = read_current_hostname(args.hostname_file)
+    changed_any = False
+
+    for path, orig, new in (
+        (args.avahi_conf, avahi_orig, avahi_new),
+        (args.hosts, hosts_orig, hosts_new),
+        (args.hostname_file, hostname_orig, hostname_new),
+    ):
+        if orig != new:
+            if path.exists():
+                backup = create_backup(path, orig)
+                print(f"backup={backup}", file=sys.stderr)
+            atomic_write_bytes(path, new, mode=0o644)
+            changed_any = True
+
+    nm_updated = 0
+    restarted_avahi = False
+    if not args.no_live:
+        subprocess.run(
+            ["hostnamectl", "set-hostname", hostname],
+            check=True,
+        )
+        if not args.no_nm:
+            nm_updated = sync_nm_dhcp_hostname(old_hostname, hostname)
+
+        if not args.no_restart:
+            active_proc = subprocess.run(
+                ["systemctl", "is-active", "--quiet", "avahi-daemon.service"],
+                check=False,
+            )
+            live_avahi = avahi_live_hostname()
+            if active_proc.returncode == 0 and (
+                changed_any or (live_avahi is not None and live_avahi != hostname)
+            ):
+                subprocess.run(
+                    ["systemctl", "restart", "avahi-daemon.service"],
+                    check=True,
+                )
+                restarted_avahi = True
+
+    print(
+        f"hostname={hostname} changed={changed_any} "
+        f"nm_dhcp_updated={nm_updated} avahi_restarted={restarted_avahi}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
