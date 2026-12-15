@@ -1,0 +1,3 @@
+# beyond2lte (#8, #472): allow GeoClue [network-nmea] client socket to s10-gnss-geoclue
+@{run}/gps-share.sock rw,
+unix (connect, receive, send) type=stream peer=(addr="@{run}/gps-share.sock"),

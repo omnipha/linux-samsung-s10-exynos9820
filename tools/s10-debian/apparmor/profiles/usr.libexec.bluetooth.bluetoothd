@@ -1,0 +1,48 @@
+# vim:syntax=apparmor
+# SPDX-License-Identifier: GPL-2.0-only
+# AppArmor profile for BlueZ bluetoothd on Galaxy S10+ (beyond2lte, #472).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile bluetoothd /usr/libexec/bluetooth/bluetoothd flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/dbus>
+
+  capability net_admin,
+  capability net_bind_service,
+
+  network bluetooth,
+  network netlink,
+  network unix,
+  network alg seqpacket,
+
+  signal (receive) set=(term, int, hup) peer=unconfined,
+
+  dbus bind bus=system name=org.bluez,
+  dbus (send, receive) bus=system,
+
+  /usr/libexec/bluetooth/bluetoothd mr,
+
+  /etc/bluetooth/ r,
+  /etc/bluetooth/** r,
+  /var/lib/bluetooth/ r,
+  /var/lib/bluetooth/** rwk,
+
+  /dev/rfkill rw,
+  /dev/uinput rw,
+  /dev/uhid rw,
+
+  @{run}/sdp rw,
+  @{run}/udev/data/* r,
+  @{run}/systemd/notify w,
+
+  /sys/class/bluetooth/ r,
+  /sys/class/bluetooth/** r,
+  /sys/devices/** r,
+  @{PROC}/sys/kernel/hostname r,
+  @{PROC}/@{pid}/fd/ r,
+
+  include if exists <local/usr.libexec.bluetooth.bluetoothd>
+}

@@ -1,0 +1,33 @@
+# vim:syntax=apparmor
+# SPDX-License-Identifier: GPL-2.0-only
+# AppArmor profile for s10-gnss-geoclue NMEA socket bridge (beyond2lte, #472).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile s10-gnss-geoclue /usr/local/sbin/s10-gnss-geoclue flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/python>
+
+  network unix,
+
+  signal (receive) set=(term, int) peer=unconfined,
+
+  /usr/local/sbin/ r,
+  /usr/local/sbin/s10-gnss-geoclue r,
+  /usr/local/sbin/s10-gnss-session.py r,
+  /usr/local/sbin/__pycache__/ rw,
+  /usr/local/sbin/__pycache__/** rwk,
+  /usr/bin/python3* rix,
+  /etc/nsswitch.conf r,
+  /etc/passwd r,
+
+  @{run}/gps-share.sock rwk,
+  @{run}/s10-sensorhub/nv/ r,
+  @{run}/s10-sensorhub/nv/.gps.interface.pipe.* rw,
+
+  @{PROC}/@{pid}/fd/ r,
+
+  include if exists <local/s10-gnss-geoclue>
+}
