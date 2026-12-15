@@ -82,3 +82,42 @@ source code), **stock** (LineageOS `exynos9820` `ssp_bbd.c` / `ssp_i2c.c`), or
 
 - **Outdoor GNSS 3D PVT fix (`>= 4` SVs)**: blocked on taking the device outdoors with open sky view.
 - **Physical device rotation / hand-over-proximity**: `monitor-sensor` confirmed `face-up` and `near: 0` stationary on desk; physical orientation flips (`normal`/`left-up`/`right-up`/`bottom-up`) and hand-cover `near: 1` transition require a human physically moving/covering the phone.
+
+---
+
+## 4. Under-Display ALS Frame Layout & Stimulus Verification (`7.3.8-g688f5a7911cc`, `#459`)
+
+Investigated on `2026-12-15` on `mb007` (`7.3.8-g688f5a7911cc`, `boot_id=629bb71c-69bc-4a2a-bd68-5947f18906d7`) after `iio:device14` (`ssp-bcm477x-als`) read `0` across all channels in a dark room at `02:08–03:41 UTC`.
+
+### 4.1 Frame Layout vs. Stock GPL Source (`stock` + `measured`)
+
+- **Stock GPL reference** (`LineageOS/android_kernel_samsung_exynos9820` commit `a412cfaf86b980ce35cae96a35f678c8ea551575`):
+  - `arch/arm64/configs/exynos9820-beyond2lte_defconfig` enables `CONFIG_SENSORS_SSP_LIGHT_REPORT_LUX=y`, `CONFIG_SENSORS_SSP_LIGHT_ADDING_LUMINANCE=y`, `CONFIG_SENSORS_SSP_LIGHT_MAX_ATIME_2BYTE=y`, `CONFIG_SENSORS_SSP_LIGHT_MAX_GAIN_2BYTE=y`, and leaves `CONFIG_SENSORS_SSP_F62` unset.
+  - `drivers/sensorhub/brcm/sensor_list.h` defines `SENSOR_INFO_LIGHT` with `get_data_len = 21` (`u32 lux`, `s32 cct`, `u16 r`, `u16 g`, `u16 b`, `u16 w`, `u16 a_gain`, `u16 a_time`, `u8 brightness` in `ssp.h`), followed by `get_timestamp()` (`8` bytes in `ssp_data.c`) = **`29` bytes**.
+- **`in-tree` (`drivers/iio/common/ssp_sensors/ssp_bcm477x_iio.c:459-474`)**: `case SSP_SENSOR_LIGHT:` expects `29` bytes (`lux` `u32 LE` at `idx+0`, `r/g/b/c` `u16 LE` at `idx+8/10/12/14`).
+- **Live `/dev/ttyBCM` tap (`measured`)**: issuing `SSP_MSG_BYPASS_SENSOR_ADD` (`0xa1`, `type=9`, `delay=50 ms`) yielded `SSP_INST_BYPASS_DATA` (`0x37 0x09` + 29 bytes) immediately followed by `SSP_INST_DEBUG_DATA` (`0x03`) ASCII hub diagnostics in the same frame:
+  - **Dark panel (`brightness=0` / dark desk)**:
+    - Hex (`0x37 0x09` + 29 B): `37 09 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 0c 08 00 00 00 00 00 00 00 00 00` (`lux=0 cct=0 r=0 g=0 b=0 w=0 a_gain=2048 a_time=2060 br=0 ts=0`).
+    - Hub debug text (`0x03`): `#>r=0 g=0 b=0 c=0 itime=2060 again=2048 lux=0 0 copr_lux=0 ready=1 report 1 algomode 2, AC -1, pers 1, algo_ready 1` / `#>brightness  = 0` / `$$ In Light current brightness set 0`.
+  - **Fullscreen white `#ffffff` GTK4 window at `s10-panel/brightness=255`**:
+    - Hex (`0x37 0x09` + 29 B): `37 09 15 01 00 00 00 00 00 00 63 01 57 00 85 01 5f 00 00 04 0c 08 00 00 00 00 00 00 00 00 00` (`lux=277 cct=0 r=355 g=87 b=389 w=95 a_gain=1024 a_time=2060 br=0 ts=0`).
+    - Hub debug text (`0x03`): `#>r=355 g=87 b=389 c=95 itime=2060 again=1024 lux=277 0 copr_lux=0 ready=1 report 1 algomode 2, AC -1, pers 1, algo_ready 1`.
+  - Every decoded channel in `bcm477x_iio_decode_bypass()` matches the hub firmware's own `0x03` diagnostic printout bit-for-bit.
+
+### 4.2 Root Cause of Bench `0 lux` & Stimulus Verification (`measured`)
+
+- **Why bench reads showed `0`**:
+  - On `beyond2lte`, `ams TMD4910` / `TCS3407` sits **under the front AMOLED panel** (`s6e3ha9`), whereas `max86915` (`iio:device1`, which drives internal LEDs) and `white:torch` are on the rear (`white:torch=10` leaves `iio:device14` at `0`).
+  - With `DSI-1` blanked (`bl_power=4`) or displaying the dark `deck` shell (`prefer-dark`) at `brightness=27` in a dark room, essentially zero photons reach the under-display photodiode (`r=0 g=0 b=0 c=0 lux=0`; setting `brightness=255` on the dark shell raises it only to `illum=3 r=5 g=1 b=16 c=6`).
+  - Note: mainline does not transmit Android's `MSG2SSP_PANEL_INFORMATION` (`0x91`) / `MSG2SSP_AP_SET_LIGHT_COEF` (`0x49`) updates (`LineageOS` `ssp_dev.c:758-875`), so the hub logs `brightness = 0` and `copr_lux=0` in `algomode 2`.
+- **Runtime `lhd` config & binder startup**:
+  - Diffing `/run/s10-sensorhub/lhd.conf` against `/opt/android-root/vendor/lhd.conf` confirms all functional options match (`LheSensorIpc=true`, `LhePinMux=P17=M1`, `LheClockMHz=100`, `LheAutoBaudDelayMS=10`, `LheMaxMcuResetTries=3`, `Log=JAVA`, `LheFailSafe=LOG`, `SkipSensorWakeLock=true`, `LoggerWakeLockEnable=false`); only mainline sysfs/run paths differ (`GpioNPowerPath=/sys/bus/spi/devices/spi17.0/mcu_req`, `GpioNStdbyPath=/sys/bus/spi/devices/spi17.0/gps_pwr_en`, `LogDirectory=/run/s10-sensorhub/log`, `NvStorageDir=/run/s10-sensorhub/nv/`).
+  - The 4 `binder: ... cannot find target node / transaction call to 0:0 failed ... -22` `dmesg` lines occur once per `lhd`/`gpsd` startup when probing for Android `hwservicemanager` before falling back to `/dev/bbd_sensor`.
+- **Repeatable white-screen stimulus (`DSI-1` `#ffffff` fullscreen GTK4 window) on `iio:device14` (`ssp-bcm477x-als`) + `net.hadess.SensorProxy`**:
+  - Initial `brightness=255` (`1.5 s` settle): `in_illuminance_input=276`, `red=355`, `green=86`, `blue=397`, `clear=96`, `net.hadess.SensorProxy LightLevel` = `d 276`.
+  - Brightness sweep (`brightness = 27 -> 128 -> 255 -> 27`, `0.3 s` settle after trigger read):
+    - `27`: `lux=0 r=0 g=0 b=0 c=0 SensorProxy=d 0`
+    - `128`: `lux=90 r=115 g=28 b=123 c=30 SensorProxy=d 90`
+    - `255`: `lux=108 r=185 g=44 b=414 c=100 SensorProxy=d 86`
+    - `27`: `lux=0 r=0 g=0 b=116 c=28 SensorProxy=d 0` (single-channel sysfs reads can span a 50 ms bypass update during decay)
+- **Host unit tests**: `make -C tools/s10-gnss check` passed (`30/30` tests + `sh -n`).
