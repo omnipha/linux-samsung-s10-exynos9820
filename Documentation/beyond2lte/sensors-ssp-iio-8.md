@@ -121,3 +121,43 @@ Investigated on `2026-12-15` on `mb007` (`7.3.8-g688f5a7911cc`, `boot_id=629bb71
     - `255`: `lux=108 r=185 g=44 b=414 c=100 SensorProxy=d 86`
     - `27`: `lux=0 r=0 g=0 b=116 c=28 SensorProxy=d 0` (single-channel sysfs reads can span a 50 ms bypass update during decay)
 - **Host unit tests**: `make -C tools/s10-gnss check` passed (`30/30` tests + `sh -n`).
+
+---
+
+## 5. Panel Brightness Forwarding via `MSG2SSP_PANEL_INFORMATION` (`0x91`) (`7.3.8-gfdce6c2d6217`, `#461`)
+
+Verified on `2026-12-15` on `mb007` running `7.3.8-gfdce6c2d6217` (`feat/ssp-panel-brightness-461` @ `fdce6c2d62174`, `boot_id=ea04fd14-2d0f-40e7-852f-46e8a021cd87`).
+
+### 5.1 Driver & Module Boundary (`in-tree`)
+
+- **Why a narrow notifier in `exynos9820-decon` (`=y`)**: `CONFIG_DRM_EXYNOS9820_DECON=y` is built-in whereas `CONFIG_IIO_SSP_BCM477X=m` is a loadable module (`ssp_bcm477x.ko`). Exporting a blocking notifier from `exynos9820-decon` (`include/drm/exynos9820_decon.h` guarded with `IS_REACHABLE(CONFIG_DRM_EXYNOS9820_DECON)`) pushes panel brightness changes to `ssp_bcm477x` with zero polling and no built-in-to-module symbol dependency.
+- **`drivers/gpu/drm/tiny/exynos9820-decon.c`**: exports `s10_panel_backlight_register_notifier()` / `s10_panel_backlight_unregister_notifier()` and invokes `blocking_notifier_call_chain(&s10_panel_bl_notifiers, clamp(backlight_get_brightness(bd), 0, 255), bd)` outside `priv->panel_lock` from `s10_panel_backlight_update()` and `s10_decon_probe()` (`backlight_get_brightness(bd)` yields `0` when blanked, `0..255` otherwise).
+- **`drivers/iio/common/ssp_sensors/ssp.h` & `ssp_bcm477x_iio.c`**:
+  - Defines `SSP_MSG2SSP_PANEL_INFORMATION` / `SSP_MSG_PANEL_INFORMATION` (`0x91`) and `struct ssp_panel_info_payload { __le32 brightness; __le32 aor_ratio; }` (`aor_ratio = 255`).
+  - `bcm477x_iio_panel_notify()` records `panel_pending_brightness` atomically and schedules `panel_work` on the ordered `iio->wq` when `init_done && esw_up`, avoiding blocking inside `backlight ops_lock`.
+  - `bcm477x_iio_init_work_fn()` reads the current `BACKLIGHT_RAW` device via `backlight_device_get_by_type(BACKLIGHT_RAW)` (guarded with `IS_REACHABLE(CONFIG_BACKLIGHT_CLASS_DEVICE)`) after `ESW:READY` so boot and hub resets resync without waiting for a sysfs write.
+
+### 5.2 Live `/dev/ttyBCM` Wire & `0x03` Hub Log Verification (`measured`)
+
+Captured via `kprobe_events` on `bcm477x_iio_send_ssp`, `bcm477x_ssi_tx_chunk_locked`, and `bcm477x_rx_deliver` with `org.gnome.settings-daemon.plugins.power ambient-enabled` temporarily `false` (restored to `true` after capture):
+
+- **`/dev/ttyBCM` TX frames (`SSP_AP2HUB_WRITE` `0x91`, `length=8`, RPC `0x20`)**:
+  - `brightness=128`: header `09 00 91 08 00 01 00 00 00 00 00`, payload `08 00 80 00 00 00 ff 00 00 00` (`brightness=128`, `aor_ratio=255` LE).
+  - `brightness=255`: header `09 00 91 08 00 01 00 00 00 00 00`, payload `08 00 ff 00 00 00 ff 00 00 00` (`brightness=255`, `aor_ratio=255` LE).
+  - `brightness=27`: header `09 00 91 08 00 01 00 00 00 00 00`, payload `08 00 1b 00 00 00 ff 00 00 00` (`brightness=27`, `aor_ratio=255` LE).
+- **Hub `0x03` debug output & `0x37 0x09` `br` byte (`+20`)**:
+  - `brightness=27`: `SSP_Beyond AOR = 255, Luminance = 27` / `#>Brightness value 0 AOR 255 set_copr_mode 0 278` / `#>brightness  = 0 `, `0x37 0x09` `br=0`.
+  - `brightness=128`: `SSP_Beyond AOR = 255, Luminance = 128` / `#>Brightness value 1 AOR 255 set_copr_mode 0 0` / `#>brightness  = 1 `, `0x37 0x09` `br=1`.
+  - `brightness=255`: `SSP_Beyond AOR = 255, Luminance = 255` / `#>Brightness value 2 AOR 255 set_copr_mode 0 0` / `#>brightness  = 2 `, `0x37 0x09` `br=2`.
+  - Fresh `SSP_MSG_BYPASS_SENSOR_ADD` (`type=9`) at `brightness=255`: `#>brightness  = 2 ` and `$$ In Light current brightness set 2`.
+  - `copr_lux` (`measured`): remains `copr_lux=0` in `#>r=355 g=87 b=389 c=96 itime=2060 again=1024 lux=277 2 copr_lux=0 ready=1 report 1 algomode 2, AC -1, pers 1, algo_ready 1` (`set_copr_mode 0 ...`, as `0x49` `MSG2SSP_AP_SET_LIGHT_COEF` and panel COPR telemetry are not transmitted).
+
+### 5.3 Under-Display ALS & `SensorProxy` Sweep (`measured`)
+
+- **Dark shell (`s10-panel/brightness=27`, `bl_power=0`)**: `in_illuminance_input=0`, `r/g/b/c=0/0/12/4`, `net.hadess.SensorProxy LightLevel=0.0`.
+- **Fullscreen `#ffffff` GTK4 stimulus sweep (`27 -> 128 -> 255 -> 27`, `1.5–2.0 s` settle)**:
+  - `27`: `lux=0`, `r/g/b/c=0/0/12/4`, `SensorProxy=0.0`
+  - `128`: `lux=89`, `r/g/b/c=119/30/404/99`, `SensorProxy=90.0`
+  - `255`: `lux=278`, `r/g/b/c=354/87/388/95`, `SensorProxy=278.0` (fresh sensor-add at `255`: `lux=277`, `r/g/b/c=355/87/389/96`)
+  - `27` (restored & post-close): `lux=0`, `r/g/b/c=0/0/0/0`, `SensorProxy=0.0`
+- **Closed-loop note**: with `gsd-power` `ambient-enabled=true` active during an unpaused run, the white-screen stimulus (`89–144 lux`) drove `s10-panel/brightness` up automatically (`124 -> 141`), confirming end-to-end `SensorProxy -> gsd-power -> exynos9820-decon -> 0x91` propagation.

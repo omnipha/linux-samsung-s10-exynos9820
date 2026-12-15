@@ -9,6 +9,8 @@
  * auto-disable timeout so the hub does not stream continuously when unused.
  */
 
+#include <linux/atomic.h>
+#include <linux/backlight.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -17,12 +19,15 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
+
+#include <drm/exynos9820_decon.h>
 
 #include "ssp_bcm477x_iio.h"
 
@@ -36,8 +41,11 @@
 #define SSP_MSG_SENSOR_SCANNING			0xf4
 #define SSP_MSG_STATUS_WAKEUP			0xd1
 #define SSP_MSG_STATUS_RESUME			0xd3
+#define SSP_MSG_PANEL_INFORMATION		0x91
 #define SSP_MSG_BYPASS_SENSOR_ADD		0xa1
 #define SSP_MSG_BYPASS_SENSOR_RM		0xa2
+
+#define SSP_PANEL_DEFAULT_AOR_RATIO		255
 
 #define SSP_INST_DEBUG_DATA			0x03
 #define SSP_INST_BYPASS_DATA			0x37
@@ -85,6 +93,11 @@ struct ssp_rm_sensor_payload {
 	__le32 delay_ms;
 } __packed;
 
+struct ssp_panel_info_payload {
+	__le32 brightness;
+	__le32 aor_ratio;
+} __packed;
+
 struct bcm477x_iio_sensor_state {
 	struct bcm477x_ssp_iio *parent;
 	struct iio_dev *indio_dev;
@@ -109,6 +122,10 @@ struct bcm477x_ssp_iio {
 	struct workqueue_struct *wq;
 	struct work_struct init_work;
 	struct work_struct down_work;
+	struct work_struct panel_work;
+	struct notifier_block panel_nb;
+	atomic_t panel_pending_brightness;
+	int panel_sent_brightness;
 
 	struct mutex reg_lock;	/* protects registration lifecycle */
 	struct mutex cmd_lock;	/* serializes in-flight SSP commands */
@@ -125,6 +142,7 @@ struct bcm477x_ssp_iio {
 	bool read_ok;
 
 	bool esw_up;
+	bool init_done;
 	bool registered;
 	bool destroying;
 
@@ -874,6 +892,70 @@ static void bcm477x_iio_unregister_all(struct bcm477x_ssp_iio *iio)
 	mutex_unlock(&iio->reg_lock);
 }
 
+static int bcm477x_iio_read_raw_backlight(void)
+{
+#if IS_REACHABLE(CONFIG_BACKLIGHT_CLASS_DEVICE)
+	struct backlight_device *bd = backlight_device_get_by_type(BACKLIGHT_RAW);
+
+	if (bd)
+		return clamp(backlight_get_brightness(bd), 0, 255);
+#endif
+	return -ENODEV;
+}
+
+static int bcm477x_iio_send_panel_info(struct bcm477x_ssp_iio *iio,
+				       int brightness)
+{
+	struct ssp_panel_info_payload pl = {
+		.brightness = cpu_to_le32(clamp(brightness, 0, 255)),
+		.aor_ratio = cpu_to_le32(SSP_PANEL_DEFAULT_AOR_RATIO),
+	};
+
+	static_assert(sizeof(pl) == 8);
+	return bcm477x_ssp_write_cmd(iio, SSP_MSG_PANEL_INFORMATION,
+				     (const u8 *)&pl, sizeof(pl));
+}
+
+static void bcm477x_iio_panel_work_fn(struct work_struct *work)
+{
+	struct bcm477x_ssp_iio *iio =
+		container_of(work, struct bcm477x_ssp_iio, panel_work);
+	int brightness, ret;
+
+	if (!READ_ONCE(iio->init_done) || !READ_ONCE(iio->esw_up) ||
+	    READ_ONCE(iio->destroying))
+		return;
+
+	brightness = atomic_read(&iio->panel_pending_brightness);
+	if (brightness < 0 || brightness == iio->panel_sent_brightness)
+		return;
+
+	ret = bcm477x_iio_send_panel_info(iio, brightness);
+	if (!ret)
+		iio->panel_sent_brightness = brightness;
+	else
+		dev_dbg(iio->dev,
+			"SSP PANEL_INFORMATION (%d) failed: %d\n",
+			brightness, ret);
+}
+
+static int bcm477x_iio_panel_notify(struct notifier_block *nb,
+				    unsigned long val, void *data)
+{
+	struct bcm477x_ssp_iio *iio =
+		container_of(nb, struct bcm477x_ssp_iio, panel_nb);
+	int brightness = clamp_t(int, val, 0, 255);
+
+	if (READ_ONCE(iio->destroying))
+		return NOTIFY_DONE;
+
+	atomic_set(&iio->panel_pending_brightness, brightness);
+	if (READ_ONCE(iio->init_done) && READ_ONCE(iio->esw_up))
+		queue_work(iio->wq, &iio->panel_work);
+
+	return NOTIFY_OK;
+}
+
 static void bcm477x_iio_init_work_fn(struct work_struct *work)
 {
 	struct bcm477x_ssp_iio *iio =
@@ -881,7 +963,7 @@ static void bcm477x_iio_init_work_fn(struct work_struct *work)
 	__le32 fw_le;
 	__le64 scan_le;
 	u8 whoami = 0;
-	int i, ret;
+	int i, init_bl, ret;
 
 	/* Allow lhd to finish ESW:READY startup before queuing RPC 0x20 */
 	msleep(350);
@@ -962,6 +1044,17 @@ static void bcm477x_iio_init_work_fn(struct work_struct *work)
 	dev_info(iio->dev,
 		 "SSP IIO bridge ready (whoami=0x%02x fw=%u scanning=0x%016llx)\n",
 		 iio->whoami, iio->fw_rev, iio->scanning_mask);
+
+	if (!READ_ONCE(iio->esw_up) || READ_ONCE(iio->destroying))
+		return;
+
+	iio->panel_sent_brightness = -1;
+	init_bl = bcm477x_iio_read_raw_backlight();
+	if (init_bl >= 0)
+		atomic_cmpxchg(&iio->panel_pending_brightness, -1, init_bl);
+	WRITE_ONCE(iio->init_done, true);
+	if (atomic_read(&iio->panel_pending_brightness) >= 0)
+		queue_work(iio->wq, &iio->panel_work);
 }
 
 static void bcm477x_iio_down_work_fn(struct work_struct *work)
@@ -986,6 +1079,7 @@ void bcm477x_iio_on_esw_ready(struct bcm477x_ssp_iio *iio)
 	iio->pending_read_want = 0;
 	spin_unlock_irqrestore(&iio->lock, flags);
 
+	WRITE_ONCE(iio->init_done, false);
 	WRITE_ONCE(iio->esw_up, true);
 	queue_work(iio->wq, &iio->init_work);
 }
@@ -997,6 +1091,7 @@ void bcm477x_iio_on_esw_down(struct bcm477x_ssp_iio *iio)
 	if (!iio)
 		return;
 
+	WRITE_ONCE(iio->init_done, false);
 	WRITE_ONCE(iio->esw_up, false);
 	complete_all(&iio->cmd_done);
 	for (i = 0; i < SLOT_COUNT; i++)
@@ -1040,6 +1135,10 @@ struct bcm477x_ssp_iio *bcm477x_iio_create(struct device *dev,
 
 	INIT_WORK(&iio->init_work, bcm477x_iio_init_work_fn);
 	INIT_WORK(&iio->down_work, bcm477x_iio_down_work_fn);
+	INIT_WORK(&iio->panel_work, bcm477x_iio_panel_work_fn);
+	atomic_set(&iio->panel_pending_brightness, -1);
+	iio->panel_sent_brightness = -1;
+	iio->panel_nb.notifier_call = bcm477x_iio_panel_notify;
 
 	for (i = 0; i < SLOT_COUNT; i++) {
 		struct bcm477x_iio_sensor_state *st = &iio->sensors[i];
@@ -1050,6 +1149,8 @@ struct bcm477x_ssp_iio *bcm477x_iio_create(struct device *dev,
 		init_waitqueue_head(&st->wait);
 		INIT_DELAYED_WORK(&st->idle_work, bcm477x_iio_idle_work_fn);
 	}
+
+	s10_panel_backlight_register_notifier(&iio->panel_nb);
 
 	return iio;
 }
@@ -1062,13 +1163,16 @@ void bcm477x_iio_destroy(struct bcm477x_ssp_iio *iio)
 		return;
 
 	WRITE_ONCE(iio->destroying, true);
+	WRITE_ONCE(iio->init_done, false);
 	WRITE_ONCE(iio->esw_up, false);
+	s10_panel_backlight_unregister_notifier(&iio->panel_nb);
 	complete_all(&iio->cmd_done);
 	for (i = 0; i < SLOT_COUNT; i++)
 		wake_up_interruptible_all(&iio->sensors[i].wait);
 
 	cancel_work_sync(&iio->init_work);
 	cancel_work_sync(&iio->down_work);
+	cancel_work_sync(&iio->panel_work);
 	bcm477x_iio_unregister_all(iio);
 	destroy_workqueue(iio->wq);
 	kfree(iio);
