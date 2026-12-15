@@ -78,7 +78,7 @@
 | ✅ | Gyroscope | Auto-calibrates to `< 0.02 °/s` rest bias and `<= 0.0011 °/s/min` drift ([sensors-rest-drift-435.md](sensors-rest-drift-435.md)) | None |
 | ✅ | Compass | Reads 3-axis magnetic field samples on mainline ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | None |
 | ✅ | Barometer | Reads `103.27 kPa` air pressure and `30.8 °C` on mainline ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | None |
-| 🟡 | Light | Reads `43–50 lux` indoors and `0–277 lux` under display sweep (`SensorProxy` synced) ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | [Dark/light cover test (#422)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/422) |
+| 🟡 | Light | Reads `43–50 lux` indoors and `0–278 lux` under display sweep (`SensorProxy` + `0x91` brightness synced) ([sensors-ssp-iio-8.md](sensors-ssp-iio-8.md)) | [Dark/light cover test (#422)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/422) |
 | 🟡 | Proximity | Reports near/far and body grip sensors at idle ([sar-sx9330-253.md](sar-sx9330-253.md)) | [Physical near/far test (#422)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/422) |
 | ✅ | Heart-rate | Optical 4-channel sensor streams at `99 Hz` on mainline ([hrm-max86915-250.md](hrm-max86915-250.md)) | None |
 | ✅ | Temperature | `6` board thermistors track `28.5–72.7 °C` across `10-min` load ([thermal-load-425.md](thermal-load-425.md)) | None |
