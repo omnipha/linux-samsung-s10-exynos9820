@@ -117,7 +117,12 @@ static bool
 has_mismatched_cache_type(const struct arm64_cpu_capabilities *entry,
 			  int scope)
 {
-	u64 mask = arm64_ftr_reg_ctrel0.strict_mask;
+	/*
+	 * Keep CTR_EL0.IDC mismatch detection active even when IDC is
+	 * relaxed in strict_mask for sanity checks, so CTR_EL0 remains
+	 * trapped on cores that report IDC=1.
+	 */
+	u64 mask = arm64_ftr_reg_ctrel0.strict_mask | CTR_EL0_IDC_MASK;
 	u64 sys = arm64_ftr_reg_ctrel0.sys_val & mask;
 	u64 ctr_raw, ctr_real;
 
@@ -172,7 +177,7 @@ need_arm_si_l1_workaround_4311569(const struct arm64_cpu_capabilities *entry, in
 static void
 cpu_enable_trap_ctr_access(const struct arm64_cpu_capabilities *cap)
 {
-	u64 mask = arm64_ftr_reg_ctrel0.strict_mask;
+	u64 mask = arm64_ftr_reg_ctrel0.strict_mask | CTR_EL0_IDC_MASK;
 	bool enable_uct_trap = false;
 
 	/* Trap CTR_EL0 access on this CPU, only if it has a mismatch */
