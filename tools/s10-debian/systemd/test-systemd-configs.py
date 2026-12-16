@@ -39,6 +39,7 @@ class TestBeyond2lteSystemdConfigs(unittest.TestCase):
         self.assertIn("ConditionUser=!user", text)
         self.assertIn("Requires=dbus.service", text)
         self.assertIn("After=dbus.service pipewire.service", text)
+        self.assertIn("Environment=WIREPLUMBER_DEBUG=2,pw.core:1", text)
 
         match = re.search(
             r"^ExecStartPre=/bin/sh -c '(.+)'$", text, flags=re.MULTILINE
@@ -55,6 +56,28 @@ class TestBeyond2lteSystemdConfigs(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_ssh_agent_exit_status_dropin(self) -> None:
+        text = (ROOT / "10-beyond2lte-ssh-agent-exit.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("SuccessExitStatus=2", text)
+
+    def test_nm_dispatcher_persist_and_ordering_dropins(self) -> None:
+        persist = (ROOT / "10-beyond2lte-nm-dispatcher-persist.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("After=dbus.service", persist)
+        self.assertIn("BindsTo=dbus.service", persist)
+        self.assertIn("Before=NetworkManager.service", persist)
+        self.assertIn("ExecStart=\n", persist)
+        self.assertIn("ExecStart=/usr/libexec/nm-dispatcher --persist", persist)
+
+        nm = (ROOT / "10-beyond2lte-nm-dispatcher.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Wants=NetworkManager-dispatcher.service", nm)
+        self.assertIn("After=NetworkManager-dispatcher.service", nm)
 
 
 if __name__ == "__main__":
