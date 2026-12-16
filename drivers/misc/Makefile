@@ -71,3 +71,5 @@ obj-y				+= keba/
 obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
+obj-$(CONFIG_S10_CP_BOOT)	+= s10-cp-boot.o
+obj-$(CONFIG_S10_MODEM_TTY)	+= s10-modem-tty.o

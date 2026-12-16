@@ -8,6 +8,7 @@ Before=s10modemd.service shutdown.target
 Conflicts=shutdown.target
 ConditionPathExistsGlob=|/lib/modules/%v/s10-cp-boot.ko*
 ConditionPathExistsGlob=|/lib/modules/%v/extra/s10-cp-boot.ko*
+ConditionPathExistsGlob=|/lib/modules/%v/kernel/drivers/misc/s10-cp-boot.ko*
 
 [Service]
 Type=oneshot

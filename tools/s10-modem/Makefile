@@ -15,12 +15,10 @@ LOG_DIR ?= /var/log/s10-modem
 all: test
 
 modules:
-	KBUILD_MODPOST_WARN=1 $(MAKE) -C $(KDIR) M=$(CURDIR)/boot modules
-	KBUILD_MODPOST_WARN=1 $(MAKE) -C $(KDIR) M=$(CURDIR)/tty modules
+	$(MAKE) -C $(KDIR) ARCH=arm64 LLVM=1 drivers/misc/s10-cp-boot.ko drivers/misc/s10-modem-tty.ko
 
 clean:
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/boot clean
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/tty clean
+	rm -f boot/*.o boot/*.ko boot/*.mod* tty/*.o tty/*.ko tty/*.mod*
 
 test:
 	python3 test-daemon.py

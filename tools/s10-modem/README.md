@@ -2,7 +2,7 @@
 
 # Samsung Galaxy S10 Shannon Modem (S5000AP) Integration
 
-Userspace modem scaffolding, out-of-tree CP boot/TTY helper modules, and ModemManager integration for the Exynos 9820 modem (Shannon S5000AP).
+Userspace modem scaffolding, in-tree CP boot/TTY helper modules (`drivers/misc/s10-cp-boot.c`, `drivers/misc/s10-modem-tty.c`), and ModemManager integration for the Exynos 9820 modem (Shannon S5000AP).
 
 Adapted from [butztill/s10-linux](https://github.com/butztill/s10-linux/tree/d8135b2465b3a9f1c0e7f1f6be71451ad185b303) at commit `d8135b2465b3a9f1c0e7f1f6be71451ad185b303` (SM-G973F, `beyond1lte`). Retains SPDX identifiers and upstream attribution.
 
@@ -14,11 +14,11 @@ Adapted from [butztill/s10-linux](https://github.com/butztill/s10-linux/tree/d81
 
 ## Architecture & Components
 
-1. **Stage-1 CP Boot Helper (`boot/s10-cp-boot.c`)**:
-   - Out-of-tree kernel module exposing debugfs control interface `s10cp/ctl` and shared memory window `s10cp/shm`.
+1. **Stage-1 CP Boot Helper (`drivers/misc/s10-cp-boot.c`, `CONFIG_S10_CP_BOOT`)**:
+   - In-tree kernel module (`s10_cp_boot`) exposing debugfs control interface `s10cp/ctl` and shared memory window `s10cp/shm`.
    - Drives CP power sequence via PMU `0x15863000` (`CP_CONFIGURATION`, `CP_STATUS`, `CP_IN`), mailbox `0x15920000`, and EL3 secure monitor authentication (`SMC_ID 0x82000700`, `SMC_ID_CLK 0x82001011`).
-2. **TTY & Raw-IP Netdev Bridge (`tty/s10-modem-tty.c`)**:
-   - Out-of-tree kernel module registering platform device `s10-modem`.
+2. **TTY & Raw-IP Netdev Bridge (`drivers/misc/s10-modem-tty.c`, `CONFIG_S10_MODEM_TTY`)**:
+   - In-tree kernel module (`s10_modem_tty`) registering platform device `s10-modem`.
    - Creates `/dev/ttyCP0` and `/dev/ttyCP1` (sysfs ttys for ModemManager) bridged to misc devices `/dev/s10modem-at0` and `/dev/s10modem-at1`.
    - Creates `rmnet0` raw-IP netdevice (`ARPHRD_RAWIP`, `IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST`) bridged to `/dev/s10modem-net0`.
 3. **Userspace Modem Daemon (`s10modemd.py`, `ipc.py`, `s10cp.py`, `rfsd.py`)**:
