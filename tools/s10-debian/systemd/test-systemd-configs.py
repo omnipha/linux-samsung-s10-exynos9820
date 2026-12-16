@@ -79,6 +79,39 @@ class TestBeyond2lteSystemdConfigs(unittest.TestCase):
         self.assertIn("Wants=NetworkManager-dispatcher.service", nm)
         self.assertIn("After=NetworkManager-dispatcher.service", nm)
 
+    def test_keyring_dbus_services_bind_systemd_unit(self) -> None:
+        for filename, bus_name in (
+            ("org.freedesktop.secrets.service", "org.freedesktop.secrets"),
+            ("org.gnome.keyring.service", "org.gnome.keyring"),
+        ):
+            cfg = configparser.ConfigParser()
+            cfg.read(ROOT / filename, encoding="utf-8")
+            self.assertEqual(cfg.get("D-BUS Service", "Name"), bus_name)
+            self.assertEqual(
+                cfg.get("D-BUS Service", "SystemdService"),
+                "gnome-keyring-daemon.service",
+            )
+
+    def test_geoclue_and_bluetooth_shutdown_order_dropins(self) -> None:
+        for filename in (
+            "10-beyond2lte-geoclue-shutdown.conf",
+            "10-beyond2lte-bluetooth-shutdown.conf",
+        ):
+            text = (ROOT / filename).read_text(encoding="utf-8")
+            self.assertIn("Before=user@1000.service", text)
+
+    def test_kiosk_session_masks_gnome_software_autostart(self) -> None:
+        session_script = ROOT.parent / "kiosk-session" / "omnipha-ui-session"
+        text = session_script.read_text(encoding="utf-8")
+        self.assertIn("mask_xdg_autostart org.gnome.Software.desktop", text)
+        proc = subprocess.run(
+            ["sh", "-n", str(session_script)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

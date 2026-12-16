@@ -28,6 +28,10 @@ mask_xdg_autostart() {
 
 # Mask redundant XDG autostart entries when systemd user services already manage them,
 # avoiding duplicate daemon launches that exit immediately and fail transient systemd scopes.
+# Also mask GNOME Software background autostart (Debian trixie has 0 curated/recent apps and
+# app filtering disabled, causing boot/shutdown warnings while manual launch still works via
+# desktop entry and D-Bus activation, #503).
+mask_xdg_autostart org.gnome.Software.desktop
 if command -v systemctl >/dev/null 2>&1; then
     if systemctl --user is-enabled gnome-keyring-daemon.service >/dev/null 2>&1; then
         mask_xdg_autostart gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop
