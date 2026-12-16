@@ -27,7 +27,7 @@ Adapted from [butztill/s10-linux](https://github.com/butztill/s10-linux/tree/d81
    - Handles CP remote file system (RFS) requests (`rfsd.py`).
 4. **ModemManager Plugin (`mm-plugin-s10.c`, `s10-ip-config.h`)**:
    - Custom ModemManager plugin compatible with ModemManager `1.24.x` (Debian trixie `1.24.0`) and `1.25.x` (`1.25.95` on postmarketOS).
-   - Implements raw-IP bearer setup on `rmnet0` and parses IP configuration from `+S10IPCFG:`.
+   - Implements raw-IP bearer setup on `rmnet0`, parses IP configuration from `+S10IPCFG:`, and implements `MMIfaceModemFirmware` (`PLATFORM\S10-MODEM` `device-ids`) so `platform` physdevs avoid generic USB/PCI fallback warnings.
 5. **Udev Rules (`78-s10-modem.rules`)**:
    - Tags `/dev/ttyCP0` as primary AT port and `rmnet0` as raw-IP data port for ModemManager.
    - Ignores unserved secondary AT channel `/dev/ttyCP1`.

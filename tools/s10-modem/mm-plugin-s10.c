@@ -10,6 +10,7 @@
 #include "mm-broadband-modem.h"
 #include "mm-broadband-bearer.h"
 #include "mm-iface-modem.h"
+#include "mm-iface-modem-firmware.h"
 #include "mm-base-modem-at.h"
 #if defined(__has_include)
 #if __has_include("mm-bind.h")
@@ -169,8 +170,10 @@ static void s10_bearer_class_init(S10BearerClass *klass) {
 typedef struct { MMBroadbandModem parent; } S10Modem;
 typedef struct { MMBroadbandModemClass parent; } S10ModemClass;
 static void modem_iface_init(MMIfaceModemInterface *iface);
+static void iface_modem_firmware_init(MMIfaceModemFirmwareInterface *iface);
 G_DEFINE_TYPE_EXTENDED(S10Modem, s10_modem, MM_TYPE_BROADBAND_MODEM, 0,
-                      G_IMPLEMENT_INTERFACE(MM_TYPE_IFACE_MODEM, modem_iface_init))
+                      G_IMPLEMENT_INTERFACE(MM_TYPE_IFACE_MODEM, modem_iface_init)
+                      G_IMPLEMENT_INTERFACE(MM_TYPE_IFACE_MODEM_FIRMWARE, iface_modem_firmware_init))
 static void bearer_created(GObject *source, GAsyncResult *res, GTask *task) {
     GError *error = NULL;
     MMBaseBearer *b = mm_broadband_bearer_new_finish(res, &error);
@@ -195,6 +198,49 @@ static MMBaseBearer *create_bearer_finish(MMIfaceModem *self, GAsyncResult *res,
 static void modem_iface_init(MMIfaceModemInterface *iface) {
     iface->create_bearer = create_bearer;
     iface->create_bearer_finish = create_bearer_finish;
+}
+static MMFirmwareUpdateSettings *
+firmware_load_update_settings_finish(MMIfaceModemFirmware *self,
+                                     GAsyncResult *res,
+                                     GError **error) {
+    return g_task_propagate_pointer(G_TASK(res), error);
+}
+static void
+firmware_load_update_settings(MMIfaceModemFirmware *self,
+                              GAsyncReadyCallback callback,
+                              gpointer user_data) {
+    GTask *task = g_task_new(self, NULL, callback, user_data);
+    MMFirmwareUpdateSettings *settings =
+        mm_firmware_update_settings_new(MM_MODEM_FIRMWARE_UPDATE_METHOD_NONE);
+    MMPort *primary = MM_PORT(mm_base_modem_peek_port_primary(MM_BASE_MODEM(self)));
+    const gchar *subsys = NULL;
+    const gchar *uid = NULL;
+    g_autofree gchar *subsys_up = NULL;
+    g_autofree gchar *uid_up = NULL;
+    g_autofree gchar *dev_id = NULL;
+    const gchar *ids[2] = { NULL, NULL };
+
+    /* MMBroadbandModem's default fallback rejects "platform" physdevs; provide
+     * an explicit platform device ID from the udev-tagged physdev UID. */
+    if (primary) {
+        MMKernelDevice *kd = mm_port_peek_kernel_device(primary);
+        if (kd) {
+            subsys = mm_kernel_device_get_physdev_subsystem(kd);
+            uid = mm_kernel_device_get_physdev_uid(kd);
+        }
+    }
+    subsys_up = g_ascii_strup((subsys && *subsys) ? subsys : "platform", -1);
+    uid_up = g_ascii_strup((uid && *uid) ? uid : "s10-modem", -1);
+    dev_id = g_strdup_printf("%s\\%s", subsys_up, uid_up);
+    ids[0] = dev_id;
+    mm_firmware_update_settings_set_device_ids(settings, ids);
+
+    g_task_return_pointer(task, settings, g_object_unref);
+    g_object_unref(task);
+}
+static void iface_modem_firmware_init(MMIfaceModemFirmwareInterface *iface) {
+    iface->load_update_settings = firmware_load_update_settings;
+    iface->load_update_settings_finish = firmware_load_update_settings_finish;
 }
 static void s10_modem_init(S10Modem *self) {}
 static void s10_modem_class_init(S10ModemClass *klass) {}
