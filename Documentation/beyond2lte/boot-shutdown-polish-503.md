@@ -163,8 +163,13 @@ LoaderEntryOneShot                absent
 
 ## 5. Not measured / out of scope
 
-- **No audio output was tested.** `@DEFAULT_AUDIO_SINK@` stays at
-  `Volume: 0.59 [MUTED]`.
+- **No audio output, outdoor GNSS fix, or multi-hour soak was tested.**
+  `@DEFAULT_AUDIO_SINK@` stays at `Volume: 0.59 [MUTED]`.
+- `1` `geoclue` `Avahi client failure: Daemon connection failed` line per
+  shutdown (`af0baedc` `20:18:40Z`, `6dbbd529` `20:29:29Z`) remained because
+  `avahi-daemon.service` stopped before `geoclue.service`; that is a separate
+  mechanism from `#503`'s D-Bus `Refusing activation` error and is tracked in
+  [omnipha/linux-samsung-s10-exynos9820#505](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/505).
 - Interactive manual launch of `gnome-software` from the app grid was not
   re-tested in this session; only the removal of its background XDG autostart
   launcher (`~/.config/autostart/org.gnome.Software.desktop` `Hidden=true`) and

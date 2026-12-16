@@ -99,6 +99,10 @@ class TestBeyond2lteSystemdConfigs(unittest.TestCase):
         ):
             text = (ROOT / filename).read_text(encoding="utf-8")
             self.assertIn("Before=user@1000.service", text)
+        geoclue_text = (ROOT / "10-beyond2lte-geoclue-shutdown.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("After=avahi-daemon.service", geoclue_text)
 
     def test_kiosk_session_masks_gnome_software_autostart(self) -> None:
         session_script = ROOT.parent / "kiosk-session" / "omnipha-ui-session"
