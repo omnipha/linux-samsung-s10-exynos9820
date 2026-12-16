@@ -10,6 +10,10 @@ Wants=s10-gnss-gpsd.service
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/s10-sensorhub
+ExecStop=/bin/sh -c 'if [ -w /dev/bbd_control ]; then printf "LHD:STOP" > /dev/bbd_control; fi; if [ -n "${MAINPID:-}" ]; then kill -KILL "$MAINPID" 2>/dev/null || true; fi'
+ExecStopPost=/bin/sh -c 'if [ -w /sys/bus/spi/devices/spi17.0/gps_pwr_en ]; then printf "0\n" > /sys/bus/spi/devices/spi17.0/gps_pwr_en; fi'
+KillSignal=SIGKILL
+SuccessExitStatus=SIGKILL
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=5s
