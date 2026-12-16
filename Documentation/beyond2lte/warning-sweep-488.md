@@ -94,6 +94,65 @@ emitted four spurious warning groups:
   and `WAYLAND_DISPLAY=wayland-0 /usr/local/bin/debian-s10-gpu-probe`
   (`8.574 ms`) both report `STATUS=PASS renderer="Mali-G76 (Panfrost)"`.
 
-### 3.2 One-shot and default boot verification
+### 3.2 One-shot boot verification (`debian-s10-test.conf`, `7.3.8-g8a47a7cc39f2`)
 
-_Pending kernel build (`task-102`), one-shot boot, and clean default boot._
+- `boot_id=9522d1f2-902e-43a1-97ce-63330a48846b` (booted `2026-12-16 08:13:14Z`,
+  kernel `7.3.8-g8a47a7cc39f2`, one-shot entry `debian-s10-test.conf`,
+  `LoaderEntryOneShot` consumed cleanly and `LoaderEntryDefault=debian-s10.conf`
+  preserved):
+  - `journalctl -b -2 -p warning | grep -c -E "BlueZ system service is not available|Failed to set GPS refresh rate|unprivileged_userns_clone|G3D pmu_(on|off)"`
+    == `0` (down from `6` lines/boot at baseline).
+  - `journalctl -b -2 -k -g "G3D pmu_" -o json` shows all `3` transitions
+    (`pmu_off entry-ok` `683us`, `pmu_on first-wake` `0us`,
+    `pmu_off post-wake-entry-ok` `300us`) at `PRIORITY=6` (`info`) and `0` at
+    `warn..emerg`.
+  - WirePlumber (`bluez_midi.server`, `api.bluez5.role: server`, `19` A2DP
+    `MediaEndpoint`s registered on `bluetoothd`), GeoClue (`geoclue` +
+    `s10-gnss-geoclue` + `/run/gps-share.sock`, live `Geoclue.Simple.new()`
+    trigger), `debian-s10-gpu-probe` (`wayland-0` `12.166 ms`, default
+    `11.864 ms`, `STATUS=PASS renderer="Mali-G76 (Panfrost)"`),
+    `systemd-analyze` `31.689s`, `systemctl is-system-running == running`, `0`
+    failed units, `journalctl -b -2 -p err..emerg --until "08:45:00"` empty,
+    `s10-bt-health` `healthy`, `mmcli -L` `SM-G975F`, `bbd_control`
+    `esw_ready=1`, and `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
+
+### 3.3 Fresh default boot verification (`debian-s10.conf`, `7.3.8-g8a47a7cc39f2`)
+
+- Promoted `7.3.8-g8a47a7cc39f2` to `/boot/loader/entries/debian-s10.conf`,
+  removed `debian-s10-test.conf` and superseded `7.3.8-gf5f4122be0a6` files,
+  and rebooted into the fresh default entry:
+  - `boot_id=2b985dfe-b7ea-4236-987a-7ba59b80df79` (booted
+    `2026-12-16 08:49:54Z`), `uname -r == 7.3.8-g8a47a7cc39f2`,
+    `LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`,
+    `LoaderEntryOneShot` absent (`/boot/ubootefi.var` md5
+    `c9e9d904eae5f593dbe5621390ccee12`), and exact `3` entries in
+    `/boot/loader/entries/` (`debian-s10.conf`, `pmos-s10-prod-c08cce262.conf`,
+    `safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd`).
+  - `sudo journalctl -b -p warning | grep -c -E "BlueZ system service is not available|Failed to set GPS refresh rate|unprivileged_userns_clone|G3D pmu_(on|off)"`
+    == `0` (down from `6` lines/boot at baseline: `1` WirePlumber BlueZ + `1`
+    GeoClue refresh rate + `1` bubblewrap sysctl + `3` G3D PMU).
+  - `sudo journalctl -k -b -g "G3D pmu_" -o json` shows `3` entries at
+    `PRIORITY=6` (`info`: `entry-ok` `275us`, `first-wake` `0us`,
+    `post-wake-entry-ok` `287us`) and `0` at `warn..emerg`.
+  - BlueZ & WirePlumber: `bluetoothd` `Powered: yes`, `s10-bt-health --json`
+    `healthy` (`exit_code=0`), `19` A2DP `MediaEndpoint`s registered on
+    `bluetoothd`, `pw-dump` (`XDG_RUNTIME_DIR=/run/user/1000`) shows
+    `bluez_midi.server` (`api.bluez5.role: server`, `factory.name: api.bluez5.midi.node`),
+    and `0` BlueZ warnings in `wireplumber`.
+  - GeoClue & GNSS: `geoclue`, `s10-gnss-geoclue`, `s10-sensorhub`, and
+    `s10-gnss-gpsd` all `active`, `/run/gps-share.sock` present, `bbd_control`
+    `esw_ready=1`, and live `Geoclue.Simple.new("sm.puri.Phosh", EXACT)`
+    returned `/org/freedesktop/GeoClue2/Client/3` (`active=True`,
+    `Client connected -> GNSS session started -> Client disconnected -> Stopped GNSS session`,
+    `0` GeoClue warnings or errors).
+  - GPU & display: `EGL_PLATFORM=gbm /usr/local/bin/debian-s10-gpu-probe`
+    (`11.534 ms`), `WAYLAND_DISPLAY=wayland-0` (`8.903 ms`), and default
+    (`10.211 ms`) all report `STATUS=PASS renderer="Mali-G76 (Panfrost)"`;
+    `card1-DSI-1` `connected` (`1440x3040 px, 60.000000 Hz`).
+  - System health: `systemd-analyze` `33.141s`, `systemctl is-system-running == running`,
+    `0` failed units (`system`, `user@1000`, `user@10000`),
+    `debian-s10-boot-health-gate --dry-run --no-reboot` reports
+    `last_result=healthy` (`consecutive_unhealthy=0/5`),
+    `dmesg -l err,crit,alert,emerg` empty, `journalctl -b -p err..emerg --until "09:15:00"`
+    empty, `/sys/fs/pstore/` empty, `mmcli -L` `SM-G975F`, and
+    `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
