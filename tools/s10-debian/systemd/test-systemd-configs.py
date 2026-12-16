@@ -104,6 +104,15 @@ class TestBeyond2lteSystemdConfigs(unittest.TestCase):
         )
         self.assertIn("After=avahi-daemon.service", geoclue_text)
 
+    def test_user_10000_home_mount_and_stop_timeout_dropin(self) -> None:
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "10-beyond2lte-home-mount.conf", encoding="utf-8")
+        self.assertEqual(cfg.get("Unit", "RequiresMountsFor"), "/home/user")
+        timeout = cfg.get("Service", "TimeoutStopSec")
+        match = re.fullmatch(r"(\d+)s", timeout.strip())
+        self.assertIsNotNone(match, timeout)
+        self.assertGreaterEqual(int(match.group(1)), 340)
+
     def test_kiosk_session_masks_gnome_software_autostart(self) -> None:
         session_script = ROOT.parent / "kiosk-session" / "omnipha-ui-session"
         text = session_script.read_text(encoding="utf-8")
