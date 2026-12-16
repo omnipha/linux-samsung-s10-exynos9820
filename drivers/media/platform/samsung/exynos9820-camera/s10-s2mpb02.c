@@ -507,7 +507,7 @@ static int pb02_register_secondary(struct device *dev, struct pb02 *pb02)
 		en_match = desc->enable_val ? desc->enable_val : desc->enable_mask;
 		boot_active = (en_val & desc->enable_mask) == en_match;
 		if (boot_active)
-			dev_warn(dev, "%s already active at boot (%#04x); registering anyway\n",
+			dev_info(dev, "%s already active at boot (%#04x); registering without teardown restore\n",
 				 desc->name, en_val);
 
 		if (desc->vsel_reg != desc->enable_reg) {

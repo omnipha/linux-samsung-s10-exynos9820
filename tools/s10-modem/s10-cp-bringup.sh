@@ -63,7 +63,9 @@ fi
 
 if grep -q '^s10_modem_tty' /proc/modules; then
     echo "--- s10-modem-tty already loaded, skipping SBD init"
+    tty_was_loaded=1
 else
+    tty_was_loaded=0
     echo "--- complete the link: SBD init + TTY bridge"
     for i in 1 2 3 4 5 6 7 8 9 10; do
         $R mbrx 3 >/dev/null 2>&1
@@ -97,8 +99,14 @@ else
     done
 fi
 
-udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
-udevadm trigger --action=add --subsystem-match=net --sysname-match='rmnet0' 2>/dev/null
+# Fresh modprobe/insmod already emits kernel add uevents for ttyCP* and rmnet0;
+# re-triggering --action=add here races with ModemManager task 1 and logs
+# "port context already scheduled". Only re-trigger when re-running against an
+# already-loaded s10_modem_tty module.
+if [ "$tty_was_loaded" -eq 1 ]; then
+    udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
+    udevadm trigger --action=add --subsystem-match=net --sysname-match='rmnet0' 2>/dev/null
+fi
 ls -l /dev/ttyCP* 2>&1
 
 echo "--- modem state"

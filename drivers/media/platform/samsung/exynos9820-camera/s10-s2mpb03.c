@@ -251,8 +251,8 @@ static int pb03_probe(struct i2c_client *client)
 				   pb03_ldos[i] == 4 && pb03->saved[i].value == 0x80) {
 				active_ldo4 = true;
 			} else if (regulators) {
-				dev_warn(&client->dev,
-					 "LDO%u already active at boot (%#x); registering anyway\n",
+				dev_info(&client->dev,
+					 "LDO%u already active at boot (%#x); registering without teardown restore\n",
 					 pb03_ldos[i], pb03->saved[i].value);
 				pb03->saved[i].restore = false;
 			}
