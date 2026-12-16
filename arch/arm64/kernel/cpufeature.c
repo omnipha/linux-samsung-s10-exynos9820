@@ -72,6 +72,7 @@
 #include <linux/types.h>
 #include <linux/minmax.h>
 #include <linux/mm.h>
+#include <linux/of.h>
 #include <linux/cpu.h>
 #include <linux/kasan.h>
 #include <linux/percpu.h>
@@ -1205,6 +1206,42 @@ bool gmid_el1_accessible(const struct cpuinfo_arm64 *info)
 	return mte >= ID_AA64PFR1_EL1_MTE_MTE2;
 }
 
+static void relax_cpu_ftr_reg(u32 sys_id, int field);
+
+/*
+ * Exynos 9820 combines Cortex-A55/A75 cores with Samsung Mongoose M4 cores
+ * (CPU6/CPU7) that differ in benign ID register fields whose sanitised
+ * values already converge safely. Relax only those specific non-security
+ * fields on Exynos 9820 so secondary CPU bring-up does not emit spurious
+ * SANITY CHECK warnings or taint the kernel with TAINT_CPU_OUT_OF_SPEC.
+ *
+ * Note: CTR_EL0.IDC trapping for userspace is preserved independently via
+ * ARM64_MISMATCHED_CACHE_TYPE in cpu_errata.c.
+ */
+static void __init relax_exynos9820_ftr_regs(void)
+{
+	struct arm64_ftr_reg *regp;
+
+	if (!of_machine_is_compatible("samsung,exynos9820"))
+		return;
+
+	relax_cpu_ftr_reg(SYS_CTR_EL0, CTR_EL0_IDC_SHIFT);
+	relax_cpu_ftr_reg(SYS_ID_AA64ISAR1_EL1, ID_AA64ISAR1_EL1_LRCPC_SHIFT);
+	relax_cpu_ftr_reg(SYS_ID_AA64MMFR1_EL1, ID_AA64MMFR1_EL1_HPDS_SHIFT);
+	relax_cpu_ftr_reg(SYS_ID_AA64MMFR1_EL1, ID_AA64MMFR1_EL1_VMIDBits_SHIFT);
+	relax_cpu_ftr_reg(SYS_ID_DFR0_EL1, ID_DFR0_EL1_CopTrc_SHIFT);
+	relax_cpu_ftr_reg(SYS_ID_MMFR4_EL1, ID_MMFR4_EL1_HPDS_SHIFT);
+
+	/*
+	 * ID_AA64DFR0_EL1.TraceVer is intentionally omitted from
+	 * ftr_id_aa64dfr0[] so KVM hides CoreSight trace registers from
+	 * guests, which leaves its bits set in strict_mask.
+	 */
+	regp = get_arm64_ftr_reg(SYS_ID_AA64DFR0_EL1);
+	if (regp)
+		regp->strict_mask &= ~ID_AA64DFR0_EL1_TraceVer_MASK;
+}
+
 void __init init_cpu_features(struct cpuinfo_arm64 *info)
 {
 	/* Before we start using the tables, make sure it is sorted */
@@ -1233,6 +1270,8 @@ void __init init_cpu_features(struct cpuinfo_arm64 *info)
 
 	if (id_aa64pfr0_32bit_el0(info->reg_id_aa64pfr0))
 		init_32bit_cpu_features(&info->aarch32);
+
+	relax_exynos9820_ftr_regs();
 
 	if (IS_ENABLED(CONFIG_ARM64_SVE) &&
 	    id_aa64pfr0_sve(read_sanitised_ftr_reg(SYS_ID_AA64PFR0_EL1))) {
