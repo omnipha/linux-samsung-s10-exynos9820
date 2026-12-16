@@ -111,3 +111,42 @@ bcm477x-ssi spi17.0: bbd_patch: unsupported ioctl 0x00005401
     `HasAccelerometer=true`, `HasAmbientLight=true`, `HasProximity=true`.
   - `s10-gnss-geoclue.service` active and listening on `/run/gps-share.sock`;
     test client received `8` live NMEA sentences (`$GPGGA`, `$GPGSA`, `$GNGSA`).
+
+### 3.2 Fresh default boot (`debian-s10.conf`, `boot_id=b3965dce-1608-4ea7-97e3-df7252133abe`)
+
+Measured after a clean reboot into default `debian-s10.conf`
+(`9f2fbbb6c65da8a7ad708392fba30079`, `uname -r` = `7.3.8-gf5f4122be0a6`,
+`LoaderEntryDefault=debian-s10.conf`, `LoaderEntrySelected=debian-s10.conf`,
+`LoaderEntryOneShot` absent):
+
+- **`/dev/hwbinder` & `bbd_patch` kernel logs:**
+  - `sudo dmesg | grep -c 'binder:'` = `0` (down from `8`).
+  - `sudo dmesg | grep 'bbd_patch: unsupported ioctl'` = `2` expected `TCGETS`
+    (`0x00005401`) lines from `lhd` startup (`t=7.849036 s`, `t=7.859136 s`).
+- **Daemons, `/proc` fds, sensors, and GNSS:**
+  - `s10-sensorhub.service` (`lhd` PID `6030`), `s10-gnss-gpsd.service`
+    (`gpsd` PID `6052`), and `s10-gnss-geoclue.service` (PID `6056`) are all
+    `active (running)`.
+  - Both `lhd` (`6030`) and `gpsd` (`6052`) map
+    `/usr/local/sbin/lhd-libpropshim.so`, neither holds any `/dev/hwbinder`
+    file descriptor, and `sudo fuser -v /dev/hwbinder` is empty.
+  - `/sys/bus/spi/devices/spi17.0/bbd_control`: `esw_ready=1`,
+    `esw_crashes=0`, `reset_reqs=0`, `last_cmd=ESW:READY` at boot; connecting a
+    client to `/run/gps-share.sock` triggered `last_cmd=GPSD:CORE_ON`
+    (`ctrl_cmds=4`), streamed `6` NMEA sentences (`$GPGGA`, `$GPGSA`, `3x $GNGSA`,
+    `$QZGSA`), and `s10-gnss-geoclue` stopped the GNSS session cleanly after the
+    `5 s` holdover.
+  - All `6` SSP IIO sensors (`iio:device9..14`:
+    `ssp-bcm477x-{accel,gyro,magn,press,prox,als}`) registered (`in_accel_z_raw=-1698`,
+    `in_illuminance_input=0`), and `net.hadess.SensorProxy` reports
+    `HasAccelerometer=true`, `HasAmbientLight=true`, `HasProximity=true`.
+- **Unit tests & system health:**
+  - `make -C tools/s10-gnss check` passed (`13` + `12` + `6` + `4` `sh -n`).
+  - `systemd-analyze`: `16.569s (firmware) + 5.262s (loader) + 4.925s (kernel) + 4.660s (userspace) = 31.417s`
+    (`graphical.target reached after 4.635s in userspace`).
+  - `systemctl is-system-running` = `running`, `0` failed units (`system`,
+    `user@1000`, `user@10000`), `sudo dmesg -l err,crit,alert,emerg` and
+    `sudo journalctl -b -p err..emerg` empty, `debian-s10-boot-health-gate`
+    `healthy` (`0/5`), `card1-DSI-1` `connected`, `s10-bt-health --json`
+    `healthy` (`exit_code=0`), `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`,
+    and `safemode.conf` intact (`51fb0408a791aa6c96e8a050e6105fbd`).
