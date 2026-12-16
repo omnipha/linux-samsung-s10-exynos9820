@@ -90,6 +90,10 @@ if [ -w "$MOD_PARAM" ]; then
 	printf '%s' "$PATCH_NAME" > "$MOD_PARAM"
 fi
 
+if [ -w "$BBD_SPI/gps_pwr_en" ] && [ "$(cat "$BBD_SPI/gps_pwr_en" 2>/dev/null || echo 0)" != "0" ]; then
+	printf '0\n' > "$BBD_SPI/gps_pwr_en"
+fi
+
 mkdir -p "$RUN_DIR/log"
 
 export LD_LIBRARY_PATH="$ANDROID_ROOT/system/system/apex/com.android.runtime/lib64:$ANDROID_ROOT/system/system/apex/com.android.runtime/lib64/bionic:$ANDROID_ROOT/system/system/lib64:$ANDROID_ROOT/vendor/lib64"

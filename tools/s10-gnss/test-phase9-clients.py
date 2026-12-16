@@ -377,5 +377,37 @@ class TestLhdLibpropShim(unittest.TestCase):
             self.assertTrue(wait_create(None, 1000))
 
 
+class TestSensorhubShutdownUnit(unittest.TestCase):
+    def test_sensorhub_service_stops_cleanly_with_lhd_stop(self):
+        unit_path = os.path.join(THIS_DIR, "s10-sensorhub.service")
+        with open(unit_path) as f:
+            unit = f.read()
+        self.assertIn('printf "LHD:STOP" > /dev/bbd_control', unit)
+        self.assertIn('kill -KILL "$MAINPID"', unit)
+        self.assertIn("gps_pwr_en", unit)
+        self.assertIn("KillSignal=SIGKILL", unit)
+        self.assertIn("SuccessExitStatus=SIGKILL", unit)
+
+    def test_sensorhub_sh_write_config_only(self):
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bbd_dir = os.path.join(tmp, "bbd")
+            run_dir = os.path.join(tmp, "run")
+            os.makedirs(bbd_dir)
+            script = os.path.join(THIS_DIR, "s10-sensorhub.sh")
+            env = os.environ.copy()
+            env.update(
+                S10_BBD_SPI=bbd_dir,
+                S10_SENSORHUB_RUN=run_dir,
+                S10_NV_DIR=os.path.join(run_dir, "nv"),
+            )
+            subprocess.run(["sh", script, "--write-config-only"], env=env, check=True)
+            with open(os.path.join(run_dir, "lhd.conf")) as f:
+                conf = f.read()
+            self.assertIn("LheBbdControl=/dev/bbd_control", conf)
+
+
 if __name__ == "__main__":
     unittest.main()
