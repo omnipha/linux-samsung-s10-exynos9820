@@ -72,3 +72,15 @@ Every statement below is either **measured** (directly observed on `mb007`) or
     returns `(ua{sv}) 0 2 "device-ids" as 1 "PLATFORM\\S10-MODEM" "version" s "G975FXXSGHWC2"`.
 - `make -C tools/s10-modem check`: `57/57` unit tests (`17` `test-daemon` + `20`
   `test-sms` + `20` `test-telephony-policy`), `py_compile`, and `sh -n` passed.
+
+### 3.2 Fresh default boot (`7.3.8-gf5f4122be0a6`, `boot_id=7fede2fa-a565-4149-8398-c7fa57e2c528`)
+
+- Clean default `debian-s10.conf` boot (`uname -r == 7.3.8-gf5f4122be0a6`):
+  - `sudo journalctl -u ModemManager -b | grep -c 'Unsupported subsystem'` == `0` (down from `1`).
+  - `ModemManager` (`PID 6124`) creates `/org/freedesktop/ModemManager1/Modem/0 [Samsung] SM-G975F` (`plugin: s10`, `primary port: ttyCP0`, `ports: rmnet0 (net), ttyCP0 (at)`, `firmware revision: G975FXXSGHWC2`, `state: failed`, `failed reason: sim-missing`). Two benign `[plugin-manager] task 1: port context already scheduled` warnings occur when `ttyCP0` and `rmnet0` probe together before `sim-missing`.
+  - `busctl get-property org.freedesktop.ModemManager1 /org/freedesktop/ModemManager1/Modem/0 org.freedesktop.ModemManager1.Modem.Firmware UpdateSettings` returns `(ua{sv}) 0 2 "device-ids" as 1 "PLATFORM\\S10-MODEM" "version" s "G975FXXSGHWC2"`.
+- System & daemon regression check on the same boot:
+  - `systemd-analyze`: `16.568s (firmware) + 5.262s (loader) + 4.929s (kernel) + 4.870s (userspace) = 31.631s` (`graphical.target` `4.861s`).
+  - `systemctl is-system-running == running`, `0` failed units (`system`, `user@1000`, `user@10000`), `s10-sensorhub`, `s10-gnss-gpsd`, `s10-gnss-geoclue`, `s10modemd`, `s10-cp-bringup`, `ModemManager` all active.
+  - `dmesg -l err,crit,alert,emerg`, `journalctl -b -p err..emerg`, and `/sys/fs/pstore/` empty; `debian-s10-boot-health-gate` `healthy` (`0/5`), `s10-bt-health --json` `healthy` (`exit_code=0`), `card1-DSI-1` `connected`.
+  - `make -C tools/s10-modem check`: `57/57` unit tests, `py_compile`, and `sh -n` passed.
