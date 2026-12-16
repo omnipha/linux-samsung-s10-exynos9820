@@ -757,16 +757,16 @@ static void exynos9820_g3d_pmu_read_snap(struct exynos9820_g3d_pd *pd,
 }
 
 static void exynos9820_g3d_pmu_log_telemetry(struct exynos9820_g3d_pd *pd,
-					     const char *phase,
+					     bool warn, const char *phase,
 					     const char *step, int ret,
 					     s64 elapsed_us,
 					     const struct exynos9820_g3d_pmu_snap *s)
 {
-	dev_warn(pd->dev,
-		 "%s %s %s (ret=%d retries=%u elapsed=%lldus): g3d[0x2384=0x%x 0x2388=0x%x 0x23a4=0x%x] emb[0x2104=0x%x 0x2108=0x%x 0x2120=0x%x 0x2124=0x%x]\n",
-		 pd->genpd.name, phase, step, ret, pd->off_failures, elapsed_us,
-		 s->outer_status, s->outer_states, s->outer_in,
-		 s->emb_status, s->emb_states, s->emb_out, s->emb_in);
+	dev_printk(warn ? KERN_WARNING : KERN_INFO, pd->dev,
+		   "%s %s %s (ret=%d retries=%u elapsed=%lldus): g3d[0x2384=0x%x 0x2388=0x%x 0x23a4=0x%x] emb[0x2104=0x%x 0x2108=0x%x 0x2120=0x%x 0x2124=0x%x]\n",
+		   pd->genpd.name, phase, step, ret, pd->off_failures,
+		   elapsed_us, s->outer_status, s->outer_states, s->outer_in,
+		   s->emb_status, s->emb_states, s->emb_out, s->emb_in);
 }
 
 /*
@@ -813,12 +813,13 @@ static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 
 	if (!pd->logged_pmu_off_entry) {
 		pd->logged_pmu_off_entry = true;
-		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off", "entry-ok", 0,
+		exynos9820_g3d_pmu_log_telemetry(pd, false, "pmu_off", "entry-ok",
+						 0,
 						 ktime_us_delta(ktime_get(), start),
 						 &entry_snap);
 	} else if (post_wake) {
 		pd->logged_pmu_post_wake_entry = true;
-		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off",
+		exynos9820_g3d_pmu_log_telemetry(pd, false, "pmu_off",
 						 "post-wake-entry-ok", 0,
 						 ktime_us_delta(ktime_get(), start),
 						 &entry_snap);
@@ -829,12 +830,12 @@ static int exynos9820_g3d_pmu_power_off(struct exynos9820_g3d_pd *pd,
 err_telemetry:
 	if (post_wake) {
 		pd->logged_pmu_post_wake_entry = true;
-		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off",
+		exynos9820_g3d_pmu_log_telemetry(pd, true, "pmu_off",
 						 "post-wake-entry", 0, 0,
 						 &entry_snap);
 	}
 	exynos9820_g3d_pmu_read_snap(pd, &snap);
-	exynos9820_g3d_pmu_log_telemetry(pd, "pmu_off", fail_step, ret,
+	exynos9820_g3d_pmu_log_telemetry(pd, true, "pmu_off", fail_step, ret,
 					 ktime_us_delta(ktime_get(), start),
 					 &snap);
 	return ret;
@@ -1120,7 +1121,7 @@ static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
 			 "%s domain powered on via %s (outer=0x%x embedded=0x%x out=0x%x)\n",
 			 pd->genpd.name, clk_src, outer_status, emb_status,
 			 emb_out);
-		exynos9820_g3d_pmu_log_telemetry(pd, "pmu_on", "first-wake",
+		exynos9820_g3d_pmu_log_telemetry(pd, false, "pmu_on", "first-wake",
 						 0, 0, &snap);
 	} else {
 		dev_dbg(pd->dev, "%s domain powered on via %s\n",
