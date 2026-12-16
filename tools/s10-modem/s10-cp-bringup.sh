@@ -67,18 +67,7 @@ if grep -q '^s10_modem_tty' /proc/modules; then
 else
     tty_was_loaded=0
     echo "--- complete the link: SBD init + TTY bridge"
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        $R mbrx 3 >/dev/null 2>&1
-        grep -q "ISSR1=000000c1" "$LOGDIR/last.log" && { echo "    ISSR1=000000c1 after $i attempt(s)"; break; }
-        sleep 1
-    done
-    $R initsbd 4 >/dev/null 2>&1
-    $R "irq 0xcd" 2 >/dev/null 2>&1
-    sleep 3
-    dd if=/dev/zero of=/sys/kernel/debug/s10cp/shm bs=1 seek=$((0xb200008)) count=$((0x3f8)) conv=notrunc 2>/dev/null
-    $R magic 2 >/dev/null 2>&1
-    $R "irq 0xc2" 2 >/dev/null 2>&1
-    echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
+    python3 -I "${MODEMDIR}/cp_boot.py" sbd
     grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
     echo "    load s10-modem-tty rc=$?"
 fi
