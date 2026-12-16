@@ -104,16 +104,59 @@ class Tests(unittest.TestCase):
             with open(shm_path, 'r+b') as f:
                 f.seek(cp_boot.IPC_OFF)
                 f.write(b'\xaa' * 0x400)
-            logs = []
-            cp_boot.run_sbd(dbg=tmp, settle_s=0.0, observe=False, log=logs.append)
+
+            orig_sleep = cp_boot.time.sleep
+            calls = [0]
+
+            def fake_sleep(_s):
+                calls[0] += 1
+                with open(ctl_path, 'rb') as f:
+                    cmds = f.read().decode('ascii').splitlines()
+                if 'irq 0xcd' in cmds:
+                    with open(mbox_path, 'w', encoding='ascii') as f:
+                        f.write('000000c8 00010000 00000022\n')
+
+            cp_boot.time.sleep = fake_sleep
+            try:
+                logs = []
+                cp_boot.run_sbd(dbg=tmp, settle_s=0.0, observe=False, log=logs.append)
+            finally:
+                cp_boot.time.sleep = orig_sleep
+
             with open(ctl_path, 'rb') as f:
                 cmds = f.read().decode('ascii')
             self.assertEqual(
                 cmds.splitlines(),
                 ['mbrx', 'initsbd', 'irq 0xcd', 'magic', 'irq 0xc2', 'irq_on'])
+            self.assertTrue(any('0x000000c8 phone_start' in line for line in logs))
             with open(shm_path, 'rb') as f:
                 f.seek(cp_boot.IPC_OFF + 8)
                 self.assertEqual(f.read(0x3f8), b'\x00' * 0x3f8)
+
+    def test_run_sbd_times_out_without_phone_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, ctl_path, mbox_path = self._make_dbg(tmp)
+            with open(mbox_path, 'w', encoding='ascii') as f:
+                f.write('000000c1 00010000 00000022\n')
+            orig_sleep = cp_boot.time.sleep
+            orig_mono = cp_boot.time.monotonic
+            fake_t = [100.0]
+
+            def fake_sleep(_s):
+                fake_t[0] += 2.0
+
+            cp_boot.time.sleep = fake_sleep
+            cp_boot.time.monotonic = lambda: fake_t[0]
+            try:
+                with self.assertRaises(TimeoutError):
+                    cp_boot.run_sbd(dbg=tmp, settle_s=0.0, observe=False, log=lambda _m: None)
+            finally:
+                cp_boot.time.sleep = orig_sleep
+                cp_boot.time.monotonic = orig_mono
+
+            with open(ctl_path, 'rb') as f:
+                cmds = f.read().decode('ascii').splitlines()
+            self.assertEqual(cmds, ['mbrx', 'initsbd', 'irq 0xcd'])
 
     def test_run_boot2_sequence(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,6 +14,7 @@ RB_PTRS_OFF = IPC_OFF + 0x18          # a2c_head, a2c_tail, c2a_head, c2a_tail (
 RB_C2A_BASE = IPC_OFF + 0x200000
 BOOT_FRAME_HDR = b'\xfc\xd7\x08\x00'
 CP_INIT_START = 0x000000c1
+CP_PHONE_START = 0x000000c8
 
 
 def _load_radio_fn():
@@ -152,7 +153,7 @@ def run_boot2(dbg=DBG, radio_path='/dev/disk/by-partlabel/radio', log=_default_l
         os.close(ctl_fd)
 
 
-def run_sbd(dbg=DBG, settle_s=3.0, observe=False, log=_default_log):
+def run_sbd(dbg=DBG, settle_s=0.0, observe=False, wait_c8=True, log=_default_log):
     """Complete stage-2 SBD descriptor setup, CP handshake, and mailbox IRQ arming."""
     t_start = time.monotonic()
     ctl_fd = os.open(os.path.join(dbg, 'ctl'), os.O_WRONLY)
@@ -166,8 +167,13 @@ def run_sbd(dbg=DBG, settle_s=3.0, observe=False, log=_default_log):
         ctl_cmd(ctl_fd, 'irq 0xcd')
         if observe:
             observe_sbd_window(shm_fd, mbox_path, settle_s, log=log)
-        elif settle_s > 0:
-            time.sleep(settle_s)
+        else:
+            if wait_c8:
+                dt_c8, mb_c8 = wait_issr1(
+                    mbox_path, CP_PHONE_START, timeout=5.0, poll_s=0.005)
+                log(f'sbd: ISSR1=0x{mb_c8[0]:08x} phone_start in {dt_c8:.1f}ms')
+            if settle_s > 0:
+                time.sleep(settle_s)
         os.pwrite(shm_fd, b'\x00' * 0x3f8, IPC_OFF + 8)
         ctl_cmd(ctl_fd, 'magic')
         ctl_cmd(ctl_fd, 'irq 0xc2')
@@ -187,14 +193,16 @@ def main():
     p_b2.add_argument('--radio', default='/dev/disk/by-partlabel/radio')
 
     p_sbd = sub.add_parser('sbd')
-    p_sbd.add_argument('--settle', type=float, default=3.0)
+    p_sbd.add_argument('--settle', type=float, default=0.0)
     p_sbd.add_argument('--observe', action='store_true')
+    p_sbd.add_argument('--no-wait-c8', action='store_true')
 
     args = p.parse_args()
     if args.cmd == 'boot2':
         run_boot2(dbg=args.dbg, radio_path=args.radio)
     elif args.cmd == 'sbd':
-        run_sbd(dbg=args.dbg, settle_s=args.settle, observe=args.observe)
+        run_sbd(dbg=args.dbg, settle_s=args.settle,
+                observe=args.observe, wait_c8=not args.no_wait_c8)
 
 
 if __name__ == '__main__':

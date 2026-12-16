@@ -67,7 +67,7 @@ if grep -q '^s10_modem_tty' /proc/modules; then
 else
     tty_was_loaded=0
     echo "--- complete the link: SBD init + TTY bridge"
-    python3 -I "${MODEMDIR}/cp_boot.py" sbd --observe --settle 3.0
+    python3 -I "${MODEMDIR}/cp_boot.py" sbd
     grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
     echo "    load s10-modem-tty rc=$?"
 fi
