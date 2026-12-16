@@ -7,6 +7,7 @@ Conflicts=shutdown.target
 ConditionPathExists=!/var/lib/s10-modem/DISABLE
 ConditionPathExistsGlob=|/lib/modules/%v/s10-cp-boot.ko*
 ConditionPathExistsGlob=|/lib/modules/%v/extra/s10-cp-boot.ko*
+ConditionPathExistsGlob=|/lib/modules/%v/kernel/drivers/misc/s10-cp-boot.ko*
 
 [Timer]
 OnActiveSec=1s

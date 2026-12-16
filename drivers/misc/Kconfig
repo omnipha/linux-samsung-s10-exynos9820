@@ -568,6 +568,34 @@ config MCHP_LAN966X_PCI
 	    - lan966x-miim (MDIO_MSCC_MIIM)
 	    - lan966x-switch (LAN966X_SWITCH)
 
+config S10_CP_BOOT
+	tristate "Samsung Galaxy S10 Shannon CP boot helper"
+	depends on ARM64 && (ARCH_EXYNOS || COMPILE_TEST)
+	depends on DEBUG_FS
+	select IRQ_DOMAIN
+	default m if ARCH_EXYNOS && ARM64
+	help
+	  Stage-1 Shannon S5000AP modem CP boot helper for Samsung Galaxy S10
+	  (Exynos 9820). Exposes /sys/kernel/debug/s10cp/{ctl,shm,spare,mbox}
+	  and the /dev/s10modem-evt mailbox interrupt character device.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s10-cp-boot.
+
+config S10_MODEM_TTY
+	tristate "Samsung Galaxy S10 Shannon modem TTY/raw-IP bridge"
+	depends on TTY && NET
+	depends on (ARCH_EXYNOS && ARM64) || COMPILE_TEST
+	default m if ARCH_EXYNOS && ARM64
+	help
+	  TTY and raw-IP network device bridge for the Samsung Galaxy S10
+	  Shannon S5000AP userspace modem daemon (s10modemd). Registers
+	  /dev/ttyCP0, /dev/ttyCP1, /dev/s10modem-at0, /dev/s10modem-at1,
+	  /dev/s10modem-net0, and rmnet0.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s10-modem-tty.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

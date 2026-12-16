@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Userspace side of the S10 Shannon SBD link (layout identical to boot/s10-cp-boot.c initsbd)."""
+"""Userspace side of the S10 Shannon SBD link (layout identical to drivers/misc/s10-cp-boot.c initsbd)."""
 import os, struct, time
 
 D = '/sys/kernel/debug/s10cp/'
