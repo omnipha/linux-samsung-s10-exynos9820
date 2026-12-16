@@ -127,3 +127,32 @@ and `2` later session/supervisor lines):
   - `journalctl -u upower` since restart: `0` warnings; `upower -d` lists
     `/org/freedesktop/UPower/devices/line_power_wireless` (`online: no`) and
     `battery_max170xx_battery`.
+
+### 3.2 One-shot boot verification (`debian-s10-test.conf`, `7.3.8-g0d5ad8d1314a`)
+
+- `boot_id=8e9eee54-958d-4f4d-87e3-d966180bc720` (booted `2026-12-16 11:06:46Z`,
+  one-shot `debian-s10-test.conf`, `LoaderEntryOneShot` consumed cleanly and
+  `LoaderEntryDefault=debian-s10.conf` preserved):
+  - `sudo journalctl -b -p warning --no-pager` dropped to `7` boot lines (`1`
+    `s10_cp_boot: loading out-of-tree module taints kernel.` + `6`
+    SIM/app-filter lines) with `0` hits across `cs35l41`, `already active at boot`,
+    `port context already scheduled`, `Not a switch`, `did not recognize type Wireless`,
+    and `nf_conntrack_irc|pptp|PFKEY`.
+  - `exynos9820-g3d-pd` `entry-ok`/`first-wake`/`post-wake-entry-ok` stayed at
+    `PRIORITY=6` (`info`), `debian-s10-gpu-probe` (`Mali-G76 (Panfrost)`) passed,
+    `geoclue` + `s10-gnss-geoclue` + `s10-sensorhub` + `s10-gnss-gpsd` +
+    `ModemManager` (`SM-G975F`) + `bluetoothd` (`s10-bt-health` `healthy`) +
+    `SensorProxy` + `upower` all verified healthy with `0` failed units and
+    `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
+
+### 3.3 Fresh default boot verification (`debian-s10.conf`, `7.3.8-g0d5ad8d1314a` & `#494` follow-up)
+
+- Promoted default `7.3.8-g0d5ad8d1314a` (`boot_id=e05e4726-e436-4a26-a253-b3314072a5f7`,
+  booted `2026-12-16 11:41:45Z`) reproduced the `7`-line boot warning floor
+  (`0` hits across all `#492` and `#488` patterns), leaving only the `6`
+  SIM/app-filter userspace lines and `s10_cp_boot: loading out-of-tree module taints kernel.`.
+- The follow-up in [s10-cp-boot-intree-494.md](s10-cp-boot-intree-494.md)
+  (`7.3.8-gbb4498a8b1bd`, `boot_id=7aa895f7-0f38-4ed8-964e-d186f4e27dc7`) moved
+  `s10-cp-boot` and `s10-modem-tty` in-tree, clearing `/proc/sys/kernel/tainted`
+  to `0` and bringing `journalctl -b -p warning` at boot down to the `6`
+  SIM/app-filter lines (`0` kernel warnings).
