@@ -763,6 +763,7 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
 	struct panfrost_job *job = to_panfrost_job(sched_job);
 	struct panfrost_device *pfdev = job->pfdev;
 	int js = panfrost_job_get_slot(job);
+	int ret;
 
 	/*
 	 * If the GPU managed to complete this jobs fence, the timeout has
@@ -787,6 +788,25 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
 		return DRM_GPU_SCHED_STAT_NO_HANG;
 	}
 
+	/*
+	 * Keep the GPU powered and clocked across register reads, coredump
+	 * collection, and panfrost_reset(). If the job finishes while
+	 * panfrost_core_dump() is running, its completion handler drops the
+	 * job's runtime PM reference and autosuspend could power off the
+	 * GPU domain before panfrost_reset() touches GPU registers.
+	 */
+	ret = pm_runtime_resume_and_get(pfdev->base.dev);
+	if (ret < 0) {
+		dev_err(pfdev->base.dev, "failed to resume GPU for timeout: %d\n", ret);
+		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
+
+	if (dma_fence_is_signaled(job->done_fence)) {
+		dev_warn(pfdev->base.dev, "unexpectedly high interrupt latency\n");
+		pm_runtime_put_autosuspend(pfdev->base.dev);
+		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
+
 	dev_err(pfdev->base.dev, "gpu sched timeout, js=%d, config=0x%x, status=0x%x, head=0x%x, tail=0x%x, sched_job=%p",
 		js,
 		job_read(pfdev, JS_CONFIG(js)),
@@ -797,8 +817,18 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
 
 	panfrost_core_dump(job);
 
+	synchronize_irq(pfdev->js->irq);
+	if (dma_fence_is_signaled(job->done_fence)) {
+		dev_warn(pfdev->base.dev,
+			 "gpu job completed during coredump, skipping reset\n");
+		pm_runtime_put_autosuspend(pfdev->base.dev);
+		return DRM_GPU_SCHED_STAT_NO_HANG;
+	}
+
 	atomic_set(&pfdev->reset.pending, 1);
 	panfrost_reset(pfdev, sched_job);
+
+	pm_runtime_put_autosuspend(pfdev->base.dev);
 
 	return DRM_GPU_SCHED_STAT_RESET;
 }
@@ -806,9 +836,18 @@ static enum drm_gpu_sched_stat panfrost_job_timedout(struct drm_sched_job
 static void panfrost_reset_work(struct work_struct *work)
 {
 	struct panfrost_device *pfdev;
+	int ret;
 
 	pfdev = container_of(work, struct panfrost_device, reset.work);
+	ret = pm_runtime_resume_and_get(pfdev->base.dev);
+	if (ret < 0) {
+		dev_err(pfdev->base.dev, "failed to resume GPU for reset: %d\n", ret);
+		atomic_set(&pfdev->reset.pending, 0);
+		return;
+	}
+
 	panfrost_reset(pfdev, NULL);
+	pm_runtime_put_autosuspend(pfdev->base.dev);
 }
 
 static const struct drm_sched_backend_ops panfrost_sched_ops = {

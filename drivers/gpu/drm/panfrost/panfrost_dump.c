@@ -138,8 +138,10 @@ void panfrost_core_dump(struct panfrost_job *job)
 		dbo = job->bos[i];
 		WARN_ON(!IS_ALIGNED(dbo->size, PAGE_SIZE));
 
-		file_size += dbo->size;
-		n_bomap_pages += dbo->size >> PAGE_SHIFT;
+		if (!to_panfrost_bo(dbo)->is_heap) {
+			file_size += dbo->size;
+			n_bomap_pages += dbo->size >> PAGE_SHIFT;
+		}
 		n_obj++;
 	}
 
@@ -186,7 +188,7 @@ void panfrost_core_dump(struct panfrost_job *job)
 	panfrost_core_dump_registers(&iter, pfdev, as_nr, slot);
 
 	/* Reserve space for the bomap */
-	if (job->bo_count) {
+	if (n_bomap_pages) {
 		bomap_start = bomap = iter.data;
 		memset(bomap, 0, sizeof(*bomap) * n_bomap_pages);
 		panfrost_core_dump_header(&iter, PANFROSTDUMP_BUF_BOMAP,
@@ -202,6 +204,14 @@ void panfrost_core_dump(struct panfrost_job *job)
 
 		bo = to_panfrost_bo(job->bos[i]);
 		mapping = job->mappings[i];
+
+		if (bo->is_heap) {
+			dev_dbg(pfdev->base.dev, "Panfrost Dump: skipping heap BO\n");
+			iter.hdr->bomap.valid = 0;
+			panfrost_core_dump_header(&iter, PANFROSTDUMP_BUF_BO,
+						  iter.data);
+			continue;
+		}
 
 		if (!bo->base.sgt) {
 			dev_err(pfdev->base.dev, "Panfrost Dump: BO has no sgt, cannot dump\n");

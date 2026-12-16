@@ -515,7 +515,7 @@ static int panfrost_device_runtime_suspend(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 
-	if (!panfrost_jm_is_idle(pfdev))
+	if (!panfrost_jm_is_idle(pfdev) || atomic_read(&pfdev->reset.pending))
 		return -EBUSY;
 
 	panfrost_devfreq_suspend(pfdev);

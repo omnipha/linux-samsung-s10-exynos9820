@@ -52,7 +52,7 @@
 | ✅ | Display | `1440×3040` at `60 Hz` with screen blank/wake in desktop shell ([display-decon-15.md](display-decon-15.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
 | ✅ | Brightness | 256-step panel dimming, adaptive brightness and night light work ([display-brightness.md](display-brightness.md)) | None |
 | ✅ | Touchscreen | 17-finger touch aligned across all 4 screen rotations ([phosh-display-touch.md](phosh-display-touch.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
-| ✅ | Graphics (GPU) | Mali-G76 OpenGL ES 3.1 at `702 MHz`, `106.2 fps`, `84 °C` over `10-min` load ([g3d-pd-11.md](g3d-pd-11.md), [thermal-load-425.md](thermal-load-425.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
+| ✅ | Graphics (GPU) | Mali-G76 OpenGL ES 3.1 at `702 MHz`, `106.2 fps`, `84 °C` over `10-min` load; runtime-PM-safe timeout coredump & GPU reset recovery ([g3d-pd-11.md](g3d-pd-11.md), [thermal-load-425.md](thermal-load-425.md), [panfrost-reset-500.md](panfrost-reset-500.md)) | [Suspend & wake (#14)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/14) |
 | ✅ | Hardware keys | Power key blanks/wakes screen; volume keys stay asleep ([phosh-idle-power.md](phosh-idle-power.md)) | None |
 | 🔴 | Fingerprint sensor | Locked inside TrustZone secure enclave with no open spec ([bringup-evidence.md](bringup-evidence.md)) | None |
 | ✅ | USB-C power delivery | Negotiates `9 V / 3 A` fast charging and role swap ([typec-pd-204.md](typec-pd-204.md)) | None |
@@ -113,4 +113,4 @@
 
 [Full measurements and limits](status-details.md) · [Bring-up evidence](bringup-evidence.md) · [Debian userspace](debian/) · [Build and release](build-and-release.md) · [Linux 7.3 rebase](kernel-7.3-rebase.md) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Reconciled on Linux `7.3.8` (`7.3.8-gbb4498a8b1bd`); some deep-dive soaks (`6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
+Reconciled on Linux `7.3.8` (`7.3.8-g5b658a70cfdc`); some deep-dive soaks (`6×` Wi-Fi soaks, `s2idle`) were measured on `7.2-rc2` before the `7.3.8` rebase. Firmware and calibration files are not in this repository.
