@@ -309,5 +309,40 @@ class Tests(unittest.TestCase):
             finally:
                 srv.close()
 
+    def test_set_radio_stops_waiting_on_pwr_noti_and_supports_no_wait(self):
+        self.m.telephony = None
+        self.m.pwr_seq = 0
+        self.m.wait_evt = Mock()
+        def pump():
+            self.m.on_ipc(0x01, 0x07, 3, 0, 0, b'\x02')
+        self.m.pump = Mock(side_effect=pump)
+        self.assertTrue(self.m.set_radio(1, wait=1.0))
+        self.assertEqual(self.m.pump.call_count, 1)
+        self.m.wait_evt.assert_not_called()
+
+        self.m.pump.reset_mock()
+        self.assertTrue(self.m.set_radio(1, wait=0.0))
+        self.m.pump.assert_not_called()
+        self.assertEqual(self.m.cfun, 1)
+
+    def test_refresh_static_does_not_block_for_rssi_when_wait_rssi_zero(self):
+        self.m.asu = 99
+        self.m.imei = None
+        self.m.version = None
+        self.m.request = Mock(side_effect=[
+            b'\x00\x0f123456789012345',
+            b'\x00TESTVER\x00',
+        ])
+        self.m.refresh_dynamic = Mock()
+        self.m.pump = Mock()
+        self.m.wait_evt = Mock()
+        self.m.refresh_static(wait_rssi=0.0)
+        self.assertEqual(self.m.imei, '123456789012345')
+        self.assertEqual(self.m.version, 'TESTVER')
+        self.m.ipc.tx.assert_called_once_with(0x07, 0x06, 2, b'\x01')
+        self.m.pump.assert_not_called()
+        self.m.wait_evt.assert_not_called()
+        self.m.refresh_dynamic.assert_called_once()
+
 
 unittest.main()

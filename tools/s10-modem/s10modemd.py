@@ -49,6 +49,7 @@ class Modem:
         self.ps_attached = False
         self.trace = []
         self.cfun = 1
+        self.pwr_seq = 0
         self.attach_sent = False
         self.telephony = TelephonyPolicy(self._state_dir(), log)
         self.sms = None
@@ -183,8 +184,10 @@ class Modem:
             log('PDN netdev error cid %d: %r' % (cid, e))
 
     def on_ipc(self, main, sub, typ, seq, ack, pl):
-        if (main, sub, typ) == (1, 7, 3) and getattr(self, 'telephony', None) is not None:
-            self.telephony.radio_changed()
+        if (main, sub, typ) == (1, 7, 3):
+            self.pwr_seq = getattr(self, 'pwr_seq', 0) + 1
+            if getattr(self, 'telephony', None) is not None:
+                self.telephony.radio_changed()
         if (main, sub) == (4, 1) and typ in (2, 3) and len(pl) >= 3 and pl[0] == 2:
             # Diagnostic enum only, never message reference, PDU or destination.
             log('SMS final type=%d result=%d' % (typ, int.from_bytes(pl[1:3], 'little')))
@@ -264,7 +267,7 @@ class Modem:
         return None
 
     # ---- radio power (IPC PWR 01.07.01, EXEC; payload format from IpcTxRadioPower, meaning verified on the device) ----
-    def set_radio(self, cfun):
+    def set_radio(self, cfun, wait=1.0):
         # Verified 2026-10-25: 02 02 = radio on (CP camps after ~50 s), 01 00 = radio off (no cell search).
         # The CP boots with the radio on. 02 04 is unverified and not used.
         pay = {1: b'\x02\x02', 4: b'\x01\x00', 0: b'\x01\x00'}.get(cfun)
@@ -272,10 +275,15 @@ class Modem:
             return False
         if getattr(self, 'telephony', None) is not None:
             self.telephony.radio_changed()
+        pwr_before = getattr(self, 'pwr_seq', 0)
         self.ipc.tx(0x01, 0x07, 1, pay)         # answered by a PWR noti, not a type-2 response
-        t = time.time()
-        while time.time() - t < 1.0:
-            self.pump(); self.wait_evt(0.05)
+        if wait > 0:
+            t = time.time()
+            while time.time() - t < wait and getattr(self, 'pwr_seq', 0) == pwr_before:
+                self.pump()
+                if getattr(self, 'pwr_seq', 0) != pwr_before:
+                    break
+                self.wait_evt(0.05)
         self.cfun = cfun
         return True
 
@@ -350,17 +358,18 @@ class Modem:
             self.wait_evt(0.05)
         return None
 
-    def refresh_static(self):
-        pl = self.request(0x0a, 0x03, 2, b'\x01')
+    def refresh_static(self, wait_rssi=0.0):
+        pl = self.request(0x0a, 0x03, 2, b'\x01', timeout=3.0)
         if pl and len(pl) > 2:
             self.imei = pl[2:17].decode('latin1')
         pl = self.request(0x0a, 0x01, 2, b'\xff')
         if pl:
             self.version = pl[1:].split(b'\0')[0].decode('latin1')
         self.ipc.tx(0x07, 0x06, 2, b'\x01')      # ask for a fresh RSSI notification
-        t = time.time()
-        while time.time() - t < 2.0 and self.asu == 99:
-            self.pump(); self.wait_evt(0.05)
+        if wait_rssi > 0:
+            t = time.time()
+            while time.time() - t < wait_rssi and self.asu == 99:
+                self.pump(); self.wait_evt(0.05)
         self.refresh_dynamic()
 
     # ---- LTE attach profile (IPC 0d.14.03; layout from IpcProtocol41Data::IpcTxSetLteAttachProfile) ----
@@ -849,8 +858,8 @@ def main():
     if m._flag_exists('NO_RADIO_ON'):
         log('NO_RADIO_ON present: not sending radio power on')   # test: leave the CP radio state alone
     else:
-        m.set_radio(1)              # the CP boots with the radio off; the Android RIL turns it on as well
-    m.refresh_static()
+        m.set_radio(1, wait=0.0)    # the CP boots with the radio off; refresh_static() pumps IPC/RFS right behind this
+    m.refresh_static(wait_rssi=0.0)
     log('imei ok' if m.imei else 'imei missing', 'ver', m.version, 'pin', m.pin, 'plmn', m.plmn())
     at = AT(m)
     ctl = ctl_open()
