@@ -86,9 +86,14 @@ On `7.3.8-gbb4498a8b1bd` (`debian-s10.conf`, prior to `#496`):
     remained `Volume: 0.59 [MUTED]`.
   - `sudo journalctl -b -p warning --no-pager`: `0` kernel warnings at boot (`6`
     boot userspace lines from `gnome-software`/`ModemManager`/`gnome-calls` +
-    later session `gnome-keyring-daemon`; `15:38:22` `ESW:CRASHED` was an
-    external `kill -ABRT` crash-recovery test during uptime that automatically
-    restarted `s10-sensorhub.service` cleanly to `ESW:READY` / `SSP IIO bridge ready`).
+    later session `gnome-keyring-daemon`).
+  - **Crash counter-probe (`15:38:22–15:38:30 UTC`):** `kill -ABRT` on the
+    running `s10-sensorhub` main PID (`9142`) confirmed `Restart=on-failure`
+    still catches real crashes (`status=1/FAILURE`, `Failed with result
+    'exit-code'`, `Scheduled restart job, restart counter is at 1`, `Started
+    s10-sensorhub.service` with PID `9252`), automatically recovering to
+    `ESW:READY` / `SSP IIO bridge ready` with all `6` SSP IIO sensors and
+    `/run/gps-share.sock` active again.
   - `sudo journalctl -b -p err..emerg`, `sudo dmesg -l err,crit,alert,emerg`,
     and `/sys/fs/pstore/` are empty (`0` errors).
 - **Live post-boot `s10-sensorhub` restart cycle (`15:41:10–15:41:13 UTC`):**
@@ -110,3 +115,11 @@ On `7.3.8-gbb4498a8b1bd` (`debian-s10.conf`, prior to `#496`):
   `last_result=healthy` (`healthy_boots_total=137`, `consecutive_unhealthy=0`),
   `/usr/local/sbin/s10-bt-health --json` `healthy`, `mmcli -L` `SM-G975F`,
   `debian-s10-gpu-probe` `STATUS=PASS renderer="Mali-G76 (Panfrost)"` (`12.427 ms`).
+
+---
+
+## 4. Not Measured
+
+- Audible audio output/playback and speaker/earpiece switching through the
+  `s10-abox` `HiFi` / `Voice Call` UCM2 profiles (`@DEFAULT_AUDIO_SINK@` remained
+  `Volume: 0.59 [MUTED]`, and WirePlumber keeps `api.alsa.use-ucm = false`).
