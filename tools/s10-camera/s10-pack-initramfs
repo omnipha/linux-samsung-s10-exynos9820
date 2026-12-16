@@ -85,6 +85,12 @@ for hdir in hooks hooks-cleanup; do
     fi
 done
 
+# Fix spurious root partition/ext4 resize errors on direct GPT pmOS_root (#486).
+RESIZE_PATCHER="$SRCDIR/tools/s10-debian/initramfs-resize/patch-init-functions-2nd.py"
+if [ -f "$STAGE/init_functions_2nd.sh" ] && [ -f "$RESIZE_PATCHER" ]; then
+    python3 "$RESIZE_PATCHER" "$STAGE/init_functions_2nd.sh"
+fi
+
 OUT=${S10_INITRAMFS_OUT:-/tmp/initramfs-$REL-fw}
 (cd "$STAGE" && find . | cpio -o -H newc --quiet) \
     | xz --check=crc32 --lzma2=dict=64MiB -T1 > "$OUT"
