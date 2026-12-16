@@ -24,14 +24,15 @@ test:
 	python3 test-daemon.py
 	python3 test-sms.py
 	python3 test-telephony-policy.py
+	python3 test-cp-boot.py
 
 check: test
-	python3 -m py_compile s10modemd.py ipc.py s10cp.py rfsd.py s10sms.py imslink.py voice.py telephony_policy.py load-radio.py
+	python3 -m py_compile s10modemd.py ipc.py s10cp.py cp_boot.py rfsd.py s10sms.py imslink.py voice.py telephony_policy.py load-radio.py
 	sh -n run.sh boot2.sh boot-link.sh s10-cp-bringup.sh build-mm-plugin.sh
 
 install:
 	install -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(LIBDIR)" "$(DESTDIR)$(SYSTEMD_DIR)" "$(DESTDIR)$(UDEV_DIR)" "$(DESTDIR)$(STATE_DIR)/rfs-root" "$(DESTDIR)$(LOG_DIR)"
-	install -m 0755 s10modemd.py ipc.py s10cp.py rfsd.py s10sms.py imslink.py voice.py telephony_policy.py load-radio.py boot2.sh boot-link.sh run.sh "$(DESTDIR)$(LIBDIR)/"
+	install -m 0755 s10modemd.py ipc.py s10cp.py cp_boot.py rfsd.py s10sms.py imslink.py voice.py telephony_policy.py load-radio.py boot2.sh boot-link.sh run.sh "$(DESTDIR)$(LIBDIR)/"
 	install -m 0755 s10-cp-bringup.sh "$(DESTDIR)$(BINDIR)/s10-cp-bringup"
 	install -m 0644 s10-cp-bringup.service "$(DESTDIR)$(SYSTEMD_DIR)/s10-cp-bringup.service"
 	install -m 0644 s10-cp-bringup.timer "$(DESTDIR)$(SYSTEMD_DIR)/s10-cp-bringup.timer"
