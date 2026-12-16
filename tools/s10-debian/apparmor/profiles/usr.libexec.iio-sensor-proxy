@@ -21,6 +21,7 @@ profile iio-sensor-proxy /usr/libexec/iio-sensor-proxy flags=(attach_disconnecte
   dbus (send, receive) bus=system,
 
   /usr/libexec/iio-sensor-proxy mr,
+  /usr/local/lib/@{multiarch}/libbeyond2lte-glib-log-filter.so mr,
 
   /dev/iio:device* r,
   /sys/bus/ r,

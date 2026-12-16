@@ -1628,6 +1628,9 @@
 		reg = <0x40>;
 		#sound-dai-cells = <1>;
 		sound-name-prefix = "Bottom";
+		VA-supply = <&reg_dummy>;
+		VP-supply = <&reg_dummy>;
+		cirrus,subsystem-id = "samsung-beyond2lte";
 		interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
 		cirrus,boost-type = <0>;
@@ -1644,6 +1647,9 @@
 		reg = <0x41>;
 		#sound-dai-cells = <1>;
 		sound-name-prefix = "Receiver";
+		VA-supply = <&reg_dummy>;
+		VP-supply = <&reg_dummy>;
+		cirrus,subsystem-id = "samsung-beyond2lte";
 		interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>;
 		cirrus,boost-type = <0>;
