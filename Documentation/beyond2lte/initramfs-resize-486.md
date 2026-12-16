@@ -94,3 +94,31 @@ On baseline `7.3.8-gf5f4122be0a6` (`boot_id=7fede2fa-a565-4149-8398-c7fa57e2c528
   - `[    4.676454] [pmOS-rd]: S3C2410 watchdog released before switch_root (pid=3567)`
   - `0` hits for `Unable to resize root partition`, `failed to find qualifying partition`, or `Please run 'e2fsck -f /dev/sda32' first.`.
 - System health: `systemctl is-system-running == running`, `0` failed units (`system`, `user@1000`, `user@10000`), `systemd-analyze` `31.564s`, `dmesg -l err,crit,alert,emerg` / `journalctl -b -p err..emerg` / `/sys/fs/pstore/` empty, `debian-s10-boot-health-gate` `healthy` (`0/5`), `card1-DSI-1` `connected`, `s10-bt-health` `healthy`, `mmcli -L` `SM-G975F`, `s10-sensorhub`/`s10-gnss-gpsd`/`s10-gnss-geoclue`/`s10modemd`/`s10-cp-bringup`/`ModemManager` `active`, `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
+
+### 3.3 Clean default boot verification (`debian-s10.conf`, `7.3.8-gf5f4122be0a6`)
+
+- The fixed initramfs was installed as the default entry's initrd
+  (`/boot/initramfs-7.3.8-gf5f4122be0a6-fw`, XZ/CRC32, `xz -dc` rc=0).
+  The patch marker `s10-beyond2lte-initramfs-resize-v1` is present in the
+  unpacked image (`2` hits in `init_functions_2nd.sh`).
+- `boot_id=aa4e604a-f6f3-4b18-90e2-da00500a2272`, `/proc/cmdline`
+  `initrd=initramfs-7.3.8-gf5f4122be0a6-fw` (the default entry, no one-shot),
+  booted `2026-12-16 05:02:37Z`.
+- `sudo dmesg | grep -E 'pmOS-rd|resize|qualifying|e2fsck'`:
+  - `[    3.205600] [pmOS-rd]: S3C2410 watchdog armed from initramfs (/dev/watchdog0, timeout=60s, interval=10s, pid=3550)`
+  - `[    4.499835] [pmOS-rd]: Resize root partition: skipped (direct partition /dev/sda32)`
+  - `[    4.523443] [pmOS-rd]: pmOS_root: clean, 2101014/61816832 files, 27174666/247238651 blocks`
+  - `[    4.570293] [pmOS-rd]: Not resizing 'ext4' root filesystem (/dev/sda32): already at full size`
+  - `[    4.791553] [pmOS-rd]: S3C2410 watchdog released before switch_root (pid=3550)`
+  - `0` hits for `Unable to resize root partition`, `failed to find qualifying partition`, or `Please run 'e2fsck -f /dev/sda32' first.`.
+- System health: `systemctl is-system-running == running`, `0` failed units,
+  `dmesg -l err,crit,alert,emerg` empty, `journalctl -b -p err` empty,
+  `/sys/fs/pstore/` empty.
+- Boot default: `sudo strings -el /boot/ubootefi.var` shows
+  `LoaderEntryDefault=debian-s10.conf` and no `LoaderEntryOneShot`
+  (md5 `c9e9d904eae5f593dbe5621390ccee12`).
+- `/boot/loader/entries/` contains exactly `3` files:
+  `debian-s10.conf`, `pmos-s10-prod-c08cce262.conf`, `safemode.conf`.
+  The temporary `debian-s10-test.conf` entry and the
+  `initramfs-7.3.8-gf5f4122be0a6-test-fw` initramfs were removed after this
+  boot was proven.
