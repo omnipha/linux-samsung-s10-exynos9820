@@ -324,5 +324,58 @@ class TestGpsdXmlConfig(unittest.TestCase):
             self.assertIn('RILEnabled="false"', xml)
 
 
+class TestLhdLibpropShim(unittest.TestCase):
+    def test_shim_exports_and_return_values(self):
+        import ctypes
+        import subprocess
+        import tempfile
+
+        src = os.path.join(THIS_DIR, "lhd-libpropshim.c")
+        with tempfile.TemporaryDirectory() as tmp:
+            so_path = os.path.join(tmp, "lhd-libpropshim.so")
+            subprocess.run(
+                [
+                    os.environ.get("CC", "cc"),
+                    "-shared",
+                    "-fPIC",
+                    "-nostdlib",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-o",
+                    so_path,
+                    src,
+                ],
+                check=True,
+            )
+            needed = subprocess.check_output(["readelf", "-d", so_path], text=True)
+            self.assertNotIn("NEEDED", needed)
+
+            lib = ctypes.CDLL(so_path)
+            lib.acquire_wake_lock.argtypes = [ctypes.c_int, ctypes.c_char_p]
+            lib.acquire_wake_lock.restype = ctypes.c_int
+            lib.release_wake_lock.argtypes = [ctypes.c_char_p]
+            lib.release_wake_lock.restype = ctypes.c_int
+            self.assertEqual(lib.acquire_wake_lock(1, b"geo"), 0)
+            self.assertEqual(lib.release_wake_lock(b"geo"), 0)
+
+            wait_prop = getattr(
+                lib,
+                "_ZN7android4base15WaitForPropertyERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEES9_NS1_6chrono8durationIxNS1_5ratioILl1ELl1000EEEEE",
+            )
+            wait_prop.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_longlong]
+            wait_prop.restype = ctypes.c_bool
+            self.assertTrue(wait_prop(None, None, 1000))
+
+            wait_create = getattr(
+                lib,
+                "_ZN7android4base23WaitForPropertyCreationERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEENS1_6chrono8durationIxNS1_5ratioILl1ELl1000EEEEE",
+            )
+            wait_create.argtypes = [ctypes.c_void_p, ctypes.c_longlong]
+            wait_create.restype = ctypes.c_bool
+            self.assertTrue(wait_create(None, 1000))
+
+
 if __name__ == "__main__":
     unittest.main()
