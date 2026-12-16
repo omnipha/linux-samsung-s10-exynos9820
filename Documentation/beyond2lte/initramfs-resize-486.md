@@ -78,3 +78,19 @@ On baseline `7.3.8-gf5f4122be0a6` (`boot_id=7fede2fa-a565-4149-8398-c7fa57e2c528
   `debian-s10-test.conf` via `LoaderEntryOneShot` while keeping
   `debian-s10.conf`, `pmos-s10-prod-c08cce262.conf`, and `safemode.conf`
   untouched.
+
+### 3.2 One-shot boot verification (`debian-s10-test.conf`, `7.3.8-gf5f4122be0a6`)
+
+- `boot_id=61630d62-6879-4eb0-b9ea-d80f0dadd7c8`, `/proc/cmdline`
+  `initrd=initramfs-7.3.8-gf5f4122be0a6-test-fw`, `LoaderEntrySelected=debian-s10-test.conf`,
+  `LoaderEntryDefault=debian-s10.conf`, `LoaderEntryOneShot` consumed cleanly
+  (`/boot/ubootefi.var` md5 `c9e9d904eae5f593dbe5621390ccee12`).
+- `sudo dmesg | grep -E 'pmOS-rd|resize|qualifying|e2fsck'`:
+  - `[    3.084896] [pmOS-rd]: S3C2410 watchdog armed from initramfs (/dev/watchdog0, timeout=60s, interval=10s, pid=3567)`
+  - `[    4.386493] [pmOS-rd]: Resize root partition: skipped (direct partition /dev/sda32)`
+  - `[    4.393415] [pmOS-rd]: Auto-repair and check 'ext' filesystem (/dev/sda32)`
+  - `[    4.433585] [pmOS-rd]: pmOS_root: clean, 2100953/61816832 files, 27174111/247238651 blocks`
+  - `[    4.474023] [pmOS-rd]: Not resizing 'ext4' root filesystem (/dev/sda32): already at full size`
+  - `[    4.676454] [pmOS-rd]: S3C2410 watchdog released before switch_root (pid=3567)`
+  - `0` hits for `Unable to resize root partition`, `failed to find qualifying partition`, or `Please run 'e2fsck -f /dev/sda32' first.`.
+- System health: `systemctl is-system-running == running`, `0` failed units (`system`, `user@1000`, `user@10000`), `systemd-analyze` `31.564s`, `dmesg -l err,crit,alert,emerg` / `journalctl -b -p err..emerg` / `/sys/fs/pstore/` empty, `debian-s10-boot-health-gate` `healthy` (`0/5`), `card1-DSI-1` `connected`, `s10-bt-health` `healthy`, `mmcli -L` `SM-G975F`, `s10-sensorhub`/`s10-gnss-gpsd`/`s10-gnss-geoclue`/`s10modemd`/`s10-cp-bringup`/`ModemManager` `active`, `@DEFAULT_AUDIO_SINK@` `Volume: 0.59 [MUTED]`.
