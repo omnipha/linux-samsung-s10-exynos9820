@@ -841,6 +841,44 @@ def ctl_serve(m, srv):
         c.close()
 
 
+REFRESH_INTERVAL = 30.0
+
+
+def _active_loop_deadlines(m, last_refresh, refresh_interval=REFRESH_INTERVAL):
+    """Return monotonic deadlines that must wake main()'s select() loop."""
+    deadlines = [0.0 if last_refresh is None else last_refresh + refresh_interval]
+    voice = getattr(m, 'voice', None)
+    call = getattr(voice, 'call', None)
+    if call and call.get('stat') == 4:
+        deadlines.append(getattr(voice, 'last_ring', 0.0) + 3.0)
+    sms = getattr(m, 'sms', None)
+    if sms is not None:
+        inp = getattr(sms, 'input', None)
+        if inp and not inp.get('expired') and 'deadline' in inp:
+            deadlines.append(inp['deadline'])
+        pending = getattr(sms, 'pending', None)
+        if pending and pending.get('at') is not None and 'deadline' in pending:
+            deadlines.append(pending['deadline'])
+    telephony = getattr(m, 'telephony', None)
+    applied_at = getattr(telephony, 'applied_at', None)
+    if applied_at is not None:
+        deadlines.append(applied_at + 90.0)
+    return deadlines
+
+
+def _loop_select_timeout(evt, now, last_refresh, refresh_interval=REFRESH_INTERVAL, extra_deadlines=()):
+    """Return select() timeout: 5 ms polling without evt, else bounded by earliest deadline."""
+    if evt is None:
+        return 0.005
+    deadlines = [0.0 if last_refresh is None else last_refresh + refresh_interval]
+    deadlines.extend(extra_deadlines)
+    remaining = min(deadlines) - now
+    if remaining <= 0:
+        return 0.0
+    # Add 1 ms slack so hrtimer rounding does not wake just before >= deadline.
+    return remaining + 0.001
+
+
 def _sd_notify_ready():
     addr = os.environ.pop('NOTIFY_SOCKET', None)
     if not addr:
@@ -864,7 +902,7 @@ def main():
     at = AT(m)
     ctl = ctl_open()
     _sd_notify_ready()
-    last = 0
+    last = time.monotonic()
     while True:
         m.pump()
         m.telephony.consider(m)
@@ -876,8 +914,14 @@ def main():
             except OSError:
                 pass  # retain CMTI for next loop if no AT reader yet
         fds = [at.master, ctl] + ([m.net] if m.net is not None else []) + ([m.evt] if m.evt is not None else [])
-        # with interrupts we can sleep long; without, poll every 5 ms like before
-        r, _, _ = select.select(fds, [], [], 0.5 if m.evt is not None else 0.005)
+        # With interrupts, sleep until the next refresh/timer deadline; without, poll every 5 ms.
+        timeout = _loop_select_timeout(
+            m.evt,
+            time.monotonic(),
+            last,
+            extra_deadlines=_active_loop_deadlines(m, last)[1:],
+        )
+        r, _, _ = select.select(fds, [], [], timeout)
         if m.evt is not None and m.evt in r:
             try:
                 os.read(m.evt, 4)
@@ -885,8 +929,9 @@ def main():
                 pass
         if ctl in r:
             ctl_serve(m, ctl)
-        if time.time() - last > 30:
-            last = time.time()
+        now = time.monotonic()
+        if now - last >= REFRESH_INTERVAL:
+            last = now
             m.refresh_dynamic()
         if at.master not in r:
             continue

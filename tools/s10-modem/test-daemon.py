@@ -344,5 +344,40 @@ class Tests(unittest.TestCase):
         self.m.wait_evt.assert_not_called()
         self.m.refresh_dynamic.assert_called_once()
 
+    def test_loop_select_timeout_deadline_and_no_evt_fallback(self):
+        fn_tree = ast.parse(source)
+        fn_tree.body = [
+            n for n in fn_tree.body
+            if isinstance(n, (ast.Assign, ast.FunctionDef))
+            and (isinstance(n, ast.FunctionDef) and n.name in ('_active_loop_deadlines', '_loop_select_timeout')
+                 or isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == 'REFRESH_INTERVAL' for t in n.targets))
+        ]
+        fn_ns = {}
+        exec(compile(fn_tree, 'actual-loop-timeout', 'exec'), fn_ns)
+        loop_timeout = fn_ns['_loop_select_timeout']
+        active_deadlines = fn_ns['_active_loop_deadlines']
+
+        # Without evt fd, keep the exact 5 ms fallback unchanged.
+        self.assertEqual(loop_timeout(None, 100.0, 99.0), 0.005)
+        self.assertEqual(loop_timeout(None, 100.0, None), 0.005)
+
+        # With evt fd open, timeout tracks the 30 s refresh_dynamic() deadline (+1 ms slack).
+        self.assertEqual(loop_timeout(4, 100.0, None), 0.0)
+        self.assertAlmostEqual(loop_timeout(4, 100.0, 100.0), 30.001, places=4)
+        self.assertAlmostEqual(loop_timeout(4, 118.5, 100.0), 11.501, places=4)
+        self.assertEqual(loop_timeout(4, 130.0, 100.0), 0.0)
+        self.assertEqual(loop_timeout(4, 131.0, 100.0), 0.0)
+
+        # Active voice/SMS/telephony timers still cap the wait earlier than 30 s.
+        self.m.voice = Mock(call={'stat': 4}, last_ring=105.0)
+        self.m.sms = Mock(input={'expired': False, 'deadline': 107.0}, pending=None)
+        self.m.telephony = Mock(applied_at=102.0)
+        deadlines = active_deadlines(self.m, 100.0)
+        self.assertIn(130.0, deadlines)
+        self.assertIn(108.0, deadlines)
+        self.assertIn(107.0, deadlines)
+        self.assertIn(192.0, deadlines)
+        self.assertAlmostEqual(loop_timeout(4, 106.0, 100.0, extra_deadlines=deadlines[1:]), 1.001, places=4)
+
 
 unittest.main()
