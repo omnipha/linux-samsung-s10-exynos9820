@@ -617,3 +617,20 @@ PR #124 + DE/5 GHz + 60-min soak are now measured on **six** kernels
 #20 stays open only for the owner decision on the production default; the
 24 h observation verdict on `84a2f739` is **not** claimed before it completes
 (earliest `2026-12-02 14:40 UTC`).
+
+---
+
+## 13. Zero-Idle-Poll `beyond2lte-wifi-watchdog` (`#516`, `7.3.8-g5b658a70cfdc`)
+
+- Updated [`tools/s10-wifi/beyond2lte-wifi-watchdog`](../../tools/s10-wifi/beyond2lte-wifi-watchdog)
+  to block with `timeout=None` on the `journalctl` pipe plus a non-blocking
+  self-pipe (`_setup_stop_pipe()`) for instant `SIGTERM`/`SIGINT` exit, and skip
+  `detect_brcmf_iface()` / `read_iface_operstate()` unless a post-resume check
+  deadline has elapsed (`17/17` tests OK in
+  [`test-beyond2lte-wifi-watchdog`](../../tools/s10-wifi/test-beyond2lte-wifi-watchdog)).
+- **Live verification (`measured` on `mb007`, `7.3.8-g5b658a70cfdc`, `boot_id=88404296-2a90-45c2-9c92-4d36b7c65447`):**
+  `sudo systemctl restart beyond2lte-wifi-watchdog.service` completed in
+  `124.4 ms`, `10 s` and `30 s` idle windows dropped from `9` ticks / `10`
+  `voluntary_ctxt_switches` (`10 s`) to **`0` ticks / `0` switches**,
+  `--status` reported `iface=wlp1s0` / `iface_operstate=up`, and `wlp1s0`
+  remained `connected`; see [wifi-watchdog-idle-516.md](wifi-watchdog-idle-516.md).
