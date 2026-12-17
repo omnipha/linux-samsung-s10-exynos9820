@@ -74,6 +74,20 @@ class GnssNmeaBridge:
         self.session_started_at = 0.0
         self.first_rx_at: float | None = None
         self.last_client_left_at: float | None = None
+        stop_r, stop_w = os.pipe()
+        os.set_blocking(stop_r, False)
+        os.set_blocking(stop_w, False)
+        self._stop_r: int | None = stop_r
+        self._stop_w: int | None = stop_w
+        self.sel.register(stop_r, selectors.EVENT_READ, data="stop")
+
+    def request_stop(self) -> None:
+        self.running = False
+        if self._stop_w is not None:
+            try:
+                os.write(self._stop_w, b"\x01")
+            except OSError:
+                pass
 
     def start_server(self) -> None:
         parent = os.path.dirname(self.socket_path)
@@ -288,14 +302,50 @@ class GnssNmeaBridge:
                     self.first_rx_at = time.monotonic()
                 self._broadcast_nmea(ev["sentence"])
 
-    def step(self, timeout: float = 1.0) -> None:
+    def _next_step_timeout(self, now: float | None = None) -> float | None:
+        """Compute select() timeout: block indefinitely when idle with no pending timers."""
+        if not self.running:
+            return 0.0
+        if now is None:
+            now = time.monotonic()
+        deadlines: list[float] = []
+        if self.clients and self.fd_r is None and self.last_connect_attempt > 0.0:
+            deadlines.append(self.last_connect_attempt + 1.0)
+        if not self.clients and self.gnss_active and self.last_client_left_at is not None:
+            stop_at = self.last_client_left_at + self.stop_grace_s
+            if self.first_rx_at is not None:
+                stop_at = max(stop_at, self.first_rx_at + self.min_session_s)
+            elif self.min_session_s > 0:
+                stop_at = max(
+                    stop_at,
+                    self.session_started_at + max(self.startup_timeout_s, self.min_session_s),
+                )
+            deadlines.append(stop_at)
+        if not deadlines:
+            return None
+        earliest = min(deadlines)
+        return max(0.0, (earliest - now) + 0.001)
+
+    def step(self, timeout: float | None = None) -> None:
+        if not self.running:
+            return
         if self.clients and self.fd_r is None:
             self._open_gnss_pipes()
         self._maybe_stop_session()
 
-        events = self.sel.select(timeout=timeout)
+        select_timeout = self._next_step_timeout()
+        if timeout is not None:
+            select_timeout = timeout if select_timeout is None else min(timeout, select_timeout)
+
+        events = self.sel.select(timeout=select_timeout)
         for key, _ in events:
-            if key.data == "accept":
+            if key.data == "stop":
+                if self._stop_r is not None:
+                    try:
+                        os.read(self._stop_r, 64)
+                    except OSError:
+                        pass
+            elif key.data == "accept":
                 self._accept_client()
             elif key.data == "client":
                 conn = key.fileobj
@@ -311,12 +361,30 @@ class GnssNmeaBridge:
             elif key.data == "gnss_rx":
                 self._drain_gnss_rx()
 
+        if not self.running:
+            return
         self._maybe_stop_session()
 
     def close(self) -> None:
         for fd in list(self.clients):
             self._drop_client(fd)
         self._close_gnss_pipes(send_stop=True)
+        if self._stop_r is not None:
+            try:
+                self.sel.unregister(self._stop_r)
+            except KeyError:
+                pass
+            try:
+                os.close(self._stop_r)
+            except OSError:
+                pass
+            self._stop_r = None
+        if self._stop_w is not None:
+            try:
+                os.close(self._stop_w)
+            except OSError:
+                pass
+            self._stop_w = None
         if self.server is not None:
             try:
                 self.sel.unregister(self.server)
@@ -355,7 +423,7 @@ def main() -> int:
     )
 
     def _stop(_signum, _frame):
-        bridge.running = False
+        bridge.request_stop()
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
@@ -364,7 +432,7 @@ def main() -> int:
     print(f"[gnss-geoclue] Listening on {args.socket} (nv_dir={args.nv_dir})", flush=True)
     try:
         while bridge.running:
-            bridge.step(timeout=1.0)
+            bridge.step()
     finally:
         bridge.close()
     return 0
