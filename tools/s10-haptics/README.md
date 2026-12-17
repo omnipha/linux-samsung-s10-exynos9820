@@ -20,7 +20,11 @@ Reference evidence:
 - `s10-haptic-measure.py`: Reproducible `EVIOCSFF` (`FF_RUMBLE`) magnitude
   sweep helper reading `/sys/kernel/debug/pwm` and `/sys/class/regulator/`.
 - `s10-haptic-check.sh`: Read-only verification hook checking config syntax,
-  `fbd-theme-validate` (when available), and `/dev/input/event0` binding.
+  `fbd-theme-validate` (when available), `"$device"` theme selection (`theme='default'`),
+  expected PWM duty values (`28991`/`33568`/`38146` ns), and `/dev/input/event0` binding.
+- `test-haptic-selection.py` & `Makefile`: Unit tests and `make -C tools/s10-haptics check`
+  target covering `$device` selection, `90_beyond2lte_feedbackd.gschema.override`,
+  and rejection of `theme='samsung,beyond2lte'`.
 
 ## Basis of Chosen Magnitudes (Measured, 2026-12-02)
 
@@ -89,10 +93,5 @@ SUBSYSTEM=="input", KERNEL=="event*", SUBSYSTEMS=="input", ATTRS{name}=="max7769
 ## Validation
 
 ```sh
-sh -n tools/s10-haptics/10-beyond2lte-haptic.conf
-sh -n tools/s10-haptics/s10-haptic-check.sh
-python3 -m py_compile tools/s10-haptics/s10-haptic-measure.py
-python3 tools/s10-haptics/s10-haptic-measure.py --self-test
-fbd-theme-validate --compatible samsung,beyond2lte tools/s10-haptics/samsung,beyond2lte.json
-sh tools/s10-haptics/s10-haptic-check.sh
+make -C tools/s10-haptics check
 ```

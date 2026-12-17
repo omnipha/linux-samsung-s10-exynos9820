@@ -52,7 +52,7 @@ Ensure `/etc/systemd/user/deck.service.d` is world-readable (`0755`, drop-in `06
 
 Installed `feedbackd` (`0.8.2-1`), `feedbackd-common` (`0.8.2-1`), and `feedbackd-device-themes` (`0.8.3-2`) with `--no-install-recommends`:
 - [udev/90-feedbackd.rules](../../../tools/s10-debian/udev/90-feedbackd.rules) (`/etc/udev/rules.d/90-feedbackd.rules`) tags `ATTRS{name}=="max77693-haptic"` (`/dev/input/event0`) with `TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"` and omits `*:torch` `fbd-ledctrl` (no `ledtrig-pattern` in kernel; camera torch is managed by `deck` via `logind` `SetBrightness` on `white:torch`).
-- [kiosk-session/90_beyond2lte_feedbackd.gschema.override](../../../tools/s10-debian/kiosk-session/90_beyond2lte_feedbackd.gschema.override) (`/usr/share/glib-2.0/schemas/`) and `omnipha-ui-session` enforce `org.sigxcpu.feedbackd` `profile='quiet'` and `prefer-flash=false` (haptic only, no audio output).
+- [kiosk-session/90_beyond2lte_feedbackd.gschema.override](../../../tools/s10-debian/kiosk-session/90_beyond2lte_feedbackd.gschema.override) (`/usr/share/glib-2.0/schemas/`) and `omnipha-ui-session` enforce `org.sigxcpu.feedbackd` `profile='quiet'` and `prefer-flash=false` (haptic only, no audio output), keeping `theme='default'` so `feedbackd` (`0.8.2-1`) expands `"name": "$device"` via DT `compatible` (`samsung,beyond2lte`) and loads `/usr/share/feedbackd/themes/samsung,beyond2lte.json` (verified via `G_MESSAGES_DEBUG` and live `fbcli` `pwm-1` duties `28991`/`33568`/`38146 ns`, `make -C tools/s10-haptics check` green; explicitly setting `theme='samsung,beyond2lte'` emits `fbd-theme-expander-CRITICAL: Theme 'samsung,beyond2lte' not found` and falls back to `default.json` only, `#520`).
 
 ## 5. Boot Health Gate & Verification Helpers
 
