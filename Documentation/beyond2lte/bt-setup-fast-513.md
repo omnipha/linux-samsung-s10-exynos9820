@@ -124,6 +124,14 @@ Measured on fresh cold boot `boot_id=88404296-2a90-45c2-9c92-4d36b7c65447`
     `bdaddr_class="valid-unicast-global"`, `bdaddr_is_default=false`,
     `matches_target="yes"`, `powered_flips=0`, `setup_unit_state="active"`,
     `setup_unit_result="success"`.
+  - `bluetoothctl show`: `Powered: yes`, `PowerState: on`, `Pairable: yes`.
+  - `systemctl show beyond2lte-bt-setup.service`: `DefaultDependencies=no`,
+    `WantedBy=multi-user.target`,
+    `Before=shutdown.target bluetooth.target bluetooth.service beyond2lte-bt-health.service beyond2lte-bt-setup-retry.service`,
+    `After=sysinit.target systemd-journald.socket sys-kernel-debug.mount system.slice local-fs.target`,
+    `ExecMainStartTimestamp=Thu 2026-12-17 00:33:30 UTC`,
+    `ExecMainExitTimestamp=Thu 2026-12-17 00:33:32 UTC`.
+  - Journal: `s10-bt-setup: hci0 on serial0-0 already patched (hci_revision=173); skipping rebind`.
 - **System health invariants**:
   - `uname -r == 7.3.8-g5b658a70cfdc`, `/proc/sys/kernel/tainted == 0`,
     `/sys/fs/pstore/` empty.
@@ -144,3 +152,12 @@ Measured on fresh cold boot `boot_id=88404296-2a90-45c2-9c92-4d36b7c65447`
     (`c9e9d904eae5f593dbe5621390ccee12`), `LoaderEntryDefault=debian-s10.conf`,
     `LoaderEntrySelected=debian-s10.conf`, `LoaderEntryOneShot` absent.
   - `@DEFAULT_AUDIO_SINK@`: `Volume: 0.59 [MUTED]`.
+
+---
+
+## 4. Not Measured
+
+- Audio output (forbidden without owner authorization).
+- Outdoor sky GNSS fix, physical SIM cellular attach/calls/SMS, and physical Bluetooth peripheral pairing/audio streaming.
+- Multi-reboot soak beyond this single cold-boot verification cycle.
+- Firmware and loader stage times (`16.565s` / `5.266s`, unchanged by this userspace service ordering change).
