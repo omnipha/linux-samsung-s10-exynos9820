@@ -75,11 +75,30 @@ RESUME_PATTERNS = (
 )
 
 _STOP = False
+_STOP_WAKE_R = None
+_STOP_WAKE_W = None
+
+
+def _setup_stop_pipe():
+    """Create a non-blocking self-pipe for immediate signal wakeup in select()."""
+    global _STOP_WAKE_R, _STOP_WAKE_W
+    if _STOP_WAKE_R is not None and _STOP_WAKE_W is not None:
+        return _STOP_WAKE_R, _STOP_WAKE_W
+    r_fd, w_fd = os.pipe()
+    os.set_blocking(r_fd, False)
+    os.set_blocking(w_fd, False)
+    _STOP_WAKE_R, _STOP_WAKE_W = r_fd, w_fd
+    return r_fd, w_fd
 
 
 def _handle_signal(_signum, _frame):
     global _STOP
     _STOP = True
+    if _STOP_WAKE_W is not None:
+        try:
+            os.write(_STOP_WAKE_W, b"\x00")
+        except OSError:
+            pass
 
 
 def log(msg):
@@ -570,6 +589,27 @@ def print_status(
     print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, resolved)}")
 
 
+def _resume_check_due(detector, now):
+    """Return True only when an armed post-resume check has reached its deadline."""
+    return (
+        detector.resume_pending_since is not None
+        and not detector.connected_since_resume
+        and (now - detector.resume_pending_since) > detector.resume_timeout_sec
+    )
+
+
+def _watch_select_timeout(detector, now, poll_interval_sec):
+    """Compute select() timeout: block indefinitely when no resume check is armed."""
+    if detector.resume_pending_since is None or detector.connected_since_resume:
+        return None
+    deadline = detector.resume_pending_since + detector.resume_timeout_sec
+    if now <= deadline:
+        # Sleep just past resume_timeout_sec (strict `>`) so one wakeup evaluates operstate.
+        return max(0.001, (deadline - now) + 0.001)
+    # Deadline passed while reload is still in cooldown; bound retry interval cleanly.
+    return max(poll_interval_sec, 0.05)
+
+
 def watch_journal(
     detector,
     journalctl_bin=DEFAULT_JOURNALCTL,
@@ -586,6 +626,7 @@ def watch_journal(
         f"window={detector.window_sec:.0f}s, cooldown={detector.cooldown_sec:.0f}s, "
         f"resume_timeout={detector.resume_timeout_sec:.0f}s)"
     )
+    stop_r, _ = _setup_stop_pipe()
     while not _STOP:
         proc = subprocess.Popen(
             [journalctl_bin, "-f", "-n", "0", "-o", "cat", "--no-pager", *DEFAULT_JOURNAL_MATCHES],
@@ -598,11 +639,24 @@ def watch_journal(
             fd = proc.stdout.fileno()
             os.set_blocking(fd, False)
             sel.register(fd, selectors.EVENT_READ)
+            sel.register(stop_r, selectors.EVENT_READ)
             buf = ""
             while not _STOP:
-                events = sel.select(timeout=poll_interval_sec)
+                timeout = _watch_select_timeout(detector, monotonic_fn(), poll_interval_sec)
+                events = sel.select(timeout=timeout)
                 eof = False
-                if events:
+                fd_ready = False
+                for key, _mask in events:
+                    if key.fileobj == stop_r:
+                        try:
+                            os.read(stop_r, 64)
+                        except OSError:
+                            pass
+                    elif key.fileobj == fd:
+                        fd_ready = True
+                if _STOP:
+                    break
+                if fd_ready:
                     while True:
                         try:
                             chunk = os.read(fd, 4096)
@@ -617,12 +671,14 @@ def watch_journal(
                             if detector.process_line(line, monotonic_fn()):
                                 log("scan failure threshold reached; reloading brcmfmac")
                                 reload_fn()
-                active_iface = detect_brcmf_iface(sysfs_net_dir, fallback=ifname)
-                if detector.check_resume_timeout(
-                    monotonic_fn(), read_iface_operstate(sysfs_net_dir, active_iface)
-                ):
-                    log(f"{active_iface} remained down after resume; reloading brcmfmac")
-                    reload_fn()
+                now = monotonic_fn()
+                if _resume_check_due(detector, now):
+                    active_iface = detect_brcmf_iface(sysfs_net_dir, fallback=ifname)
+                    if detector.check_resume_timeout(
+                        now, read_iface_operstate(sysfs_net_dir, active_iface)
+                    ):
+                        log(f"{active_iface} remained down after resume; reloading brcmfmac")
+                        reload_fn()
                 if eof:
                     break
         finally:
@@ -659,6 +715,7 @@ def parse_args(argv):
 
 
 def main(argv=None):
+    _setup_stop_pipe()
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 

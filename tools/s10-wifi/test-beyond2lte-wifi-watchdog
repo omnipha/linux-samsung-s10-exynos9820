@@ -378,6 +378,143 @@ class TestReloadAndCLI(unittest.TestCase):
         self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
         self.assertEqual(nmcli_log.read_text(encoding="utf-8").splitlines(), ["radio wifi off", "radio wifi on"])
 
+    def test_watch_select_timeout_and_idle_zero_sysfs_polling(self):
+        det = self.mod.ScanStallDetector(resume_timeout_sec=60.0, cooldown_sec=180.0, coalesce_sec=1.5)
+        self.assertIsNone(self.mod._watch_select_timeout(det, 10.0, 1.0))
+        self.assertFalse(self.mod._resume_check_due(det, 10.0))
+
+        det.process_line("kernel: PM: suspend exit", 100.0)
+        self.assertAlmostEqual(self.mod._watch_select_timeout(det, 110.0, 1.0), 50.001, places=3)
+        self.assertFalse(self.mod._resume_check_due(det, 160.0))
+        self.assertTrue(self.mod._resume_check_due(det, 160.01))
+        self.assertAlmostEqual(self.mod._watch_select_timeout(det, 160.01, 1.0), 1.0, places=3)
+
+        det.process_line("wpa_supplicant: wlp1s0: CTRL-EVENT-CONNECTED", 120.0)
+        self.assertIsNone(self.mod._watch_select_timeout(det, 120.0, 1.0))
+
+    def test_watch_mode_idle_blocks_without_sysfs_poll_and_exits_fast_on_sigterm(self):
+        mock_bin = self.root / "bin_idle"
+        mock_bin.mkdir()
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text("#!/bin/sh\nwhile true; do sleep 30; done\n", encoding="utf-8")
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_mp.chmod(0o755)
+
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nmcli.chmod(0o755)
+
+        # Remove sysfs iface after startup; idle watch must not poll it or fail.
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env={
+                **os.environ,
+                "BEYOND2LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND2LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND2LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND2LTE_NM_CONF": str(self.nm_conf),
+                "BEYOND2LTE_LOCK_FILE": str(self.root / "wifi_idle.lock"),
+                "BEYOND2LTE_JOURNALCTL": str(fake_jctl),
+                "BEYOND2LTE_MODPROBE": str(fake_mp),
+                "BEYOND2LTE_NMCLI": str(fake_nmcli),
+                "BEYOND2LTE_POLL_INTERVAL": "0.05",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            time.sleep(0.35)
+            # Check voluntary_ctxt_switches stays bounded while blocked on idle pipe.
+            def read_vol_switches():
+                for line in Path(f"/proc/{proc.pid}/status").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("voluntary_ctxt_switches:"):
+                        return int(line.split()[1])
+                return 0
+
+            sw0 = read_vol_switches()
+            time.sleep(0.5)
+            sw1 = read_vol_switches()
+            self.assertLessEqual(sw1 - sw0, 1, f"unexpected idle wakeups: {sw0} -> {sw1}")
+
+            t0 = time.monotonic()
+            proc.terminate()
+            out, err = proc.communicate(timeout=2)
+            elapsed = time.monotonic() - t0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertEqual(proc.returncode, 0, f"stdout={out} stderr={err}")
+        self.assertLess(elapsed, 1.0, f"SIGTERM exit took too long: {elapsed:.3f}s")
+
+    def test_watch_mode_mock_resume_timeout_triggers_reload(self):
+        mock_bin = self.root / "bin_resume"
+        mock_bin.mkdir()
+        modprobe_log = self.root / "modprobe_resume.log"
+        nmcli_log = self.root / "nmcli_resume.log"
+        (self.sys_net / "wlp1s0" / "operstate").write_text("down\n", encoding="utf-8")
+
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text(
+            "#!/bin/sh\n"
+            "printf 'PM: suspend exit\\n'\n"
+            "sleep 2\n",
+            encoding="utf-8",
+        )
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text(f"#!/bin/sh\necho \"$@\" >> {modprobe_log}\nexit 0\n", encoding="utf-8")
+        fake_mp.chmod(0o755)
+
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text(f"#!/bin/sh\necho \"$@\" >> {nmcli_log}\nexit 0\n", encoding="utf-8")
+        fake_nmcli.chmod(0o755)
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env={
+                **os.environ,
+                "BEYOND2LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND2LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND2LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND2LTE_NM_CONF": str(self.nm_conf),
+                "BEYOND2LTE_LOCK_FILE": str(self.root / "wifi_resume.lock"),
+                "BEYOND2LTE_JOURNALCTL": str(fake_jctl),
+                "BEYOND2LTE_MODPROBE": str(fake_mp),
+                "BEYOND2LTE_NMCLI": str(fake_nmcli),
+                "BEYOND2LTE_RESUME_TIMEOUT": "0.15",
+                "BEYOND2LTE_POLL_INTERVAL": "0.05",
+                "BEYOND2LTE_SETTLE": "0",
+                "BEYOND2LTE_NM_SETTLE": "0",
+                "BEYOND2LTE_WAIT_IFACE": "1",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(40):
+                if nmcli_log.exists() and len(nmcli_log.read_text(encoding="utf-8").splitlines()) >= 2:
+                    break
+                time.sleep(0.05)
+            proc.terminate()
+            out, err = proc.communicate(timeout=2)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertTrue(modprobe_log.exists(), f"stdout={out} stderr={err}")
+        self.assertIn("wlp1s0 remained down after resume; reloading brcmfmac", out)
+        self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
+        self.assertEqual(nmcli_log.read_text(encoding="utf-8").splitlines(), ["radio wifi off", "radio wifi on"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
