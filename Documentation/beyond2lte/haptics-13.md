@@ -143,9 +143,58 @@ Added in [`tools/s10-haptics/`](../../tools/s10-haptics/):
 
 ---
 
-## 5. Open Items (Issue #13 Remains Open)
+## 5. Live `feedbackd` `$device` Theme Selection & Event Duties (`#520`, `7.3.8-g5b658a70cfdc`)
 
-- **Owner hand check:** Subjective confirmation by hand that the magnitude steps
-  (`0x4000` vs `0x8000` vs `0xffff`) are clearly distinguishable on the chassis.
-- **Phosh haptic impression:** Manual installation of `samsung,beyond2lte.json`
-  and owner evaluation of touch/key/notification haptic feel in Phosh.
+Measured on `mb007` (`7.3.8-g5b658a70cfdc`, `boot_id=88404296-2a90-45c2-9c92-4d36b7c65447`,
+Debian trixie, `feedbackd 0.8.2-1`):
+
+- **Correct selection (`org.sigxcpu.feedbackd theme == 'default'`):**
+  - Alongside `profile='quiet'` and `prefer-flash=false` from
+    [`90_beyond2lte_feedbackd.gschema.override`](../../tools/s10-debian/kiosk-session/90_beyond2lte_feedbackd.gschema.override),
+    keeping `theme='default'` enables `feedbackd`'s `gm_device_tree_get_compatibles()`
+    (`samsung,beyond2lte`) lookup and `$device` expansion (`"name": "$device"`,
+    `"parent-name": "default"`), automatically loading
+    `/usr/share/feedbackd/themes/samsung,beyond2lte.json` (byte-identical to
+    [`tools/s10-haptics/samsung,beyond2lte.json`](../../tools/s10-haptics/samsung,beyond2lte.json))
+    over `/usr/share/feedbackd/themes/default.json`.
+  - `G_MESSAGES_DEBUG=all /usr/libexec/feedbackd` confirms:
+    `fbd-theme-expander-INFO: Loading theme file at '/usr/share/feedbackd/themes/samsung,beyond2lte.json'`
+    and `Loading themefile for compatible 'samsung,beyond2lte' at: /usr/share/feedbackd/themes/samsung,beyond2lte.json`.
+- **Why explicit `theme='samsung,beyond2lte'` breaks selection (measured `CRITICAL`):**
+  - Setting `org.sigxcpu.feedbackd theme` to `'samsung,beyond2lte'` causes
+    `feedbackd` to look for a named theme `"samsung,beyond2lte"` instead of
+    expanding `"$device"`, emitting:
+    `fbd-theme-expander-CRITICAL **: Theme 'samsung,beyond2lte' not found, falling back to default theme`
+    (observed on `2026-12-17` at `21:16:30Z`, `21:20:35Z`, and `21:29:17Z`),
+    skipping `samsung,beyond2lte.json`, and loading only `default.json`.
+- **Live `/sys/kernel/debug/pwm` (`pwm-1 (haptic)`) per `fbcli` event (`theme='default'`, `profile='quiet'`):**
+
+  | `fbcli -E <event>` | Theme magnitude | Measured `pwm-1` active | Post-event state |
+  |---|---:|---|---|
+  | `button-pressed` | `0.25` | `enabled, 28991/48828 ns` | `disabled, 28991/48828 ns` |
+  | `key-pressed` | `0.25` | `enabled, 28991/48828 ns` | `disabled, 28991/48828 ns` |
+  | `window-close` | `0.25` | `enabled, 28991/48828 ns` | `disabled, 28991/48828 ns` |
+  | `notification-new-generic` | `0.50` | `enabled, 33568/48828 ns` | `disabled, 33568/48828 ns` |
+  | `phone-incoming-call` | `0.75` | `enabled` ramping to `38146/48828 ns` | `disabled, 38146/48828 ns` |
+
+  (`notification-new-generic` yields `33568 ns` because `fbd-dev-vibra` maps
+  `0.50` via `int(0.50 * 0xffff) = 32767` rather than `0x8000 = 32768`;
+  under `default.json` without `samsung,beyond2lte.json`, `notification-new-generic`
+  would be `0.25` / `28991 ns` and `phone-incoming-call` would be `0.50` /
+  `33568 ns`.)
+- **Automated validation (`make -C tools/s10-haptics check`):**
+  - `test-haptic-selection.py` (`4/4` OK), `s10-haptic-measure.py --self-test`
+    (`SELF_TEST_OK`), and `s10-haptic-check.sh` (`HAPTIC_PROFILE_CHECK_OK`)
+    verify `"name": "$device"`, `"parent-name": "default"`, `theme='default'`
+    (rejecting `'samsung,beyond2lte'`), byte-identical installed theme JSON, and
+    the `28991`/`33568`/`38146` ns duty calculations.
+
+---
+
+## 6. Not Measured / Open Items (Issue #13 Remains Open)
+
+- **Owner hand check (`#13`):** Subjective confirmation by hand that the
+  magnitude steps (`0x4000` vs `0x8000` vs `0xffff`) are clearly
+  distinguishable on the chassis and subjective haptic feel in `deck`/`rudder`.
+- **Audio output:** Sound cues remain muted (`@DEFAULT_AUDIO_SINK@`
+  `Volume: 0.59 [MUTED]`).

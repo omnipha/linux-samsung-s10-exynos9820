@@ -43,7 +43,7 @@
 | ✅ | Microphone | `48 kHz` stereo ambient recording works ([audio-pdn-244.md](audio-pdn-244.md)) | None |
 | 🟡 | Wired headset | 3.5 mm jack detection and headset audio path wired ([extcon-madera.md](extcon-madera.md)) | [Headset playback & mic (#418)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/418) |
 | ⚪ | Bluetooth audio | Controller voice path configured; no audio streamed yet ([bluetooth-19.md](bluetooth-19.md)) | [Bluetooth pairing & audio (#19)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/19) |
-| ✅ | Vibration | 6-step vibration ladder and feedback theme verified ([haptics-13.md](haptics-13.md)) | [Owner low-step check (#13)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/13) |
+| ✅ | Vibration | 6-step vibration ladder and `$device` feedback theme (`theme='default'`, `28991`/`33568`/`38146` ns) verified ([haptics-13.md](haptics-13.md)) | [Owner low-step check (#13)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/13) |
 
 ## 🖥️ Display, keys and USB
 
