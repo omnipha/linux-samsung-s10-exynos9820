@@ -25,11 +25,16 @@ class FakeMgmt:
         powered: bool = False,
         transient_reads: int = 0,
         set_addr_status: int = 0,
+        auto_power_on_on_set_addr: bool = False,
+        auto_off_reads: int = 0,
     ):
         self.bdaddr_le = initial_le
         self.powered = powered
         self.transient_reads = transient_reads
         self.set_addr_status = set_addr_status
+        self.auto_power_on_on_set_addr = auto_power_on_on_set_addr
+        self.auto_off_reads = auto_off_reads
+        self.read_info_calls = 0
         self.set_addr_calls = []
         self.set_power_calls = []
 
@@ -40,11 +45,16 @@ class FakeMgmt:
         pass
 
     def read_info(self, index: int, allow_transient: bool = False):
+        self.read_info_calls += 1
         if self.transient_reads > 0:
             self.transient_reads -= 1
             if allow_transient:
                 return None
             raise RuntimeError("MGMT_OP_READ_INFO failed (status=0x11)")
+        if self.powered and self.auto_off_reads > 0:
+            self.auto_off_reads -= 1
+            if self.auto_off_reads == 0:
+                self.powered = False
         return {
             "bdaddr_le": self.bdaddr_le,
             "version": 9,
@@ -66,6 +76,8 @@ class FakeMgmt:
         if self.set_addr_status != 0:
             return self.set_addr_status
         self.bdaddr_le = bdaddr_le
+        if self.auto_power_on_on_set_addr:
+            self.powered = True
         return 0
 
 
@@ -631,6 +643,33 @@ class TestS10BtSetup(unittest.TestCase):
         self.assertEqual(rebind_calls, [])
         self.assertIn("already patched (hci_revision=173); skipping rebind", stdout)
         self.assertIn("matches_target=yes", stdout)
+
+    def test_apply_does_not_wait_for_hci_auto_off_by_default(self):
+        mgmt = FakeMgmt(
+            self.BCM4375_DEF_LE,
+            powered=False,
+            auto_power_on_on_set_addr=True,
+            auto_off_reads=5,
+        )
+        res = mod.apply_public_bdaddr(mgmt, 0, self.TEST_ADDR_LE, poll_interval=0.01)
+        self.assertTrue(res["matches_target"])
+        self.assertTrue(res["powered"])
+        # Initial read + single readback after set_public_address; no auto-off polling loop.
+        self.assertEqual(mgmt.read_info_calls, 2)
+
+    def test_apply_waits_for_hci_auto_off_when_requested(self):
+        mgmt = FakeMgmt(
+            self.BCM4375_DEF_LE,
+            powered=False,
+            auto_power_on_on_set_addr=True,
+            auto_off_reads=3,
+        )
+        res = mod.apply_public_bdaddr(
+            mgmt, 0, self.TEST_ADDR_LE, poll_interval=0.005, wait_auto_off=0.5
+        )
+        self.assertTrue(res["matches_target"])
+        self.assertFalse(res["powered"])
+        self.assertEqual(mgmt.read_info_calls, 4)
 
 
 if __name__ == "__main__":

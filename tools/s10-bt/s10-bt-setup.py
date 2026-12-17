@@ -91,7 +91,7 @@ BT_OF_COMPAT = "brcm,bcm4329-bt"
 DEFAULT_APPLY_ATTEMPTS = 3
 DEFAULT_FALLBACK_APPLY_ATTEMPTS = 2
 DEFAULT_ATTEMPT_TIMEOUT = 45.0
-DEFAULT_POLL_INTERVAL = 0.25
+DEFAULT_POLL_INTERVAL = 0.05
 DEFAULT_HCI_WAIT_TIMEOUT = 10.0
 # Keep total setup runtime strictly below beyond2lte-bt-setup.service
 # TimeoutStartSec=600 (60 s safety headroom).
@@ -273,7 +273,7 @@ def wait_for_hci_revision(
     hci_name: str,
     debugfs_root: str = "/sys/kernel/debug",
     timeout: int = 30,
-    poll_interval: float = 0.5,
+    poll_interval: float = 0.1,
 ):
     """Wait for hci_revision debugfs file when HCI_SETUP is still running."""
     if not os.path.isdir(os.path.join(debugfs_root, "bluetooth")):
@@ -449,6 +449,7 @@ def apply_public_bdaddr(
     attempts: int = DEFAULT_APPLY_ATTEMPTS,
     attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
     deadline=None,
+    wait_auto_off: float = 0.0,
 ) -> dict:
     """Ensure hci<index> uses target_le via MGMT_OP_SET_PUBLIC_ADDRESS (0x0039).
 
@@ -477,6 +478,7 @@ def apply_public_bdaddr(
                 restore_power=restore_power,
                 attempt_timeout=attempt_timeout,
                 deadline=deadline,
+                wait_auto_off=wait_auto_off,
             )
         except Exception as exc:  # noqa: BLE001 - retried below
             last_exc = exc
@@ -515,6 +517,7 @@ def _apply_public_bdaddr_once(
     restore_power: bool = True,
     attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
     deadline=None,
+    wait_auto_off: float = 0.0,
 ) -> dict:
     before = wait_read_info(
         mgmt,
@@ -587,9 +590,9 @@ def _apply_public_bdaddr_once(
             timeout=_effective_timeout(attempt_timeout, deadline),
             poll_interval=poll_interval,
         )
-    elif not was_powered and after["powered"]:
-        # Wait briefly for kernel HCI_AUTO_OFF when controller started powered off
-        auto_deadline = time.monotonic() + _effective_timeout(2.0, deadline)
+    elif not was_powered and after["powered"] and wait_auto_off > 0:
+        # Optionally wait for kernel HCI_AUTO_OFF when controller started powered off
+        auto_deadline = time.monotonic() + _effective_timeout(wait_auto_off, deadline)
         while after["powered"]:
             rem = auto_deadline - time.monotonic()
             if rem <= 0:
