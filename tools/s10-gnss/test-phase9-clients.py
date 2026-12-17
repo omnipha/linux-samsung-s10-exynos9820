@@ -284,6 +284,128 @@ class TestGeoClueNmeaBridge(unittest.TestCase):
                         except OSError:
                             pass
 
+    def test_next_step_timeout_idle_retry_and_holdover_deadlines(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = geoclue_bridge.GnssNmeaBridge(
+                nv_dir=tmp,
+                socket_path=os.path.join(tmp, "gps-share.sock"),
+                stop_grace_s=5.0,
+                min_session_s=5.0,
+                startup_timeout_s=30.0,
+            )
+            try:
+                self.assertIsNone(bridge._next_step_timeout(now=100.0))
+
+                # Waiting for gpsd pipes while client is connected uses 1.0 s retry deadline.
+                bridge.clients[99] = None  # type: ignore[assignment]
+                bridge.last_connect_attempt = 100.0
+                self.assertAlmostEqual(
+                    bridge._next_step_timeout(now=100.25), 0.751, places=3
+                )
+
+                # Pipes open and client connected: block on pipe/socket fds with no timer.
+                bridge.fd_r = 98
+                self.assertIsNone(bridge._next_step_timeout(now=100.25))
+
+                # Disconnected before first NMEA: wait for startup_timeout_s.
+                bridge.clients.clear()
+                bridge.gnss_active = True
+                bridge.session_started_at = 100.0
+                bridge.last_client_left_at = 101.0
+                self.assertAlmostEqual(
+                    bridge._next_step_timeout(now=102.0), 28.001, places=3
+                )
+
+                # After first NMEA: wait for max(stop_grace_s, min_session_s).
+                bridge.first_rx_at = 103.0
+                bridge.last_client_left_at = 104.0
+                self.assertAlmostEqual(
+                    bridge._next_step_timeout(now=104.5), 4.501, places=3
+                )
+
+                bridge.request_stop()
+                self.assertEqual(bridge._next_step_timeout(now=104.5), 0.0)
+            finally:
+                bridge.clients.clear()
+                bridge.fd_r = None
+                bridge.gnss_active = False
+                bridge.close()
+
+    def test_idle_step_blocks_until_request_stop_and_single_step_holdover(self):
+        import socket
+        import tempfile
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, "gps-share.sock")
+            bridge = geoclue_bridge.GnssNmeaBridge(
+                nv_dir=tmp,
+                socket_path=sock_path,
+                stop_grace_s=0.05,
+                min_session_s=0.05,
+                startup_timeout_s=1.0,
+            )
+            r_cmd, w_cmd = os.pipe()
+            r_jni, w_jni = os.pipe()
+            os.set_blocking(r_cmd, False)
+            os.set_blocking(r_jni, False)
+            bridge.start_server()
+            try:
+                # 1. Verify holdover stop fires on a single step() call with timeout=None.
+                bridge.fd_w = w_cmd
+                bridge.fd_r = r_jni
+                bridge.sel.register(r_jni, 1, data="gnss_rx")
+
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client.connect(sock_path)
+                bridge.step(timeout=0.05)
+                self.assertTrue(bridge.gnss_active)
+                self.assertEqual(os.read(r_cmd, 64), gnss.build_start_cmd())
+
+                line = b"$GPGGA,000001.00,,,,,0,00,999.9,,M,,M,,*67\r\n"
+                payload = (
+                    gnss.pack_bytes(struct.pack("<q", 1796065764136))
+                    + gnss.pack_int(len(line))
+                    + gnss.pack_bytes(line)
+                )
+                os.write(w_jni, gnss.pack_ipc_message(gnss.CAT_HAL_CB, gnss.CB_NMEA, payload))
+                bridge.step(timeout=0.05)
+                self.assertIsNotNone(bridge.first_rx_at)
+
+                client.close()
+                bridge.step(timeout=0.05)
+                self.assertTrue(bridge.gnss_active)
+
+                # Blocking step() (timeout=None) wakes at holdover deadline and sends gps_stop.
+                bridge.step()
+                self.assertFalse(bridge.gnss_active)
+                self.assertEqual(os.read(r_cmd, 64), gnss.build_stop_cmd())
+
+                # 2. Verify idle step() blocks with no wakeup until request_stop().
+                def _run_loop() -> None:
+                    while bridge.running:
+                        bridge.step()
+
+                th = threading.Thread(target=_run_loop, daemon=True)
+                th.start()
+                time.sleep(0.05)
+                self.assertTrue(th.is_alive())
+                t0 = time.monotonic()
+                bridge.request_stop()
+                th.join(timeout=0.5)
+                self.assertFalse(th.is_alive())
+                self.assertLess(time.monotonic() - t0, 0.25)
+            finally:
+                bridge.close()
+                for fd in (r_cmd, w_jni):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
 
 class TestGpsdXmlConfig(unittest.TestCase):
     def test_write_config_only_disables_rild(self):
