@@ -921,3 +921,29 @@ returned `00 01 00 00 00`, whereas writing `01 02 00 01 01` (`Write_SCO_PCM_Int_
   `dmesg -l err,crit,alert,emerg` empty, `debian-s10-boot-health-gate`
   `effective_default=debian-s10.conf` (`last_result=healthy`). Live A2DP/HFP
   audio still awaits a physical Bluetooth peripheral.
+
+---
+
+## 15. Non-Blocking `beyond2lte-bt-setup.service` & Tightened Polling (`#513`, `7.3.8-g5b658a70cfdc`)
+
+- Updated [`tools/s10-bt/beyond2lte-bt-setup.service`](../../tools/s10-bt/beyond2lte-bt-setup.service)
+  with `DefaultDependencies=no`, `After=sysinit.target local-fs.target
+  sys-kernel-debug.mount`, `Conflicts=shutdown.target`, and
+  `Before=bluetooth.service bluetooth.target shutdown.target` (keeping
+  `WantedBy=multi-user.target`) so `multi-user.target` and `graphical.target`
+  no longer block on the `1.9 s` BCM4375 patchram transfer.
+- Tightened `DEFAULT_POLL_INTERVAL` (`0.25 -> 0.05`) and
+  `wait_for_hci_revision(..., poll_interval=0.1)` (`0.5 -> 0.1`), and made
+  `HCI_AUTO_OFF` polling opt-in (`wait_auto_off=0.0`) in
+  [`tools/s10-bt/s10-bt-setup.py`](../../tools/s10-bt/s10-bt-setup.py) (`make -C
+  tools/s10-bt test`: `70/70 OK`).
+- **Cold-boot verification (`measured` on `mb007`,
+  `boot_id=88404296-2a90-45c2-9c92-4d36b7c65447`):** `beyond2lte-bt-setup.service`
+  dropped off `systemd-analyze critical-chain` (`2.028 s -> 1.930 s`),
+  `multi-user.target` moved from `@4.528s` (`[9.614026]`) to `@3.274s`
+  (`[8.296096]`), `graphical.target` moved from `@4.702s` (`[9.788188]`) to
+  `@3.359s` (`[8.381419]`), `s10-bt-health --json` reported `status=healthy`
+  (`powered=true`, `pairable=true`, `matches_target=yes`,
+  `bdaddr_class=valid-unicast-global`, `powered_flips=0`), and `0` failed units
+  (`system`, `debian@1000`, `user@10000`); see
+  [bt-setup-fast-513.md](bt-setup-fast-513.md).
