@@ -308,3 +308,69 @@ Verified on `mb013` before reboot:
   initramfs + `max-speed` DTB) was not triggered from inside the `mb013`-hosted
   automation session; no BR/EDR audio sink was in pairing mode on-site for an
   A2DP playback test (`LE-Bose Revolve+ SoundLink` advertised BLE standby only).
+
+## 7. Debian 13 (`7.3.8-g096d34b20b7b`) artifact check & install (`mb013`, 2026-12-20, #211)
+
+Environment: `mb013` (SM-G973F, `beyond1lte`), Debian GNU/Linux 13 (`trixie`),
+kernel `7.3.8-g096d34b20b7b`, booted with `initramfs-7.3.8-g096d34b20b7b-fw`
+(`/boot/loader/loader.conf` default `k7.3.8-g096d34b20b7b.conf`; `debian-s10.conf`
+uses `initramfs-debian-s10-fw`, left untouched). UI stack: `greetd`, `keel`,
+`deck`, `rudder`, `pipewire 1.4.2-1`, `bluez 5.82-1.1`.
+
+Pre-install audit:
+
+- Present: live DT `max-speed = 2000000` (`0x001e8480`),
+  `/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd` (`176,645` bytes,
+  device-private), `/usr/local/sbin/s10-bt-bluez-config` (identical),
+  `/etc/systemd/system/bluetooth.service.d/10-s10-dbus-resilience.conf`
+  (identical), `/etc/bluetooth/main.conf` (`AlwaysPairable = true`,
+  `PairableTimeout = 0`).
+- Missing: `/usr/local/sbin/beyond1lte-bt-firmware`,
+  `/etc/systemd/system/beyond1lte-bt-firmware.service`,
+  `/etc/mkinitfs/files/20-beyond1lte-bt-firmware.files`, and `.hcd` inside
+  `/boot/initramfs-7.3.8-g096d34b20b7b-fw` (`dmesg` showed ROM `build 0000`,
+  `hci_revision=0`).
+
+Installed from repo without code changes:
+
+- Backed up `/boot/initramfs-7.3.8-g096d34b20b7b-fw` to
+  `/var/backups/beyond1lte-211/initramfs-7.3.8-g096d34b20b7b-fw.pre-211`
+  (`22,060,696` bytes).
+- Ran `Documentation/beyond1lte/install-beyond1lte-bt-firmware --pack-initramfs /boot/initramfs-7.3.8-g096d34b20b7b-fw`
+  (exit 0): all 5 installed files verified byte-identical via `cmp`;
+  `systemd-analyze verify` clean; enabled under `bluetooth.target.wants` and
+  `multi-user.target.wants` (`Before=bluetooth.service bluetooth.target multi-user.target`).
+- Repacked `/boot/initramfs-7.3.8-g096d34b20b7b-fw` (`22,184,632` bytes,
+  `xz -t` OK, `439` cpio entries including
+  `usr/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd` and existing
+  `brcmfmac4375b1-pcie.*`). Boot entries (`issue34.conf`, `safemode.conf`,
+  `fsck.conf`, `debian-s10.conf`, `k7.3.8-g096d34b20b7b.conf`, `loader.conf`)
+  untouched.
+- Unit tests (`./Documentation/beyond1lte/test-beyond1lte-bt-firmware`):
+  `37 passed, 0 failed`; `sh -n` OK.
+
+Live verification (no reboot):
+
+- `systemctl start beyond1lte-bt-firmware.service`: exit 0 in `4.67 s`;
+  `dmesg` patchram upload `14882.646345 -> 14884.711444` (**`2.065 s`** at
+  `2000000` bps) -> `BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]`,
+  `BCM4362A2 (000.017.017) build 0173`.
+- `--status`: `serdev=serial0-0`, `hci=hci0`,
+  `firmware=/lib/firmware/brcm/BCM4362A2.samsung,beyond1lte.hcd`,
+  `hci_revision=173`, `patched=yes`; idempotent re-run skipped rebind cleanly.
+- `bluetooth.service` active (`MainPID=23878`), `bluetoothctl show`:
+  `Powered: yes`, `PowerState: on`, `Pairable: yes`, `SupportedInstances: 16`,
+  `SecondaryChannels: 1M, 2M, Coded`.
+- `bluetoothctl --timeout 10 scan on`: `Discovery started`, `24` RSSI events,
+  `55` unique devices seen (addresses/names omitted).
+
+Remaining not-verified items for #211 closure:
+
+- **Second cold boot:** not verified (reboot not authorized in this session).
+  Operator check after next cold boot: verify `dmesg` `.hcd` load timestamp,
+  `bluetoothd` start timestamp, `beyond1lte-bt-firmware --status`
+  (`hci_revision=173`, skipped rebind), and `bluetoothctl show` (`Powered: yes`).
+- **A2DP playback to a physical sink:** not verified (`0` paired/trusted/connected
+  devices, `0` devices advertising A2DP Sink `0000110b`, `1` unpaired `audio-card`
+  class device seen; Debian 13 also lacks `libspa-0.2-bluetooth` and
+  `wireplumber`, so `Audio Source` `0000110a` is not registered).
