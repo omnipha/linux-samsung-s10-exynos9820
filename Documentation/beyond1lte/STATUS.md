@@ -19,25 +19,25 @@ S10+ results do not apply here.
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Boot, storage | `7.3.8-g096d34b20b7b` boots Debian trixie (`tainted=0`, `0` failed units); UFS + `ramoops` (#54, #524) | Full `7.3.8` sweep (#354), #44 stability (#371) |
-| 🟡 | Stability | `7.2` `c47ac9d5` hung under build load (`#377`) | `#44` load run (#371), `7.3.8` (#354) |
+| ✅ | Boot, storage | `7.3.8-g096d34b20b7b` boots Debian trixie (`tainted=0`, up >2h44m, `ap2apm_mailbox` = `samsung,exynos850-mbox`); UFS + `ramoops` (#54, #524, #354) | `systemd-networkd-wait-online` failed; #44 stability (#371) |
+| 🟡 | Stability | `7.2` `c47ac9d5` hung under build load (`#377`); `7.3.8` idle >2h44m `0` Oops/panic (#354) | `#44` load run (#371) |
 | ✅ | Crash log memory | `ramoops@fd910000` inherited from common DT (#54) | Crash test |
 
 ## 🖥️ Display and input
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Display | `simpledrm` framebuffer, `deck`/Phosh session renders ([bringup-evidence.md](bringup-evidence.md)) | Native DECON, suspend |
-| 🟡 | Brightness | `s6e3ha9-beyond1` probes, DSIM AOR writes verified (#190, PR #210) | Visible luminance (#190) |
-| ✅ | Touch | `s6sy761` rotation matrix sync, `<=0.11 px` across 4 transforms ([phosh-display-touch.md](phosh-display-touch.md)) | Full reboot check |
+| ✅ | Display | `7.3.8`: `simple-framebuffer` `1440x3040` `dpms=On`, `panfrost` `renderD128` (`156 MHz`), `greetd`/`keel`/`deck`/`rudder` running (#354) | Native DECON, suspend |
+| 🟡 | Brightness | `7.3.8`: `s6e3ha9-beyond1` `128/255`, `bl_power=0`; DSIM AOR writes verified (#190, PR #210, #354) | Visible luminance (#190) |
+| ✅ | Touch | `7.3.8`: `s6sy761` (`event1`, `seat0`, `363` IRQs); prior rotation matrix sync `<=0.11 px` ([phosh-display-touch.md](phosh-display-touch.md), #354) | Install udev rotation rule on Debian |
 
 ## 📡 Connectivity
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Wi-Fi | `7.3.8-g096d34b20b7b` + `90-beyond1lte-wifi.conf`: `wlp1s0` `26` APs, DHCP, SSH, `3/3` ping, `0` errors ([wifi-stall.md](wifi-stall.md), #524) | Watchdog on Debian (`wlp1s0`) |
-| ✅ | Bluetooth | `hci0` up, 2 Mbps initramfs/boot patch ([bluetooth-firmware.md](bluetooth-firmware.md), #211, #237) | Pairing, audio, suspend |
-| 🟡 | USB | High-speed gadget networking; `maximum_speed=super-speed-plus` (#220, PR #221) | Connected SS host (#220) |
+| ✅ | Wi-Fi | `7.3.8-g096d34b20b7b` + `90-beyond1lte-wifi.conf`: `wlp1s0` connected, `5/5` ping (`5.95 ms` avg), `0` escan/dcmd errors (#524, #354) | 1x PSM watchdog log; watchdog on Debian |
+| 🟡 | Bluetooth | `7.3.8`: `bluetoothd` active, `hci0` `UP RUNNING` (`Powered: yes`, `0` errors), ROM `build 0000` (`.hcd` missing from initramfs, #354) | Pack `.hcd` in initramfs, pairing, audio, `deck` UI |
+| 🟡 | USB | `7.3.8`: `dwc3`/`g1` `maximum_speed=super-speed-plus`, `usb0` present, `max77705-usbc` PD 3.0 (`5324` IRQs, unplugged, #354) | Connected SS host (#220) |
 | ⚪ | Mobile network, NFC, GNSS | Not measured | |
 
 ## 🔊 Media and sensors
@@ -47,10 +47,10 @@ S10+ results do not apply here.
 | 🟡 | Audio | `S10`/`S10Mic` register on `7.3.8-g096d34b20b7b`; `mclk2` wired (`s2mps19_bt` `32768 Hz`, #524); prior `7.2` playback/DMIC ([audio-mixer.md](audio-mixer.md)) | `madera` IRQ 128 storm (`0x1800=0x0080`), `s2idle` WARN (#238) |
 | 🟡 | Rear camera | S5K2L4 capture, AK7374 VCM, `white:torch`/`s2mpb02:strobe` ([camera-autofocus.md](camera-autofocus.md)) | Lens occluded (#193) |
 | 🟡 | Front camera | S5K3J1 `1824×1368`/`3648×2736` raw capture (#191, PR #217) | Tuning, AF |
-| ⚪ | GPU, battery, charger, vibration, sensors | Not measured | |
+| 🟡 | GPU, battery, charger, sensors | `7.3.8`: `panfrost` bound (`156 MHz`), `max170xx_battery` + UPower (`59%`, `3.856 V`), `max77705-charger`/`usbc`, 6 thermal zones; `/sys/bus/iio/devices/` empty (#354) | GPU bench, charging test, `deck` UI, SSP IIO |
 
 ## 🔗 Evidence
 
 [Bring-up evidence](bringup-evidence.md) · [Build and release](build-and-release.md) · [Prebuilt S10 kernels](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Measured on `7.2-rc2` kernels plus `7.3.8-g096d34b20b7b` boot/Wi-Fi verification (`#524`; full `7.3.8` verification #354 and `#44` load run #371 open). Uses `beyond2lte_defconfig` and `exynos9820-beyond1lte.dtb`. Firmware is not in this repository. Own an SM-G973F? Post results as issues, without serials, MACs, IPs or credentials.
+Measured on `7.2-rc2` kernels plus `7.3.8-g096d34b20b7b` verification (`#524`, `#354`; `#44` load run #371 open). Uses `beyond2lte_defconfig` and `exynos9820-beyond1lte.dtb`. Firmware is not in this repository. Own an SM-G973F? Post results as issues, without serials, MACs, IPs or credentials.
