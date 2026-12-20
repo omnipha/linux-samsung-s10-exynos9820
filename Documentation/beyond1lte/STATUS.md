@@ -19,8 +19,8 @@ S10+ results do not apply here.
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Boot, storage | `7.3.8-g096d34b20b7b` boots Debian trixie (`tainted=0`, up >2h44m, `ap2apm_mailbox` = `samsung,exynos850-mbox`); UFS + `ramoops` (#54, #524, #354) | `systemd-networkd-wait-online` failed; #44 stability (#371) |
-| 🟡 | Stability | `7.2` `c47ac9d5` hung under build load (`#377`); `7.3.8` idle >2h44m `0` Oops/panic (#354) | `#44` load run (#371) |
+| ✅ | Boot, storage | `7.3.8-g096d34b20b7b` boots Debian trixie (`tainted=0`, up >2h44m, `ap2apm_mailbox` = `samsung,exynos850-mbox`); UFS `G_3 L_2` + `ramoops` (#54, #524, #354); ext4 `sda32` `112.21 GiB`/`33m16s` `0` errors (#371) | `systemd-networkd-wait-online` failed; UFS vreg DT warnings |
+| 🟡 | Stability | `7.3.8-g096d34b20b7b` (`3629caacc9e1` ancestor): `112.21 GiB` ext4 write/meta load (`33m16s`, 5 writers, `0` EXT4/Oops/BUG/SEGV/OOM, #371); `7.2` `c47ac9d5` hung (#377) | Multi-hour/build load (#44); `7.2` hang (#377) |
 | ✅ | Crash log memory | `ramoops@fd910000` inherited from common DT (#54) | Crash test |
 
 ## 🖥️ Display and input
@@ -53,4 +53,4 @@ S10+ results do not apply here.
 
 [Bring-up evidence](bringup-evidence.md) · [Build and release](build-and-release.md) · [Prebuilt S10 kernels](https://github.com/omnipha/linux-samsung-s10-exynos9820/releases) · [Open issues](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues)
 
-Measured on `7.2-rc2` kernels plus `7.3.8-g096d34b20b7b` verification (`#524`, `#354`; `#44` load run #371 open). Uses `beyond2lte_defconfig` and `exynos9820-beyond1lte.dtb`. Firmware is not in this repository. Own an SM-G973F? Post results as issues, without serials, MACs, IPs or credentials.
+Measured on `7.2-rc2` kernels plus `7.3.8-g096d34b20b7b` verification (`#524`, `#354`, `#371`). Uses `beyond2lte_defconfig` and `exynos9820-beyond1lte.dtb`. Firmware is not in this repository. Own an SM-G973F? Post results as issues, without serials, MACs, IPs or credentials.

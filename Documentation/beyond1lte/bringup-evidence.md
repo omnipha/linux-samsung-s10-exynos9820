@@ -407,3 +407,43 @@ Evidence items are categorized as follows:
     - `1824x1368` (`exposure=11364`, `gain=512`; `torch=0` control `mean=64.547`, `std=5.032`, `max=877`): `4,990,464` B, `min=55`, `max=1023`, `mean=135.853`, `std=134.320`, `>70=97.925%`, SHA-256 `423d54dea09f5ce1b30dfe8620fe16f3127c3c1bd17926020770c706b458ac4a`.
     - `3648x2736` (`exposure=12732`, `gain=512`): `19,961,856` B, `min=9`, `max=1023`, `mean=111.057`, `std=101.329`, `>70=93.124%`, SHA-256 `054029feff63c7a3c96e7e8aff47b8e46910bf8d507f2ad157e26f82cca791b1`.
   - Rebased onto `origin/main` (`eebef6870e8b1`); `make O=out ARCH=arm64 LLVM=1 W=1 exynos/exynos9820-beyond1lte.dtb` clean (`56,502` B, zero new warnings).
+
+## Sustained ext4 write stability on `7.3.8-g096d34b20b7b` (#371)
+
+- Device: `mb013` (Galaxy S10, SM-G973F, `beyond1lte`), Debian 13 trixie, `Cpus_allowed_list: 0-5`, `RuntimeWatchdogSec=60s`.
+- Kernel: `7.3.8-g096d34b20b7b`, boot entry `k7.3.8-g096d34b20b7b.conf` (default unchanged), boot ID `3cdd55c8-51e8-47c6-9928-8dbfeeefa3c1`.
+- Ancestry check: `git merge-base --is-ancestor 3629caacc9e1 096d34b20b7b` = exit `0`.
+- Active `#44` items from `3629caacc9e1` on running `7.3.8-g096d34b20b7b`:
+  - Retained: `reg_dummy` `regulator-always-on`/`regulator-boot-on`, `ufshcd_parse_gear_limits()` in `ufs-exynos.c`, `set_boost` removed in `cpufreq-dt.c`, `# CONFIG_PM_AUTOSLEEP is not set`, `CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y`, `# CONFIG_CPU_FREQ_GOV_POWERSAVE is not set`, `# CONFIG_SLUB_DEBUG is not set`, `CONFIG_PSTORE=y` (`ramoops@fd910000`, `2048 KiB`).
+  - Relaxed on `7.3.8` line: `CONFIG_CPU_IDLE=y`, `CONFIG_ARM_PSCI_CPUIDLE=y`, `cpu-idle-states` active, `policy4` max `2314000 kHz`, `policy6` max `2530000 kHz`.
+  - Not wired in `exynos9820-beyond1lte.dts` (`beyond2lte`-only in `3629caacc9e1`): `mali-supply`, UFS `vdd-hba`/`vcc`/`vccq`/`vccq2-supply`, `limit-hs-gear = <2>` (UFS runs `FAST series_B G_3 L_2`; `ufshcd_populate_vreg` assumes supplies enabled).
+- Boot fallbacks verified intact (non-empty artifacts): `issue34.conf`, `safemode.conf`, `fsck.conf`.
+- Workload window: `2026-12-20T22:21:08Z` to `2026-12-20T22:54:24Z` (`1996 s` / `33m16s`), file-level writes on mounted `/` (`/dev/sda32`, ext4), `fio-3.39` (`direct=0`, buffered + `fsync`/`fdatasync`) + metadata churn worker (`5` parallel writers overlapping `~29 min`):
+  - `fio` group (`seq_a` 1 MiB write `fsync=64` 2G, `seq_b` 256 KiB write `fdatasync=128` 2G, `rand_4k` 4 KiB randwrite `fsync=256` 1G; `runtime=1922.3 s`): `77,866,598,400 B` (`72.52 GiB`) written, `39,558 KiB/s` (`38.63 MiB/s`), `265.29` write IOPS, `509,949` write IOs, `1,901` sync ops, `327,680 B` read. (`mixed_rw_unlink` exited early with `error=5` reading 0-byte file under `create_on_open=1`; folded into group report.)
+  - `fio` replacement `mixed_64k_extra` (64 KiB `randrw` 80/20 `fsync=64` 1G, no `create_on_open`, `runtime=1740.0 s`): `8,929,673,216 B` (`8.32 GiB`) written, `2,236,940,288 B` (`2.08 GiB`) read, `5,011 KiB/s` (`4.89 MiB/s`) write bw, `78.31` write IOPS, `136,256` write IOs, `2,129` sync ops, `error=0`, `rc=0`.
+  - `meta_worker` (`tar -cf`, `tar -xf`, `find -delete`, `cp -a`, `sync -f`, `rm -rf`): `85` cycles completed.
+
+| Metric | Before (`22:21:01Z`) | After (`22:54:24Z`) | Delta / Notes |
+|---|---|---|---|
+| `uname -r` | `7.3.8-g096d34b20b7b` | `7.3.8-g096d34b20b7b` | No reboot |
+| `boot_id` | `3cdd55c8-51e8-47c6-9928-8dbfeeefa3c1` | `3cdd55c8-51e8-47c6-9928-8dbfeeefa3c1` | Same boot |
+| `proc_tainted` | `0` | `0` | Clean |
+| `dmesg` `EXT4-fs error` | `0` | `0` | `0` during run |
+| `dmesg` `EXT4-fs`/JBD2/UFS/SCSI warn/err | `0` | `0` | `0` during run |
+| `dmesg` `BUG`/`Oops`/`soft lockup`/`panic`/`KASAN`/`Call Trace` | `0` | `0` | `0` during run |
+| `dmesg` `segfault` | `0` | `0` | `0` during run |
+| `oom_kill` (`/proc/vmstat`) | `0` | `0` | `0` during run |
+| `/sys/fs/ext4/sda32/errors_count` | `0` | `0` | `first/last_error_time=0` |
+| `/sys/fs/pstore/` | empty | empty | No crash dump |
+| `tune2fs -l /dev/sda32` state | `clean` | `clean` | `Last checked: Sat Nov 21 23:54:26 2026` |
+| `session_write_kbytes` | `2529256` | `120194540` | `+117665284 KiB` (`112.21 GiB`, `57.57 MiB/s` avg) |
+| `lifetime_write_kbytes` | `254697315` | `372362599` | `+117665284 KiB` (`112.21 GiB`) |
+| `/proc/diskstats` `sda32` sectors written | `5059992` | `240390560` | `+235330568` (`120,489,250,816 B` / `112.21 GiB`) |
+| `MemAvailable` (MiB) | `5282` | `5283` | Telemetry min/max/avg: `5256` / `5424` / `5345` (`n=32`) |
+| `MemFree` (MiB) | `175` | `3951` | Telemetry min/max/avg: `44` / `2753` / `951` (`n=32`) |
+| `max170xx_battery` temp (°C) | `29.5` | `29.8` | Telemetry min/max/avg: `29.3` / `29.8` / `29.6` (`n=32`); bat `99%` `Full` |
+| `cpucl2` / `cpucl1` / `cpucl0` / `g3d` (°C) | `44`/`43`/`43`/`43` | `48`/`46`/`45`/`45` | Max `49`/`52`/`53`/`45`, avg `46.0`/`44.6`/`45.3`/`44.8` (`n=32`) |
+| `load1` | `0.52` | `3.35` | Telemetry min/max/avg: `0.5` / `7.2` / `6.2` (`n=32`) |
+
+- Non-ext4 messages during workload window (`journalctl -b 0 --since "2026-12-20 23:20:00"`, 3 lines total): 2× `systemd-journald: Under memory pressure, flushing caches.` and 1× `brcmf_msgbuf_rxbuf_ctrl_post: Failed to alloc SKB`. Boot-time `irq 128: nobody cared` (`t=12.175 s`) predated the workload (tracked in `#238`).
+- Scope: `beyond1lte` only; does not apply S10+ (`beyond2lte`) results and does not close `#44` or `#377`.
