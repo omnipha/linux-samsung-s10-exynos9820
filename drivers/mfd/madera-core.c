@@ -388,6 +388,8 @@ static int __maybe_unused madera_runtime_suspend(struct device *dev)
 }
 
 const struct dev_pm_ops madera_pm_ops = {
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(madera_runtime_suspend,
 			   madera_runtime_resume,
 			   NULL)
