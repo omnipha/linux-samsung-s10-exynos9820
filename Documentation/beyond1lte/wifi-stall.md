@@ -67,3 +67,22 @@ Boot `-6` (`Nov 30 20:11:42`) showed the identical sequence: `set-hw-addr (scann
 - Unit tests (`./Documentation/beyond1lte/test-beyond1lte-wifi-watchdog`): `16/16` passed.
 - `5` consecutive `rtcwake -m mem -s 5` cycles with the `pcie.c` `cleanup:` resume fix: `5/5` passed (`rtcwake_rc=0`), `wlan0` reconnected and `ping -c 1 -W 2 1.1.1.1` succeeded in `5.00s`–`6.00s` per cycle (`6.00s, 5.00s, 5.00s, 5.00s, 5.00s`), `0` firmware traps.
 - `2` consecutive `systemctl suspend` cycles (with `rtcwake -m no -s 5`): `2/2` passed via `beyond1lte-wifi-resume.service`, full cycle + `wlan0` + uplink ping restored in `16.00s` each.
+
+## 5. Debian trixie `7.3.8` Verification (Issue #524)
+
+### Root Cause on `7.3.8-gc995bd4f10cc` (boot `8a32bf1e-34ee-4966-9341-fa0036eb26c4`)
+- `/etc/NetworkManager/conf.d/` was empty on the Debian trixie rootfs; `90-beyond1lte-wifi.conf` was not installed.
+- Immediately after `brcmfmac` probed (at boot and again after module reload), NetworkManager ran `set-hw-addr (scanning)` on `wlp1s0`, triggering the same BCM4375 RSDB firmware stall (`brcmf_escan_timeout` -> 63x `brcmf_msgbuf_query_dcmd` `-5` -> `Failed to reserve space in commonring` `-12`).
+- Installing `Documentation/beyond1lte/90-beyond1lte-wifi.conf` to `/etc/NetworkManager/conf.d/90-beyond1lte-wifi.conf`, reloading `brcmfmac`, and restarting NetworkManager restored scanning (`27` APs), DHCP, and SSH over Wi-Fi immediately on the running kernel.
+
+### Separate Finding: `madera` IRQ 128 Storm (Unrelated to Wi-Fi)
+- IRQ 128 is `gpa2 2 Level madera IRQ` (`CS47L93` on `spi2.0`, `100001` IRQs, `spi-s3c64xx` `200002` IRQs, disabled at boot). PCIe/Wi-Fi is IRQ 137 (`GIC-0 285`, active). `brcmf_c_preinit_dcmds` succeeded both during the storm and after IRQ 128 was disabled.
+- Live `spi2.0` regmap read while runtime-active on `7.3.8-gc995bd4f10cc` showed `MADERA_IRQ1_STATUS_1` (`0x1800`) = `0x0080` (`MADERA_BOOT_DONE_EINT1`), `MADERA_IRQ1_RAW_STATUS_1` (`0x1880`) = `0x0080`, `MADERA_IRQ1_MASK_1` (`0x1840`) = `0x1200` (bit 7 unmasked), and `gpa2-2` held `lo`. `madera_irq_chip` (`drivers/irqchip/irq-madera.c`) starts at `MADERA_IRQ1_STATUS_2` (`0x1801`), so `regmap_irq_thread()` never reads or clears `0x1800`.
+- `exynos9820-beyond1lte.dts` also lacked `clocks = <&s2mps19_osc S2MPS11_CLK_BT>; clock-names = "mclk2";` on `cs47l93: codec@0` (present on `beyond2lte`, #267/#268). Wiring `mclk2` cleared the `Missing MCLK2` warning (`s2mps19_bt` `enable_count=1`, `32768 Hz`), while IRQ 128 still fired at boot, proving `mclk2` is unrelated to the storm.
+
+### Measured On-Device Proof (`mb013`, `7.3.8-g096d34b20b7b`, boot `26700262-1c8a-462c-9415-5ebf0a664a40`)
+- Built on host with LLVM 17.0.6 (`beyond2lte_defconfig`, commit `096d34b20b7b`), installed as separate entry `/boot/loader/entries/k7.3.8-g096d34b20b7b.conf` with matching XZ/CRC32 initramfs (`initramfs-7.3.8-g096d34b20b7b-fw`) and modules. Existing entries (`debian-s10.conf`, `issue34.conf`, `fsck.conf`, `safemode.conf`, `k7.3.8-gc995bd4f10cc.conf`) left untouched; `loader.conf` backed up to `/boot/loader/loader.conf.bak-524`.
+- `tainted=0`, `systemctl --failed`: `0 loaded units listed`, `ramoops@fd910000` active, AppArmor enabled, `S10` and `S10Mic` sound cards registered.
+- Wi-Fi (`wlp1s0`): connected automatically at boot, `26` networks scanned, `0` `set-hw-addr` entries in `NetworkManager` journal, `0` `brcmf_escan_timeout`/`brcmf_msgbuf_query_dcmd`/`commonring` errors in `dmesg`, IRQ 137 active (`817` interrupts), default gateway ping `3/3` (`0%` loss, avg `14.466 ms`), SSH over Wi-Fi succeeded.
+- `s2mps19_bt` (`mclk2`): `enable_count=1`, `32768 Hz` bound to `spi2.0`; `Missing MCLK2` warning absent.
+- `irq 128: nobody cared` still triggered at `12.66 s` (`100001` IRQs), tracked separately from #524.
