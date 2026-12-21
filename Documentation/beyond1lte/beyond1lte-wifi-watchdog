@@ -11,22 +11,26 @@ EIO), and after 63 timed-out dcmds brcmf_msgbuf_tx_ioctl() fails with -12
 with CTRL-EVENT-SCAN-FAILED ret=-5 or wlan0 remaining down.
 
 This daemon monitors the systemd journal for sustained scan failures (>=3 in
-180 s) or post-resume stalls (operstate down and no CONNECTED for >60 s) and
-cleanly reloads brcmfmac (plus cycles NetworkManager Wi-Fi radio if available)
-to recover wlan0 without rebooting.
+300 s) or post-resume stalls (operstate down and no CONNECTED for >60 s),
+cleanly reloads brcmfmac (plus cycles NetworkManager Wi-Fi radio if available),
+verifies recovery, and escalates to a controlled reboot after two consecutive
+failed module reloads (guarded against reboot loops).
 """
 
 import argparse
 from collections import deque
 from contextlib import contextmanager
 import fcntl
+import json
 import os
 import re
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 PROG = "beyond1lte-wifi-watchdog"
@@ -36,14 +40,16 @@ DEFAULT_PROC_MODULES = "/proc/modules"
 DEFAULT_SYSFS_NET = "/sys/class/net"
 DEFAULT_NM_CONF = "/etc/NetworkManager/conf.d/90-beyond1lte-wifi.conf"
 DEFAULT_LOCK_FILE = "/run/beyond1lte-wifi-watchdog.lock"
+DEFAULT_STATE_FILE = "/var/lib/beyond1lte-wifi-watchdog/state.json"
 DEFAULT_MODPROBE = "modprobe"
 DEFAULT_JOURNALCTL = "journalctl"
 DEFAULT_NMCLI = "nmcli"
 DEFAULT_PING = "ping"
 DEFAULT_PING_TARGET = "1.1.1.1"
+DEFAULT_REBOOT_CMD = "systemctl reboot"
 
 DEFAULT_THRESHOLD = 3
-DEFAULT_WINDOW_SEC = 180.0
+DEFAULT_WINDOW_SEC = 300.0
 DEFAULT_COOLDOWN_SEC = 180.0
 DEFAULT_COALESCE_SEC = 1.5
 DEFAULT_RESUME_TIMEOUT_SEC = 60.0
@@ -53,6 +59,11 @@ DEFAULT_NM_TOGGLE_SETTLE_SEC = 1.0
 DEFAULT_WAIT_IFACE_SEC = 15.0
 DEFAULT_CONNECT_TIMEOUT_SEC = 30.0
 DEFAULT_RESTORE_ATTEMPTS = 2
+DEFAULT_MAX_FAILED_RELOADS = 2
+DEFAULT_VERIFY_TIMEOUT_SEC = 90.0
+DEFAULT_RETRY_DELAY_SEC = 30.0
+DEFAULT_MAX_REBOOTS = 2
+DEFAULT_REBOOT_WINDOW_SEC = 3600.0
 
 VENDOR_SUBMODULES = ("brcmfmac_wcc", "brcmfmac_bca", "brcmfmac_cyw")
 
@@ -60,10 +71,15 @@ SCAN_FAIL_PATTERNS = (
     re.compile(r"\bCTRL-EVENT-SCAN-FAILED\b"),
     re.compile(r"\bbrcmf_cfg80211_scan:\s+scan error\s+\(-?\d+\)"),
 )
+VERIFY_FAIL_PATTERNS = SCAN_FAIL_PATTERNS + (
+    re.compile(r"\bbrcmf_escan_timeout:\s+timer expired\b"),
+    re.compile(r"\bbrcmf_msgbuf_query_dcmd:\s+Timeout on response for query command\b"),
+)
 SCAN_RECOVERY_PATTERNS = (
     re.compile(r"\bCTRL-EVENT-SCAN-RESULTS\b"),
     re.compile(r"\bCTRL-EVENT-CONNECTED\b"),
 )
+SCAN_RESULTS_PATTERN = re.compile(r"\bCTRL-EVENT-SCAN-RESULTS\b")
 CONNECTED_PATTERN = re.compile(r"\bCTRL-EVENT-CONNECTED\b")
 RESUME_PATTERNS = (
     re.compile(r"\bPM:\s+suspend exit\b"),
@@ -162,8 +178,169 @@ def check_nm_conf(nm_conf_path):
     return "incomplete"
 
 
+class RebootGuard:
+    """Persist reboot escalation history to prevent uncontrolled reboot loops."""
+
+    def __init__(
+        self,
+        state_path=DEFAULT_STATE_FILE,
+        max_reboots=DEFAULT_MAX_REBOOTS,
+        reboot_window_sec=DEFAULT_REBOOT_WINDOW_SEC,
+        wall_time_fn=time.time,
+    ):
+        self.state_path = state_path
+        self.max_reboots = max_reboots
+        self.reboot_window_sec = reboot_window_sec
+        self.wall_time_fn = wall_time_fn
+        self.reboot_timestamps = []
+        self.consecutive_reboots = 0
+        self.load()
+
+    def load(self):
+        self.reboot_timestamps = []
+        self.consecutive_reboots = 0
+        if not self.state_path or not os.path.isfile(self.state_path):
+            return
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                raw_ts = data.get("reboot_timestamps", [])
+                if isinstance(raw_ts, list):
+                    self.reboot_timestamps = [
+                        float(t) for t in raw_ts if isinstance(t, (int, float))
+                    ]
+                raw_consec = data.get("consecutive_reboots", 0)
+                if isinstance(raw_consec, int) and raw_consec >= 0:
+                    self.consecutive_reboots = raw_consec
+        except (OSError, ValueError, TypeError):
+            self.reboot_timestamps = []
+            self.consecutive_reboots = 0
+
+    def _prune(self, now):
+        # Keep timestamps within reboot_window_sec, and keep future timestamps
+        # conservatively in case the RTC stepped backwards before NTP sync.
+        return [
+            t
+            for t in self.reboot_timestamps
+            if t > now or (now - t) < self.reboot_window_sec
+        ]
+
+    def save(self):
+        if not self.state_path:
+            return
+        parent = os.path.dirname(self.state_path)
+        tmp_path = None
+        try:
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            payload = {
+                "reboot_timestamps": self.reboot_timestamps,
+                "consecutive_reboots": self.consecutive_reboots,
+            }
+            fd, tmp_path = tempfile.mkstemp(prefix=".state.", dir=parent or None)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, sort_keys=True)
+                    fh.write("\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, self.state_path)
+                tmp_path = None
+            finally:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+        except OSError as exc:
+            err(f"failed to persist reboot guard state {self.state_path}: {exc}")
+
+    def status(self, now=None):
+        now = self.wall_time_fn() if now is None else now
+        recent = self._prune(now)
+        return {
+            "consecutive_reboots": self.consecutive_reboots,
+            "recent_reboots": len(recent),
+            "max_reboots": self.max_reboots,
+            "reboot_window_sec": self.reboot_window_sec,
+        }
+
+    def can_reboot(self, now=None):
+        now = self.wall_time_fn() if now is None else now
+        recent = self._prune(now)
+        if self.max_reboots <= 0:
+            return False, "reboot escalation disabled (max_reboots<=0)"
+        if self.consecutive_reboots >= self.max_reboots:
+            return (
+                False,
+                f"consecutive_reboots={self.consecutive_reboots} >= max_reboots={self.max_reboots}",
+            )
+        if len(recent) >= self.max_reboots:
+            return (
+                False,
+                f"{len(recent)} reboots in last {self.reboot_window_sec:.0f}s >= max_reboots={self.max_reboots}",
+            )
+        return True, "ok"
+
+    def record_reboot(self, now=None):
+        now = self.wall_time_fn() if now is None else now
+        self.reboot_timestamps = self._prune(now)
+        self.reboot_timestamps.append(float(now))
+        self.consecutive_reboots += 1
+        self.save()
+
+    def record_healthy(self, now=None):
+        now = self.wall_time_fn() if now is None else now
+        pruned = self._prune(now)
+        changed = self.consecutive_reboots != 0 or len(pruned) != len(self.reboot_timestamps)
+        if changed:
+            self.reboot_timestamps = pruned
+            self.consecutive_reboots = 0
+            self.save()
+
+
+def escalate_reboot(
+    reboot_guard,
+    reboot_cmd=DEFAULT_REBOOT_CMD,
+    run_cmd=subprocess.run,
+    sync_fn=os.sync,
+):
+    """Attempt a controlled reboot if RebootGuard permits it."""
+    allowed, reason = reboot_guard.can_reboot()
+    if not allowed:
+        err(f"reboot escalation suppressed by loop guard ({reason})")
+        return False
+
+    cmd = shlex.split(reboot_cmd) if isinstance(reboot_cmd, str) else list(reboot_cmd)
+    if not cmd:
+        err("reboot escalation failed: empty reboot command")
+        return False
+
+    reboot_guard.record_reboot()
+    log(
+        f"escalating to controlled reboot ({' '.join(cmd)}); "
+        f"consecutive_reboots={reboot_guard.consecutive_reboots}"
+    )
+    if sync_fn is not None:
+        try:
+            sync_fn()
+        except OSError:
+            pass
+    try:
+        res = run_cmd(cmd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        err(f"reboot command {' '.join(cmd)} failed to execute: {exc}")
+        return False
+    if res.returncode != 0:
+        err(f"reboot command {' '.join(cmd)} failed (rc={res.returncode}): {res.stderr.strip()}")
+        return False
+    return True
+
+
 class ScanStallDetector:
-    """Sliding-window detector for scan failures and post-resume link stalls."""
+    """Sliding-window detector for scan failures, post-resume stalls, and reload escalation."""
 
     def __init__(
         self,
@@ -172,21 +349,41 @@ class ScanStallDetector:
         cooldown_sec=DEFAULT_COOLDOWN_SEC,
         coalesce_sec=DEFAULT_COALESCE_SEC,
         resume_timeout_sec=DEFAULT_RESUME_TIMEOUT_SEC,
+        verify_timeout_sec=DEFAULT_VERIFY_TIMEOUT_SEC,
+        retry_delay_sec=DEFAULT_RETRY_DELAY_SEC,
+        max_failed_reloads=DEFAULT_MAX_FAILED_RELOADS,
     ):
         self.threshold = threshold
         self.window_sec = window_sec
         self.cooldown_sec = cooldown_sec
         self.coalesce_sec = coalesce_sec
         self.resume_timeout_sec = resume_timeout_sec
+        self.verify_timeout_sec = verify_timeout_sec
+        self.retry_delay_sec = retry_delay_sec
+        self.max_failed_reloads = max_failed_reloads
         self.events = deque()
         self.last_event_ts = None
         self.last_reload_ts = None
         self.resume_pending_since = None
         self.connected_since_resume = False
+        self.failed_reloads = 0
+        self.pending_verify_since = None
+        self.verify_saw_failure = False
+        self.verify_saw_scan_results = False
+        self.retry_due_at = None
+        self.reboot_suppressed = False
 
     def reset(self):
         self.events.clear()
         self.last_event_ts = None
+
+    def _clear_escalation(self):
+        self.failed_reloads = 0
+        self.pending_verify_since = None
+        self.verify_saw_failure = False
+        self.verify_saw_scan_results = False
+        self.retry_due_at = None
+        self.reboot_suppressed = False
 
     def _in_cooldown(self, now):
         return self.last_reload_ts is not None and (now - self.last_reload_ts) < self.cooldown_sec
@@ -195,7 +392,40 @@ class ScanStallDetector:
         self.reset()
         self.resume_pending_since = None
         self.last_reload_ts = now
+        self.retry_due_at = None
         return True
+
+    def begin_verify(self, now):
+        """Enter post-reload health verification after reload_fn() succeeded."""
+        self.reset()
+        self.pending_verify_since = now
+        self.verify_saw_failure = False
+        self.verify_saw_scan_results = False
+        self.retry_due_at = None
+
+    def record_reload_failure(self, now):
+        """Record an immediate reload failure (e.g. modprobe failed or iface missing).
+
+        Returns 'reboot' when failed_reloads reaches max_failed_reloads, else 'retry_scheduled'.
+        """
+        self.pending_verify_since = None
+        self.verify_saw_failure = False
+        self.verify_saw_scan_results = False
+        self.failed_reloads += 1
+        if self.failed_reloads >= self.max_failed_reloads:
+            self.retry_due_at = None
+            return "reboot"
+        self.retry_due_at = now + self.retry_delay_sec
+        return "retry_scheduled"
+
+    def mark_reboot_suppressed(self):
+        """Pause reload/reboot escalation after RebootGuard blocks a reboot."""
+        self.failed_reloads = 0
+        self.pending_verify_since = None
+        self.verify_saw_failure = False
+        self.verify_saw_scan_results = False
+        self.retry_due_at = None
+        self.reboot_suppressed = True
 
     def process_line(self, line, now):
         """Process one log line at monotonic time `now`. Return True if reload needed."""
@@ -210,13 +440,29 @@ class ScanStallDetector:
         if CONNECTED_PATTERN.search(line):
             self.connected_since_resume = True
             self.resume_pending_since = None
+            self.verify_saw_scan_results = True
+            self.verify_saw_failure = False
+            self.reboot_suppressed = False
             self.reset()
+            return False
+
+        if self.pending_verify_since is not None:
+            if SCAN_RESULTS_PATTERN.search(line):
+                self.verify_saw_scan_results = True
+                self.verify_saw_failure = False
+                self.reset()
+                return False
+            if any(pat.search(line) for pat in VERIFY_FAIL_PATTERNS):
+                self.verify_saw_failure = True
             return False
 
         for pat in SCAN_RECOVERY_PATTERNS:
             if pat.search(line):
                 self.reset()
                 return False
+
+        if self.reboot_suppressed:
+            return False
 
         matched = any(pat.search(line) for pat in SCAN_FAIL_PATTERNS)
         if not matched:
@@ -241,6 +487,38 @@ class ScanStallDetector:
 
         return False
 
+    def check_post_reload(self, now, connected_ok):
+        """Evaluate post-reload verification and scheduled retries.
+
+        Returns one of: 'idle', 'pending', 'ok', 'failed', 'retry', 'reboot'.
+        """
+        if self.pending_verify_since is not None:
+            if connected_ok and not self.verify_saw_failure:
+                self._clear_escalation()
+                return "ok"
+            if (now - self.pending_verify_since) >= self.verify_timeout_sec:
+                if self.verify_saw_scan_results and not self.verify_saw_failure:
+                    self._clear_escalation()
+                    return "ok"
+                self.pending_verify_since = None
+                self.failed_reloads += 1
+                if self.failed_reloads >= self.max_failed_reloads:
+                    self.retry_due_at = None
+                    return "reboot"
+                self.retry_due_at = now + self.retry_delay_sec
+                return "failed"
+            return "pending"
+
+        if connected_ok and (self.failed_reloads > 0 or self.reboot_suppressed or self.retry_due_at is not None):
+            self._clear_escalation()
+            return "ok"
+
+        if not self.reboot_suppressed and self.retry_due_at is not None and now >= self.retry_due_at:
+            self._trigger_reload(now)
+            return "retry"
+
+        return "idle"
+
     def check_resume_timeout(self, now, operstate):
         """Return True if wlan0 stayed down without CONNECTED past resume_timeout_sec."""
         if self.resume_pending_since is None:
@@ -255,6 +533,9 @@ class ScanStallDetector:
 
         if operstate == "up":
             self.resume_pending_since = None
+            return False
+
+        if self.pending_verify_since is not None or self.reboot_suppressed:
             return False
 
         if self._in_cooldown(now):
@@ -584,33 +865,85 @@ def print_status(
     proc_modules_path=DEFAULT_PROC_MODULES,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
     nm_conf_path=DEFAULT_NM_CONF,
+    state_file=DEFAULT_STATE_FILE,
+    max_failed_reloads=DEFAULT_MAX_FAILED_RELOADS,
+    max_reboots=DEFAULT_MAX_REBOOTS,
+    reboot_window_sec=DEFAULT_REBOOT_WINDOW_SEC,
     ifname=None,
 ):
     cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
     mods = [m for m in loaded_modules(proc_modules_path) if m.startswith("brcm")]
+    guard = RebootGuard(
+        state_path=state_file,
+        max_reboots=max_reboots,
+        reboot_window_sec=reboot_window_sec,
+    )
+    gstat = guard.status()
     print(f"beyond1lte_dt={'yes' if is_beyond1lte_dt(dt_compat_path) else 'no'}")
     print(f"nm_conf={check_nm_conf(nm_conf_path)}")
     print(f"brcm_modules={','.join(mods) if mods else 'none'}")
     print(f"iface={cur_ifname}")
     print(f"iface_present={'yes' if iface_exists(sysfs_net_dir, cur_ifname) else 'no'}")
     print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, cur_ifname)}")
+    print(f"max_failed_reloads={max_failed_reloads}")
+    print(f"reboot_consecutive={gstat['consecutive_reboots']}")
+    print(f"reboot_recent={gstat['recent_reboots']}")
+    print(f"reboot_max={gstat['max_reboots']}")
+
+
+def _iface_connected_for_verify(sysfs_net_dir, ifname, nmcli_bin):
+    cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
+    if read_iface_operstate(sysfs_net_dir, cur_ifname) != "up":
+        return False
+    return nm_device_connected(nmcli_bin=nmcli_bin, ifname=cur_ifname, sysfs_net_dir=sysfs_net_dir)
+
+
+def _run_reload_and_track(detector, reload_fn, reboot_fn, now_fn):
+    ok = bool(reload_fn())
+    now = now_fn()
+    if ok:
+        detector.begin_verify(now)
+        log(
+            f"reload complete; verifying health for {detector.verify_timeout_sec:.0f}s "
+            f"(failed_reloads={detector.failed_reloads}/{detector.max_failed_reloads})"
+        )
+        return
+    outcome = detector.record_reload_failure(now)
+    err(
+        f"brcmfmac reload failed ({detector.failed_reloads}/{detector.max_failed_reloads})"
+    )
+    if outcome == "reboot":
+        if reboot_fn is not None and not reboot_fn():
+            detector.mark_reboot_suppressed()
+    else:
+        log(f"scheduling retry reload in {detector.retry_delay_sec:.0f}s")
 
 
 def watch_journal(
     detector,
     journalctl_bin=DEFAULT_JOURNALCTL,
     reload_fn=reload_brcmfmac,
+    reboot_fn=None,
+    reboot_guard=None,
+    check_connected_fn=None,
+    nmcli_bin=DEFAULT_NMCLI,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
     ifname=None,
     poll_interval_sec=DEFAULT_POLL_INTERVAL_SEC,
     sleep_fn=time.sleep,
     monotonic_fn=time.monotonic,
 ):
-    """Stream journalctl output and trigger reload_fn on scan or post-resume stalls."""
+    """Stream journalctl output, reload brcmfmac, verify recovery, and escalate to reboot."""
+    if check_connected_fn is None:
+        check_connected_fn = lambda: _iface_connected_for_verify(sysfs_net_dir, ifname, nmcli_bin)
+
     log(
         f"watching journal (threshold={detector.threshold}, "
         f"window={detector.window_sec:.0f}s, cooldown={detector.cooldown_sec:.0f}s, "
-        f"resume_timeout={detector.resume_timeout_sec:.0f}s)"
+        f"resume_timeout={detector.resume_timeout_sec:.0f}s, "
+        f"verify_timeout={detector.verify_timeout_sec:.0f}s, "
+        f"retry_delay={detector.retry_delay_sec:.0f}s, "
+        f"max_failed_reloads={detector.max_failed_reloads})"
     )
     while not _STOP:
         proc = subprocess.Popen(
@@ -642,13 +975,52 @@ def watch_journal(
                             line, buf = buf.split("\n", 1)
                             if detector.process_line(line, monotonic_fn()):
                                 log("scan failure threshold reached; reloading brcmfmac")
-                                reload_fn()
+                                _run_reload_and_track(detector, reload_fn, reboot_fn, monotonic_fn)
+                now = monotonic_fn()
+                need_conn_check = (
+                    detector.pending_verify_since is not None
+                    or detector.failed_reloads > 0
+                    or detector.reboot_suppressed
+                    or detector.retry_due_at is not None
+                    or (reboot_guard is not None and reboot_guard.consecutive_reboots > 0)
+                )
+                connected_ok = check_connected_fn() if need_conn_check else False
+                if connected_ok and reboot_guard is not None and reboot_guard.consecutive_reboots > 0:
+                    reboot_guard.record_healthy()
+                    log("connection healthy; cleared reboot guard consecutive counter")
+
+                state = detector.check_post_reload(now, connected_ok)
+                if state == "ok":
+                    log("brcmfmac health verified after reload")
+                    if reboot_guard is not None:
+                        reboot_guard.record_healthy()
+                elif state == "failed":
+                    err(
+                        f"post-reload verification timed out after {detector.verify_timeout_sec:.0f}s "
+                        f"({detector.failed_reloads}/{detector.max_failed_reloads}); "
+                        f"scheduling retry reload in {detector.retry_delay_sec:.0f}s"
+                    )
+                elif state == "retry":
+                    log(
+                        f"retrying brcmfmac reload "
+                        f"(failed_reloads={detector.failed_reloads}/{detector.max_failed_reloads})"
+                    )
+                    _run_reload_and_track(detector, reload_fn, reboot_fn, monotonic_fn)
+                elif state == "reboot":
+                    err(
+                        f"post-reload verification failed "
+                        f"{detector.failed_reloads}/{detector.max_failed_reloads} times; "
+                        f"escalating to reboot"
+                    )
+                    if reboot_fn is not None and not reboot_fn():
+                        detector.mark_reboot_suppressed()
+
                 cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
                 if detector.check_resume_timeout(
                     monotonic_fn(), read_iface_operstate(sysfs_net_dir, cur_ifname)
                 ):
                     log(f"{cur_ifname} remained down after resume; reloading brcmfmac")
-                    reload_fn()
+                    _run_reload_and_track(detector, reload_fn, reboot_fn, monotonic_fn)
                 if eof:
                     break
         finally:
@@ -695,11 +1067,13 @@ def main(argv=None):
     nm_conf = os.environ.get("BEYOND1LTE_NM_CONF", DEFAULT_NM_CONF)
     iface = os.environ.get("BEYOND1LTE_IFACE") or None
     lock_file = os.environ.get("BEYOND1LTE_LOCK_FILE", DEFAULT_LOCK_FILE)
+    state_file = os.environ.get("BEYOND1LTE_STATE_FILE", DEFAULT_STATE_FILE)
     modprobe_bin = os.environ.get("BEYOND1LTE_MODPROBE", DEFAULT_MODPROBE)
     journalctl_bin = os.environ.get("BEYOND1LTE_JOURNALCTL", DEFAULT_JOURNALCTL)
     nmcli_bin = os.environ.get("BEYOND1LTE_NMCLI", DEFAULT_NMCLI)
     ping_bin = os.environ.get("BEYOND1LTE_PING", DEFAULT_PING)
     ping_target = "" if args.no_ping else os.environ.get("BEYOND1LTE_PING_TARGET", DEFAULT_PING_TARGET)
+    reboot_cmd = os.environ.get("BEYOND1LTE_REBOOT_CMD", DEFAULT_REBOOT_CMD)
 
     threshold = int(os.environ.get("BEYOND1LTE_THRESHOLD", DEFAULT_THRESHOLD))
     window_sec = float(os.environ.get("BEYOND1LTE_WINDOW", DEFAULT_WINDOW_SEC))
@@ -712,6 +1086,11 @@ def main(argv=None):
     wait_iface_sec = float(os.environ.get("BEYOND1LTE_WAIT_IFACE", DEFAULT_WAIT_IFACE_SEC))
     connect_timeout_sec = float(os.environ.get("BEYOND1LTE_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT_SEC))
     restore_attempts = int(os.environ.get("BEYOND1LTE_RESTORE_ATTEMPTS", DEFAULT_RESTORE_ATTEMPTS))
+    max_failed_reloads = int(os.environ.get("BEYOND1LTE_MAX_FAILED_RELOADS", DEFAULT_MAX_FAILED_RELOADS))
+    verify_timeout_sec = float(os.environ.get("BEYOND1LTE_VERIFY_TIMEOUT", DEFAULT_VERIFY_TIMEOUT_SEC))
+    retry_delay_sec = float(os.environ.get("BEYOND1LTE_RETRY_DELAY", DEFAULT_RETRY_DELAY_SEC))
+    max_reboots = int(os.environ.get("BEYOND1LTE_MAX_REBOOTS", DEFAULT_MAX_REBOOTS))
+    reboot_window_sec = float(os.environ.get("BEYOND1LTE_REBOOT_WINDOW", DEFAULT_REBOOT_WINDOW_SEC))
 
     if args.status:
         print_status(
@@ -719,6 +1098,10 @@ def main(argv=None):
             proc_modules_path=proc_modules,
             sysfs_net_dir=sysfs_net,
             nm_conf_path=nm_conf,
+            state_file=state_file,
+            max_failed_reloads=max_failed_reloads,
+            max_reboots=max_reboots,
+            reboot_window_sec=reboot_window_sec,
             ifname=iface,
         )
         return 0
@@ -766,11 +1149,22 @@ def main(argv=None):
         cooldown_sec=cooldown_sec,
         coalesce_sec=coalesce_sec,
         resume_timeout_sec=resume_timeout_sec,
+        verify_timeout_sec=verify_timeout_sec,
+        retry_delay_sec=retry_delay_sec,
+        max_failed_reloads=max_failed_reloads,
+    )
+    reboot_guard = RebootGuard(
+        state_path=state_file,
+        max_reboots=max_reboots,
+        reboot_window_sec=reboot_window_sec,
     )
     watch_journal(
         detector,
         journalctl_bin=journalctl_bin,
         reload_fn=_do_reload,
+        reboot_fn=lambda: escalate_reboot(reboot_guard, reboot_cmd=reboot_cmd),
+        reboot_guard=reboot_guard,
+        nmcli_bin=nmcli_bin,
         sysfs_net_dir=sysfs_net,
         ifname=iface,
         poll_interval_sec=poll_interval_sec,

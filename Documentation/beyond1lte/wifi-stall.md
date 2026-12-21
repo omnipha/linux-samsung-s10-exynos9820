@@ -99,3 +99,44 @@ Boot `-6` (`Nov 30 20:11:42`) showed the identical sequence: `set-hw-addr (scann
   - `wlp1s0` reconnected in `8 s` total downtime (`operstate=up`, `nmcli=connected`).
   - `ping -c 3 -W 2 1.1.1.1`: `3/3`, `0%` loss, `min/avg/max/mdev = 17.665/24.876/33.275/6.427 ms`.
   - Firmware `BCM4375/5` `18.38.8.5` (`FWID 01-86a33162`) reloaded cleanly; `0` `escan_timeout`/`dcmd` timeout/`commonring`/`scan error`/`TRAP` lines; `beyond1lte-wifi-watchdog.service` remained `active`.
+
+## 7. Incident `1de669cc` Analysis, PCIe/Power-Cycle Tests, Reboot Escalation, and Console Loglevel (Issue #209)
+
+### Incident `1de669cc` (`mb013`, `7.3.8-g0860dabd419c`, `2026-12-21 02:01:30`–`16:55:54 CET`)
+- Stall began `25 s` after boot (`02:01:55` `brcmf_escan_timeout`). `beyond1lte-wifi-watchdog` ran `3` module reloads:
+  - Reload #1 (`02:02:25`, `phy0 -> phy1`): failed (`escan_timeout` at `02:02:52`).
+  - Reload #2 (`02:05:47`, `phy1 -> phy2`): recovered (`CTRL-EVENT-CONNECTED` at `02:05:54`).
+  - Reload #3 (`14:15:20`, `phy2 -> phy3`, after a `14:14:29` `dbus.service` restart restarted `NetworkManager`): failed (`escan_timeout` at `14:15:37`).
+- **Why watchdog stopped reloading after `14:15:27`**: `wpa_supplicant` exponential backoff capped at `121 s` (`14:20:26`, `14:22:27`, `14:24:28`, ...). With the previous `threshold=3` in `window=180 s`, at most `2` events ever fell in one window, so the watchdog never triggered again.
+- Counts: `122` `scan error` lines (`84` × `-5`, `38` × `-12`), `52` `Failed to reserve space in commonring`.
+- Priority breakdown of `brcmf`/`ieee80211` kernel messages in boot `1de669cc`: `1531` × `PRIORITY=3` (`KERN_ERR`), `5` × `PRIORITY=4`, `18` × `PRIORITY=6` (the `2` `PRIORITY=0` kernel lines in the boot were unrelated `madera` `Disabling IRQ #128`). Because cmdline had `loglevel=7`, all `KERN_ERR` lines printed over `deck`.
+
+### Healthy-Baseline Recovery Tests (`mb013`, `7.3.8-g0860dabd419c`, boot `33aa6d43`)
+Both tests below ran on a **healthy baseline** (`brcmf_errors_before=0`, `tainted=0`), NOT on an active stall; they do **not** prove recovery from an actual BCM4375 firmware stall.
+
+| Test | Sequence | Power dropped? | Reappear | Total downtime | `ping 1.1.1.1` | Post state |
+| --- | --- | --- | --- | --- | --- | --- |
+| A: PCIe `remove`/`rescan` | `nmcli radio wifi off` -> `remove` `0000:01:00.0` -> `1 s` -> `/sys/bus/pci/rescan` -> `nmcli radio wifi on` | No (`wlan_reg_on` stayed `enabled`, `users=1`, `gpg0-5 out hi`, root port `2.5 GT/s PCIe`) | `4.75 s` | `7.89 s` | `3/3`, `0%` loss, `12.988/18.733/28.511 ms` | `tainted=0`, `0` errors |
+| B: WLAN supply power cycle | `nmcli radio wifi off` -> `modprobe -r brcmfmac_wcc brcmfmac` -> `modprobe -r pcie_exynos9820` -> `1 s` -> `modprobe pcie_exynos9820` -> `nmcli radio wifi on` | Yes (`wlan_reg_on` `disabled`, `users=0`, `gpg0-5 out lo`, `[bus 00-01]` released) | `6.60 s` | `10.27 s` | `3/3`, `0%` loss, `13.931/21.393/27.657 ms` | `tainted=0`, `0` errors, `hci0` intact |
+
+During Test B, `modprobe pcie_exynos9820` re-enabled `wlan_reg_on` (`200 ms` startup delay), re-trained `PCIe Gen.1 x1 link up (ltssm 11, try 0, dstate 0)`, and udev auto-loaded `brcmfmac` (`BCM4375/5 18.38.8.5 FWID 01-86a33162`). One benign DW-PCIe message appeared (`can not insert [bus 01-ff] under [bus 00-01]`).
+
+### Watchdog Verification & Reboot Escalation
+- Updated `Documentation/beyond1lte/beyond1lte-wifi-watchdog` and `Documentation/beyond1lte/beyond1lte-wifi-watchdog.service` (`StateDirectory=beyond1lte-wifi-watchdog`):
+  - Default sliding window raised `180 s` -> `300 s` so `121 s` `wpa_supplicant` backoff still hits `threshold=3` (`242 s < 300 s`).
+  - Added post-reload health verification (`verify_timeout=90 s`):
+    - Reload succeeds when `operstate == "up"` + NetworkManager `connected` (with no scan/dcmd failure), or when `CTRL-EVENT-SCAN-RESULTS` arrives with no failure (out of AP range).
+    - Reload fails when `modprobe`/interface wait fails immediately, or when `verify_timeout` expires unverified (also tracking kernel `brcmf_escan_timeout` and `brcmf_msgbuf_query_dcmd` timeout lines during verification).
+  - After failed reload #1, schedules retry reload #2 after `retry_delay=30 s` (bypassing `cooldown=180 s` and avoiding the `121 s` backoff trap).
+  - After `max_failed_reloads=2` consecutive failed reloads, runs `os.sync()` and escalates to `systemctl reboot` (configurable via `BEYOND1LTE_REBOOT_CMD`).
+  - Persistent `RebootGuard` (`/var/lib/beyond1lte-wifi-watchdog/state.json`, atomic `fsync` + `os.replace`) suppresses reboot escalation if `consecutive_reboots >= 2` or `>= 2` reboots occurred within `3600 s` (retains future timestamps conservatively if RTC jumps backwards). A healthy connection/verification clears `consecutive_reboots` while keeping the hourly rate limit.
+  - `./Documentation/beyond1lte/test-beyond1lte-wifi-watchdog`: `Ran 26 tests, OK` (includes end-to-end mock subprocess tests for 2-reload -> reboot and loop-guard suppression).
+- Installed live via `sudo ./Documentation/beyond1lte/install-beyond1lte-wifi-watchdog`; service `active` and `enabled`.
+
+### Console Loglevel
+- Live: `sysctl -w kernel.printk="3 4 1 7"`; verified `kernel/printk/printk.c` (`level >= console_loglevel` suppressed, so `PRIORITY=3` `KERN_ERR` does not draw on console while `EMERG`/`ALERT`/`CRIT` remain visible). Injected `<3>` marker to `/dev/kmsg`: recorded in `journalctl -b 0 -k`, absent from `/dev/vcs1` and `/dev/vcs7`.
+- Persistent: backed up to `/boot/loader/entries-backup-209/` (outside `entries/`) and changed `loglevel=7` -> `loglevel=3` only on `debian-s10.conf` and active default `k7.3.8-g0860dabd419c.conf` (`init/main.c` `loglevel()` sets `console_loglevel`). Recovery entries (`issue34.conf`, `safemode.conf`, `fsck.conf`) and `loader.conf` verified unchanged via SHA256.
+- Remaining limitations:
+  - Test A and Test B were healthy-baseline tests; real-stall recovery without reboot is still unmeasured.
+  - Post-change reboot verification of `loglevel=3` persistence in `/proc/cmdline` and `/proc/sys/kernel/printk` was deferred because rebooting locally would terminate the in-flight agent session.
+  - Watchdog reboot escalation is verified by unit and mock subprocess tests, not yet triggered on a live stall.
