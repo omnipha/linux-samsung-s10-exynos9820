@@ -108,6 +108,32 @@ def loaded_modules(proc_modules_path):
     return mods
 
 
+def _find_brcm_iface(sysfs_net_dir):
+    """Find the active brcmfmac netdev name in sysfs, or return None."""
+    try:
+        entries = sorted(os.listdir(sysfs_net_dir))
+    except OSError:
+        return None
+    for name in entries:
+        driver_link = os.path.join(sysfs_net_dir, name, "device", "driver")
+        try:
+            if os.path.basename(os.path.realpath(driver_link)) == "brcmfmac":
+                return name
+        except OSError:
+            continue
+    if "wlan0" in entries:
+        return "wlan0"
+    for name in entries:
+        if name.startswith(("wlan", "wl")):
+            return name
+    return None
+
+
+def detect_brcm_iface(sysfs_net_dir=DEFAULT_SYSFS_NET, default="wlan0"):
+    """Detect the brcmfmac netdev name (e.g. wlp1s0 or wlan0) from sysfs."""
+    return _find_brcm_iface(sysfs_net_dir) or default
+
+
 def iface_exists(sysfs_net_dir, ifname="wlan0"):
     return os.path.isdir(os.path.join(sysfs_net_dir, ifname))
 
@@ -241,7 +267,7 @@ def reload_brcmfmac(
     modprobe_bin=DEFAULT_MODPROBE,
     proc_modules_path=DEFAULT_PROC_MODULES,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
-    ifname="wlan0",
+    ifname=None,
     settle_sec=DEFAULT_SETTLE_SEC,
     wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
     run_cmd=subprocess.run,
@@ -284,12 +310,17 @@ def reload_brcmfmac(
 
     deadline = monotonic_fn() + wait_iface_sec
     while monotonic_fn() < deadline:
-        if iface_exists(sysfs_net_dir, ifname):
-            log(f"{ifname} reappeared after brcmfmac reload")
+        if ifname:
+            found = ifname if iface_exists(sysfs_net_dir, ifname) else None
+        else:
+            found = _find_brcm_iface(sysfs_net_dir)
+        if found:
+            log(f"{found} reappeared after brcmfmac reload")
             return True
         sleep_fn(0.25)
 
-    err(f"timed out waiting {wait_iface_sec}s for {ifname} after brcmfmac reload")
+    target = ifname or "brcmfmac interface"
+    err(f"timed out waiting {wait_iface_sec}s for {target} after brcmfmac reload")
     return False
 
 
@@ -353,16 +384,17 @@ def cycle_nm_wifi(
     return set_nm_wifi_radio("on", nmcli_bin=nmcli_bin, run_cmd=run_cmd)
 
 
-def nm_device_connected(nmcli_bin=DEFAULT_NMCLI, ifname="wlan0", run_cmd=subprocess.run):
+def nm_device_connected(nmcli_bin=DEFAULT_NMCLI, ifname=None, sysfs_net_dir=DEFAULT_SYSFS_NET, run_cmd=subprocess.run):
     """Return True if NetworkManager reports `ifname` in connected state."""
     if not _nmcli_available(nmcli_bin):
         return True
+    target = ifname or detect_brcm_iface(sysfs_net_dir)
     res = run_cmd([nmcli_bin, "-t", "-f", "DEVICE,STATE", "device"], capture_output=True, text=True, check=False)
     if res.returncode != 0:
         return False
     for line in res.stdout.splitlines():
         parts = line.split(":", 1)
-        if len(parts) == 2 and parts[0] == ifname and parts[1].strip() == "connected":
+        if len(parts) == 2 and parts[0] == target and parts[1].strip() == "connected":
             return True
     return False
 
@@ -372,31 +404,35 @@ def wait_for_connection(
     nmcli_bin=DEFAULT_NMCLI,
     ping_bin=DEFAULT_PING,
     ping_target=DEFAULT_PING_TARGET,
-    ifname="wlan0",
+    ifname=None,
     connect_timeout_sec=DEFAULT_CONNECT_TIMEOUT_SEC,
     run_cmd=subprocess.run,
     sleep_fn=time.sleep,
     monotonic_fn=time.monotonic,
 ):
-    """Wait until wlan0 is operstate up, NM connected, and optional ping succeeds."""
+    """Wait until the brcmfmac interface is operstate up, NM connected, and optional ping succeeds."""
     start = monotonic_fn()
     deadline = start + connect_timeout_sec
     connected = False
+    cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
 
     while monotonic_fn() < deadline:
-        oper = read_iface_operstate(sysfs_net_dir, ifname)
-        if oper == "up" and nm_device_connected(nmcli_bin=nmcli_bin, ifname=ifname, run_cmd=run_cmd):
+        cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
+        oper = read_iface_operstate(sysfs_net_dir, cur_ifname)
+        if oper == "up" and nm_device_connected(
+            nmcli_bin=nmcli_bin, ifname=cur_ifname, sysfs_net_dir=sysfs_net_dir, run_cmd=run_cmd
+        ):
             connected = True
             break
         sleep_fn(0.5)
 
     if not connected:
-        oper = read_iface_operstate(sysfs_net_dir, ifname)
-        err(f"timed out after {connect_timeout_sec:.0f}s waiting for {ifname} connection (operstate={oper})")
+        oper = read_iface_operstate(sysfs_net_dir, cur_ifname)
+        err(f"timed out after {connect_timeout_sec:.0f}s waiting for {cur_ifname} connection (operstate={oper})")
         return False
 
     elapsed = monotonic_fn() - start
-    log(f"{ifname} connected in {elapsed:.1f}s")
+    log(f"{cur_ifname} connected in {elapsed:.1f}s")
 
     if ping_target:
         while monotonic_fn() < deadline:
@@ -405,7 +441,7 @@ def wait_for_connection(
                 log(f"uplink ping {ping_target} OK")
                 return True
             sleep_fn(0.5)
-        err(f"uplink ping {ping_target} failed after {ifname} connected")
+        err(f"uplink ping {ping_target} failed after {cur_ifname} connected")
         return False
 
     return True
@@ -416,12 +452,13 @@ def _connection_healthy(
     nmcli_bin=DEFAULT_NMCLI,
     ping_bin=DEFAULT_PING,
     ping_target=DEFAULT_PING_TARGET,
-    ifname="wlan0",
+    ifname=None,
     run_cmd=subprocess.run,
 ):
-    if read_iface_operstate(sysfs_net_dir, ifname) != "up":
+    cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
+    if read_iface_operstate(sysfs_net_dir, cur_ifname) != "up":
         return False
-    if not nm_device_connected(nmcli_bin=nmcli_bin, ifname=ifname, run_cmd=run_cmd):
+    if not nm_device_connected(nmcli_bin=nmcli_bin, ifname=cur_ifname, sysfs_net_dir=sysfs_net_dir, run_cmd=run_cmd):
         return False
     if ping_target:
         res = run_cmd([ping_bin, "-c", "1", "-W", "2", ping_target], capture_output=True, text=True, check=False)
@@ -434,7 +471,7 @@ def _reload_with_nm(
     proc_modules_path=DEFAULT_PROC_MODULES,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
     nmcli_bin=DEFAULT_NMCLI,
-    ifname="wlan0",
+    ifname=None,
     settle_sec=DEFAULT_SETTLE_SEC,
     nm_toggle_settle_sec=DEFAULT_NM_TOGGLE_SETTLE_SEC,
     wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
@@ -481,7 +518,7 @@ def restore_wifi(
     nmcli_bin=DEFAULT_NMCLI,
     ping_bin=DEFAULT_PING,
     ping_target=DEFAULT_PING_TARGET,
-    ifname="wlan0",
+    ifname=None,
     settle_sec=DEFAULT_SETTLE_SEC,
     nm_toggle_settle_sec=DEFAULT_NM_TOGGLE_SETTLE_SEC,
     wait_iface_sec=DEFAULT_WAIT_IFACE_SEC,
@@ -496,15 +533,16 @@ def restore_wifi(
     total_attempts = max(1, attempts)
     for attempt in range(1, total_attempts + 1):
         if attempt > 1:
+            cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
             if _connection_healthy(
                 sysfs_net_dir=sysfs_net_dir,
                 nmcli_bin=nmcli_bin,
                 ping_bin=ping_bin,
                 ping_target=ping_target,
-                ifname=ifname,
+                ifname=cur_ifname,
                 run_cmd=run_cmd,
             ):
-                log(f"{ifname} already recovered before restore retry {attempt}/{total_attempts}")
+                log(f"{cur_ifname} already recovered before restore retry {attempt}/{total_attempts}")
                 return True
             log(f"restore attempt {attempt}/{total_attempts}")
 
@@ -546,15 +584,16 @@ def print_status(
     proc_modules_path=DEFAULT_PROC_MODULES,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
     nm_conf_path=DEFAULT_NM_CONF,
-    ifname="wlan0",
+    ifname=None,
 ):
+    cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
     mods = [m for m in loaded_modules(proc_modules_path) if m.startswith("brcm")]
     print(f"beyond1lte_dt={'yes' if is_beyond1lte_dt(dt_compat_path) else 'no'}")
     print(f"nm_conf={check_nm_conf(nm_conf_path)}")
     print(f"brcm_modules={','.join(mods) if mods else 'none'}")
-    print(f"iface={ifname}")
-    print(f"iface_present={'yes' if iface_exists(sysfs_net_dir, ifname) else 'no'}")
-    print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, ifname)}")
+    print(f"iface={cur_ifname}")
+    print(f"iface_present={'yes' if iface_exists(sysfs_net_dir, cur_ifname) else 'no'}")
+    print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, cur_ifname)}")
 
 
 def watch_journal(
@@ -562,7 +601,7 @@ def watch_journal(
     journalctl_bin=DEFAULT_JOURNALCTL,
     reload_fn=reload_brcmfmac,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
-    ifname="wlan0",
+    ifname=None,
     poll_interval_sec=DEFAULT_POLL_INTERVAL_SEC,
     sleep_fn=time.sleep,
     monotonic_fn=time.monotonic,
@@ -604,10 +643,11 @@ def watch_journal(
                             if detector.process_line(line, monotonic_fn()):
                                 log("scan failure threshold reached; reloading brcmfmac")
                                 reload_fn()
+                cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
                 if detector.check_resume_timeout(
-                    monotonic_fn(), read_iface_operstate(sysfs_net_dir, ifname)
+                    monotonic_fn(), read_iface_operstate(sysfs_net_dir, cur_ifname)
                 ):
-                    log(f"{ifname} remained down after resume; reloading brcmfmac")
+                    log(f"{cur_ifname} remained down after resume; reloading brcmfmac")
                     reload_fn()
                 if eof:
                     break
@@ -653,6 +693,7 @@ def main(argv=None):
     proc_modules = os.environ.get("BEYOND1LTE_PROC_MODULES", DEFAULT_PROC_MODULES)
     sysfs_net = os.environ.get("BEYOND1LTE_SYSFS_NET", DEFAULT_SYSFS_NET)
     nm_conf = os.environ.get("BEYOND1LTE_NM_CONF", DEFAULT_NM_CONF)
+    iface = os.environ.get("BEYOND1LTE_IFACE") or None
     lock_file = os.environ.get("BEYOND1LTE_LOCK_FILE", DEFAULT_LOCK_FILE)
     modprobe_bin = os.environ.get("BEYOND1LTE_MODPROBE", DEFAULT_MODPROBE)
     journalctl_bin = os.environ.get("BEYOND1LTE_JOURNALCTL", DEFAULT_JOURNALCTL)
@@ -678,6 +719,7 @@ def main(argv=None):
             proc_modules_path=proc_modules,
             sysfs_net_dir=sysfs_net,
             nm_conf_path=nm_conf,
+            ifname=iface,
         )
         return 0
 
@@ -692,6 +734,7 @@ def main(argv=None):
                 proc_modules_path=proc_modules,
                 sysfs_net_dir=sysfs_net,
                 nmcli_bin=nmcli_bin,
+                ifname=iface,
                 settle_sec=settle_sec,
                 nm_toggle_settle_sec=nm_toggle_settle_sec,
                 wait_iface_sec=wait_iface_sec,
@@ -708,6 +751,7 @@ def main(argv=None):
             nmcli_bin=nmcli_bin,
             ping_bin=ping_bin,
             ping_target=ping_target,
+            ifname=iface,
             settle_sec=settle_sec,
             nm_toggle_settle_sec=nm_toggle_settle_sec,
             wait_iface_sec=wait_iface_sec,
@@ -728,6 +772,7 @@ def main(argv=None):
         journalctl_bin=journalctl_bin,
         reload_fn=_do_reload,
         sysfs_net_dir=sysfs_net,
+        ifname=iface,
         poll_interval_sec=poll_interval_sec,
     )
     return 0

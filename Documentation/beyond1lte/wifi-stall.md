@@ -86,3 +86,11 @@ Boot `-6` (`Nov 30 20:11:42`) showed the identical sequence: `set-hw-addr (scann
 - Wi-Fi (`wlp1s0`): connected automatically at boot, `26` networks scanned, `0` `set-hw-addr` entries in `NetworkManager` journal, `0` `brcmf_escan_timeout`/`brcmf_msgbuf_query_dcmd`/`commonring` errors in `dmesg`, IRQ 137 active (`817` interrupts), default gateway ping `3/3` (`0%` loss, avg `14.466 ms`), SSH over Wi-Fi succeeded.
 - `s2mps19_bt` (`mclk2`): `enable_count=1`, `32768 Hz` bound to `spi2.0`; `Missing MCLK2` warning absent.
 - `irq 128: nobody cared` still triggered at `12.66 s` (`100001` IRQs), tracked separately from #524.
+
+## 6. Boot `9b0ece38` Re-measurement & `wlp1s0` Auto-Detection (Issue #209)
+
+- Boot `9b0ece38` (`7.3.8-g096d34b20b7b`, `2026-12-20 18:35:54`–`22:22:25 CET`): `90-beyond1lte-wifi.conf` **was** already loaded by NetworkManager (`0` `set-hw-addr` entries, `0` `PM: suspend`, `0` CMA/OOM/AER errors, `192 MiB` CMA reserved).
+- BCM4375/5 RSDB firmware (`18.38.8.5`, `FWID 01-86a33162`) still stalled on the initial scan: `18:36:06` `CTRL-EVENT-SCAN-FAILED ret=-16` + `brcmf_escan_timeout: timer expired`, `18:36:08`–`18:38:13` **63**× `brcmf_msgbuf_query_dcmd: Timeout on response for query command`, `18:38:13` first `brcmf_msgbuf_tx_ioctl: Failed to reserve space in commonring` (`-12`). Totals: `1` `brcmf_escan_timeout`, `63` `dcmd` timeouts, `141` `commonring` errors, `131` `scan error (-12)` (`148` total `scan error`).
+- Three `CTRL-EVENT-SCAN-FAILED` events occurred in `21 s` (`18:36:06`, `18:36:21`, `18:36:27`), before the ring exhausted at `18:38:13`.
+- Debian 13 (trixie) renames `wlan0` -> `wlp1s0` (`brcmfmac` driver symlink). `beyond1lte-wifi-watchdog` previously hardcoded `wlan0` (reporting `iface=wlan0`, `iface_present=no`, `iface_operstate=missing`). Updated `beyond1lte-wifi-watchdog` to auto-detect the `brcmfmac` netdev from `/sys/class/net/*/device/driver` (falling back to `wlan0`, overridable via `BEYOND1LTE_IFACE`).
+- Cross-boot check (`mb013`): stalls occurred in `5/10` boots (`-8`, `-7`, `-5`, `-4` without `90-beyond1lte-wifi.conf`, and `-2` with `90-beyond1lte-wifi.conf`); boots `-9`, `-6`, `-3`, `-1`, and `0` (`7.3.8-g0860dabd419c`) had `0` scan errors.

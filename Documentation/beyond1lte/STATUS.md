@@ -35,7 +35,7 @@ S10+ results do not apply here.
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Wi-Fi | `7.3.8-g096d34b20b7b` + `90-beyond1lte-wifi.conf`: `wlp1s0` connected, `5/5` ping (`5.95 ms` avg), `0` escan/dcmd errors (#524, #354) | 1x PSM watchdog log; watchdog on Debian |
+| 🟡 | Wi-Fi | `7.3.8-g0860dabd419c` + `90-beyond1lte-wifi.conf` + `beyond1lte-wifi-watchdog` (`wlp1s0` auto-detect): `wlp1s0` UP, `0` scan errors (`#209`, `#524`); boot `9b0ece38` stalled (`1` `escan_timeout`, `63` `dcmd` timeouts, `141` `commonring`, `131` `scan error (-12)`) despite `90-beyond1lte-wifi.conf` | On-device `--reload` test; 72 h uptime (`#209`) |
 | 🟡 | Bluetooth | `7.3.8`: `beyond1lte-bt-firmware` installed+enabled, `hci0` patched `build 0173` (`hci_revision=173`, `2.07 s` @ `2 Mbps`), `Powered: yes`, `Pairable: yes`, `55` devices in `10 s` scan; `.hcd` packed in `initramfs-7.3.8-g096d34b20b7b-fw` (#211) | 2nd cold boot, A2DP sink (`libspa-0.2-bluetooth`/`wireplumber` missing), `deck` UI |
 | 🟡 | USB | `7.3.8`: `dwc3`/`g1` `maximum_speed=super-speed-plus`, `usb0` present, `max77705-usbc` PD 3.0 (`5324` IRQs, unplugged, #354) | Connected SS host (#220) |
 | ⚪ | Mobile network, NFC, GNSS | Not measured | |

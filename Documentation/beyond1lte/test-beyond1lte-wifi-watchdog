@@ -570,6 +570,90 @@ class TestReloadAndCLI(unittest.TestCase):
         self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
         self.assertEqual(nmcli_log.read_text(encoding="utf-8").splitlines(), ["radio wifi off", "radio wifi on"])
 
+    def test_detects_wlp1s0_via_brcmfmac_driver_symlink(self):
+        shutil.rmtree(self.sys_net / "wlan0")
+        drv_dir = self.root / "drivers" / "brcmfmac"
+        drv_dir.mkdir(parents=True)
+        other_drv_dir = self.root / "drivers" / "configfs-gadget.g1"
+        other_drv_dir.mkdir(parents=True)
+        (self.sys_net / "usb0" / "device").mkdir(parents=True)
+        (self.sys_net / "usb0" / "device" / "driver").symlink_to(other_drv_dir)
+        (self.sys_net / "usb0" / "operstate").write_text("down\n", encoding="utf-8")
+        (self.sys_net / "wlp1s0" / "device").mkdir(parents=True)
+        (self.sys_net / "wlp1s0" / "device" / "driver").symlink_to(drv_dir)
+        (self.sys_net / "wlp1s0" / "operstate").write_text("up\n", encoding="utf-8")
+
+        self.assertEqual(self.mod.detect_brcm_iface(str(self.sys_net)), "wlp1s0")
+
+        status_res = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--status"],
+            env={
+                **os.environ,
+                "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND1LTE_NM_CONF": str(self.nm_conf),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(status_res.returncode, 0, status_res.stderr)
+        self.assertIn("iface=wlp1s0", status_res.stdout)
+        self.assertIn("iface_present=yes", status_res.stdout)
+        self.assertIn("iface_operstate=up", status_res.stdout)
+
+        mock_bin = self.root / "bin"
+        mock_bin.mkdir()
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nmcli.chmod(0o755)
+        fake_ping = mock_bin / "ping"
+        fake_ping.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_ping.chmod(0o755)
+
+        class FakeRes:
+            def __init__(self, rc=0, stdout=""):
+                self.returncode = rc
+                self.stdout = stdout
+                self.stderr = ""
+
+        def fake_run(cmd, **_kwargs):
+            if cmd[0] == "/sbin/modprobe":
+                if cmd[1] == "-r":
+                    shutil.rmtree(self.sys_net / "wlp1s0", ignore_errors=True)
+                else:
+                    (self.sys_net / "wlp1s0" / "device").mkdir(parents=True, exist_ok=True)
+                    (self.sys_net / "wlp1s0" / "device" / "driver").symlink_to(drv_dir)
+                    (self.sys_net / "wlp1s0" / "operstate").write_text("up\n", encoding="utf-8")
+                return FakeRes(0)
+            if cmd[0] == str(fake_nmcli) and cmd[1:4] == ["-t", "-f", "DEVICE,STATE"]:
+                return FakeRes(0, "wlp1s0:connected\nlo:connected (externally)\n")
+            return FakeRes(0)
+
+        t = [0.0]
+
+        def fake_mono():
+            t[0] += 0.2
+            return t[0]
+
+        ok = self.mod.restore_wifi(
+            modprobe_bin="/sbin/modprobe",
+            proc_modules_path=str(self.proc_modules),
+            sysfs_net_dir=str(self.sys_net),
+            nmcli_bin=str(fake_nmcli),
+            ping_bin=str(fake_ping),
+            ping_target="1.1.1.1",
+            settle_sec=0,
+            nm_toggle_settle_sec=0,
+            wait_iface_sec=2.0,
+            connect_timeout_sec=5.0,
+            run_cmd=fake_run,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=fake_mono,
+        )
+        self.assertTrue(ok)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
