@@ -45,7 +45,7 @@ S10+ results do not apply here.
 | | Area | State | Open |
 |---|---|---|---|
 | 🟡 | Audio | `S10`/`S10Mic` register on `7.3.8-g096d34b20b7b`; `mclk2` wired (`s2mps19_bt` `32768 Hz`, #524); prior `7.2` playback/DMIC ([audio-mixer.md](audio-mixer.md)) | `madera` IRQ 128 storm (`0x1800=0x0080`), `s2idle` WARN (#238) |
-| 🟡 | Rear camera | S5K2L4 capture, AK7374 VCM, `white:torch`/`s2mpb02:strobe` ([camera-autofocus.md](camera-autofocus.md)) | Lens occluded (#193) |
+| 🟡 | Rear camera | `7.3.8-g0860dabd419c`: S5K2L4 + AK7374 VCM + `white:torch`; `bin=32` coarse sweep `ratio=2.40..2.51` (`norm_ratio=1.56..1.65`) pre/post-reboot, peak `0..32`, `bin=1` `1.25..1.26` ([camera-autofocus.md](camera-autofocus.md), #193) | Fine window `1.08..1.21` (<1.5); ISP/3A tuning |
 | 🟡 | Front camera | S5K3J1 `1824×1368`/`3648×2736` raw capture (#191, PR #217) | Tuning, AF |
 | 🟡 | GPU, battery, charger, sensors | `7.3.8`: `panfrost` bound (`156 MHz`), `max170xx_battery` + UPower (`59%`, `3.856 V`), `max77705-charger`/`usbc`, 6 thermal zones; `/sys/bus/iio/devices/` empty (#354) | GPU bench, charging test, `deck` UI, SSP IIO |
 
