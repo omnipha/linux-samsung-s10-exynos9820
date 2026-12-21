@@ -698,7 +698,7 @@ class TestReloadAndCLI(unittest.TestCase):
         self.assertIn("iface_present=yes", status_res.stdout)
         self.assertIn("iface_operstate=up", status_res.stdout)
         self.assertIn("max_failed_reloads=2", status_res.stdout)
-        self.assertIn("recovery_ladder=reload,reload,pcie_reset,power_cycle", status_res.stdout)
+        self.assertIn("recovery_ladder=reload,pcie_reset,power_cycle,reload", status_res.stdout)
         self.assertIn("reboot_consecutive=0", status_res.stdout)
 
     def test_watch_mode_mock_journal_triggers_reload_on_ret5(self):
@@ -1258,7 +1258,7 @@ class TestRecoveryLadder(unittest.TestCase):
     def test_build_recovery_ladder_defaults_and_validation(self):
         self.assertEqual(
             self.mod.build_recovery_ladder(),
-            ("reload", "reload", "pcie_reset", "power_cycle"),
+            ("reload", "pcie_reset", "power_cycle", "reload"),
         )
         self.assertEqual(
             self.mod.build_recovery_ladder(raw_ladder="reload, pcie_reset, power_cycle"),
@@ -1282,31 +1282,49 @@ class TestRecoveryLadder(unittest.TestCase):
             verify_timeout_sec=90.0,
             retry_delay_sec=30.0,
             max_failed_reloads=2,
-            recovery_ladder=("reload", "reload", "pcie_reset", "power_cycle"),
+            recovery_ladder=("reload", "pcie_reset", "power_cycle", "reload"),
         )
         self.assertEqual(det.max_steps, 4)
         self.assertEqual(det.current_step(), "reload")
         det.begin_verify(10.0)
         det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 20.0)
         self.assertEqual(det.check_post_reload(100.0, False), "failed")
-        self.assertEqual(det.current_step(), "reload")
+        self.assertEqual(det.failed_reload_steps, 1)
+        self.assertEqual(det.current_step(), "pcie_reset")
         self.assertEqual(det.check_post_reload(130.0, False), "retry")
 
         det.begin_verify(135.0)
         det.process_line("ieee80211 phy1: brcmf_escan_timeout: timer expired", 145.0)
         self.assertEqual(det.check_post_reload(225.0, False), "failed")
-        self.assertEqual(det.current_step(), "pcie_reset")
+        self.assertEqual(det.failed_reload_steps, 1)
+        self.assertEqual(det.current_step(), "power_cycle")
         self.assertEqual(det.check_post_reload(255.0, False), "retry")
 
         det.begin_verify(260.0)
         det.process_line("ieee80211 phy2: brcmf_msgbuf_query_dcmd: Timeout on response for query command", 270.0)
         self.assertEqual(det.check_post_reload(350.0, False), "failed")
-        self.assertEqual(det.current_step(), "power_cycle")
+        self.assertEqual(det.failed_reload_steps, 1)
+        self.assertEqual(det.current_step(), "reload")
         self.assertEqual(det.check_post_reload(380.0, False), "retry")
 
         det.begin_verify(385.0)
         det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-12", 395.0)
         self.assertEqual(det.check_post_reload(475.0, False), "reboot")
+        self.assertEqual(det.failed_reload_steps, 2)
+
+        # Even if a custom ladder puts pcie_reset/power_cycle after two reloads,
+        # the second failed reload escalates immediately without postponing reboot.
+        det_cap = self.mod.ScanStallDetector(
+            verify_timeout_sec=90.0,
+            retry_delay_sec=30.0,
+            max_failed_reloads=2,
+            recovery_ladder=("reload", "reload", "pcie_reset", "power_cycle"),
+        )
+        self.assertEqual(det_cap.record_reload_failure(10.0), "retry_scheduled")
+        self.assertEqual(det_cap.failed_reload_steps, 1)
+        self.assertEqual(det_cap.current_step(), "reload")
+        self.assertEqual(det_cap.record_reload_failure(40.0), "reboot")
+        self.assertEqual(det_cap.failed_reload_steps, 2)
 
         # Verify recovery at pcie_reset clears the ladder back to step 0
         det2 = self.mod.ScanStallDetector(
@@ -1320,6 +1338,7 @@ class TestRecoveryLadder(unittest.TestCase):
         det2.process_line("wlp1s0: CTRL-EVENT-CONNECTED - Connection completed", 45.0)
         self.assertEqual(det2.check_post_reload(46.0, True), "ok")
         self.assertEqual(det2.failed_reloads, 0)
+        self.assertEqual(det2.failed_reload_steps, 0)
         self.assertEqual(det2.current_step(), "reload")
 
     def test_pcie_reset_removes_rescans_and_waits_for_iface(self):
@@ -1590,7 +1609,7 @@ class TestRecoveryLadder(unittest.TestCase):
         self.assertIn("pcie_module=pcie_exynos9820:loaded", status_res.stdout)
         self.assertIn("pci_device_present=yes", status_res.stdout)
         self.assertIn("wlan_regulator=wlan_reg_on:enabled:users=1", status_res.stdout)
-        self.assertIn("recovery_ladder=reload,reload,pcie_reset,power_cycle", status_res.stdout)
+        self.assertIn("recovery_ladder=reload,pcie_reset,power_cycle,reload", status_res.stdout)
 
         proc = subprocess.Popen(
             [sys.executable, str(SCRIPT_PATH), "--watch"],
@@ -1613,11 +1632,11 @@ class TestRecoveryLadder(unittest.TestCase):
 
         self.assertTrue(reboot_log.exists(), f"stdout={out} stderr={err}")
         self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["reboot_called"])
-        # Verify order: reload #1, reload #2, pcie_reset (remove+rescan), power_cycle (pcie_exynos9820), reboot
+        # Verify order: reload #1, pcie_reset (remove+rescan), power_cycle (pcie_exynos9820), reload #2 -> reboot
         self.assertIn("running recovery step 1/4: reload", out)
-        self.assertIn("running recovery step 2/4: reload", out)
-        self.assertIn("running recovery step 3/4: pcie_reset", out)
-        self.assertIn("running recovery step 4/4: power_cycle", out)
+        self.assertIn("running recovery step 2/4: pcie_reset", out)
+        self.assertIn("running recovery step 3/4: power_cycle", out)
+        self.assertIn("running recovery step 4/4: reload", out)
         self.assertEqual(self.pci_remove.read_text(encoding="utf-8").strip(), "1")
         self.assertEqual(self.pci_rescan.read_text(encoding="utf-8").strip(), "1")
         self.assertEqual(
@@ -1626,10 +1645,55 @@ class TestRecoveryLadder(unittest.TestCase):
                 "-r brcmfmac_wcc brcmfmac",
                 "brcmfmac",
                 "-r brcmfmac_wcc brcmfmac",
-                "brcmfmac",
-                "-r brcmfmac_wcc brcmfmac",
                 "-r pcie_exynos9820",
                 "pcie_exynos9820",
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
+            ],
+        )
+
+        # Even if a custom ladder lists pcie_reset/power_cycle after two reloads,
+        # watch mode reboots immediately after the second failed reload.
+        self.pci_remove.write_text("", encoding="utf-8")
+        self.pci_rescan.write_text("", encoding="utf-8")
+        modprobe_log.unlink()
+        reboot_log.unlink()
+        state_file.unlink()
+        cap_env = {**env, "BEYOND1LTE_RECOVERY_LADDER": "reload,reload,pcie_reset,power_cycle"}
+        proc_cap = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env=cap_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(150):
+                if reboot_log.exists():
+                    break
+                time.sleep(0.05)
+            proc_cap.terminate()
+            out_cap, err_cap = proc_cap.communicate(timeout=5)
+        finally:
+            if proc_cap.poll() is None:
+                proc_cap.kill()
+                proc_cap.wait()
+
+        self.assertTrue(reboot_log.exists(), f"stdout={out_cap} stderr={err_cap}")
+        self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["reboot_called"])
+        self.assertIn("running recovery step 1/4: reload", out_cap)
+        self.assertIn("running recovery step 2/4: reload", out_cap)
+        self.assertNotIn("pcie_reset", out_cap.split("running recovery step 1/4")[1])
+        self.assertNotIn("power_cycle", out_cap.split("running recovery step 1/4")[1])
+        self.assertEqual(self.pci_remove.read_text(encoding="utf-8").strip(), "")
+        self.assertEqual(self.pci_rescan.read_text(encoding="utf-8").strip(), "")
+        self.assertEqual(
+            modprobe_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
             ],
         )
 

@@ -10,12 +10,13 @@ EIO), and after 63 timed-out dcmds brcmf_msgbuf_tx_ioctl() fails with -12
 (-ENOMEM). After s2idle resume, firmware can also enter an unresponsive state
 with CTRL-EVENT-SCAN-FAILED ret=-5 or wlan0 remaining down.
 
-This daemon monitors the systemd journal for sustained scan failures (>=3 in
-300 s) or post-resume stalls (operstate down and no CONNECTED for >60 s), runs a
-recovery ladder (2x brcmfmac module reload -> PCIe remove/rescan of 0000:01:00.0
--> WLAN supply power cycle via pcie_exynos9820 reload, cycling NetworkManager
-Wi-Fi radio around each step), verifies recovery, and escalates to a controlled
-reboot only after the ladder is exhausted (guarded against reboot loops).
+This daemon monitors the systemd journal for sustained scan failures, escan
+timeouts, or query-command timeouts (>=3 in 300 s), or post-resume stalls
+(operstate down and no CONNECTED for >60 s), runs a recovery ladder
+(reload -> PCIe remove/rescan of 0000:01:00.0 -> WLAN supply power cycle via
+pcie_exynos9820 reload -> reload, cycling NetworkManager Wi-Fi radio around
+each step), verifies recovery, and escalates to a controlled reboot
+immediately after the second failed reload (guarded against reboot loops).
 """
 
 import argparse
@@ -233,9 +234,11 @@ def build_recovery_ladder(
                     f"unknown recovery step {step!r} (valid: {', '.join(VALID_RECOVERY_STEPS)})"
                 )
         return steps
-    reloads = ["reload"] * max(1, int(max_failed_reloads))
+    reloads = max(1, int(max_failed_reloads))
     extras = [s for s in escalation_steps if s in VALID_RECOVERY_STEPS]
-    return tuple(reloads + extras)
+    if reloads >= 2 and extras:
+        return tuple(["reload"] + extras + ["reload"] * (reloads - 1))
+    return tuple(["reload"] * reloads + extras)
 
 
 def check_nm_conf(nm_conf_path):
@@ -447,6 +450,7 @@ class ScanStallDetector:
         self.resume_pending_since = None
         self.connected_since_resume = False
         self.failed_reloads = 0
+        self.failed_reload_steps = 0
         self.pending_verify_since = None
         self.verify_saw_failure = False
         self.verify_saw_scan_results = False
@@ -467,6 +471,7 @@ class ScanStallDetector:
 
     def _clear_escalation(self):
         self.failed_reloads = 0
+        self.failed_reload_steps = 0
         self.pending_verify_since = None
         self.verify_saw_failure = False
         self.verify_saw_scan_results = False
@@ -491,16 +496,27 @@ class ScanStallDetector:
         self.verify_saw_scan_results = False
         self.retry_due_at = None
 
+    def _should_reboot_after_failure(self):
+        if self.failed_reloads >= self.max_steps:
+            return True
+        if self.max_failed_reloads > 0 and self.failed_reload_steps >= self.max_failed_reloads:
+            return True
+        return False
+
     def record_reload_failure(self, now):
         """Record an immediate recovery step failure (e.g. modprobe/PCIe error or iface missing).
 
-        Returns 'reboot' when all ladder steps are exhausted, else 'retry_scheduled'.
+        Returns 'reboot' when all ladder steps are exhausted or max_failed_reloads
+        reload steps have failed, else 'retry_scheduled'.
         """
+        step_name = self.current_step()
         self.pending_verify_since = None
         self.verify_saw_failure = False
         self.verify_saw_scan_results = False
         self.failed_reloads += 1
-        if self.failed_reloads >= self.max_steps:
+        if step_name == "reload":
+            self.failed_reload_steps += 1
+        if self._should_reboot_after_failure():
             self.retry_due_at = None
             return "reboot"
         self.retry_due_at = now + self.retry_delay_sec
@@ -509,6 +525,7 @@ class ScanStallDetector:
     def mark_reboot_suppressed(self):
         """Pause reload/reboot escalation after RebootGuard blocks a reboot."""
         self.failed_reloads = 0
+        self.failed_reload_steps = 0
         self.pending_verify_since = None
         self.verify_saw_failure = False
         self.verify_saw_scan_results = False
@@ -588,9 +605,12 @@ class ScanStallDetector:
                 if self.verify_saw_scan_results and not self.verify_saw_failure:
                     self._clear_escalation()
                     return "ok"
+                step_name = self.current_step()
                 self.pending_verify_since = None
                 self.failed_reloads += 1
-                if self.failed_reloads >= self.max_steps:
+                if step_name == "reload":
+                    self.failed_reload_steps += 1
+                if self._should_reboot_after_failure():
                     self.retry_due_at = None
                     return "reboot"
                 self.retry_due_at = now + self.retry_delay_sec
@@ -1311,7 +1331,8 @@ def _run_reload_and_track(detector, step_fns, reboot_fn, now_fn):
         return
     outcome = detector.record_reload_failure(now)
     err(
-        f"recovery step {step_name} failed ({detector.failed_reloads}/{detector.max_steps})"
+        f"recovery step {step_name} failed ({detector.failed_reloads}/{detector.max_steps}, "
+        f"failed_reloads={detector.failed_reload_steps}/{detector.max_failed_reloads})"
     )
     if outcome == "reboot":
         if reboot_fn is not None and not reboot_fn():
@@ -1417,9 +1438,9 @@ def watch_journal(
                     _run_reload_and_track(detector, step_fns, reboot_fn, monotonic_fn)
                 elif state == "reboot":
                     err(
-                        f"recovery ladder exhausted "
-                        f"({detector.failed_reloads}/{detector.max_steps} failed); "
-                        f"escalating to reboot"
+                        f"recovery escalating to reboot "
+                        f"(failed_steps={detector.failed_reloads}/{detector.max_steps}, "
+                        f"failed_reloads={detector.failed_reload_steps}/{detector.max_failed_reloads})"
                     )
                     if reboot_fn is not None and not reboot_fn():
                         detector.mark_reboot_suppressed()
