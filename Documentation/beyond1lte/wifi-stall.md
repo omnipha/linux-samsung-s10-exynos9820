@@ -138,5 +138,28 @@ During Test B, `modprobe pcie_exynos9820` re-enabled `wlan_reg_on` (`200 ms` sta
 - Persistent: backed up to `/boot/loader/entries-backup-209/` (outside `entries/`) and changed `loglevel=7` -> `loglevel=3` only on `debian-s10.conf` and active default `k7.3.8-g0860dabd419c.conf` (`init/main.c` `loglevel()` sets `console_loglevel`). Recovery entries (`issue34.conf`, `safemode.conf`, `fsck.conf`) and `loader.conf` verified unchanged via SHA256.
 - Remaining limitations:
   - Test A and Test B were healthy-baseline tests; real-stall recovery without reboot is still unmeasured.
-  - Post-change reboot verification of `loglevel=3` persistence in `/proc/cmdline` and `/proc/sys/kernel/printk` was deferred because rebooting locally would terminate the in-flight agent session.
-  - Watchdog reboot escalation is verified by unit and mock subprocess tests, not yet triggered on a live stall.
+  - 72 h uptime acceptance criterion is not yet met.
+
+## 8. Post-Reboot Verification & Live Watchdog Escalation (Issue #209)
+
+### Live Reboot Escalation (`mb013`, `7.3.8-g0860dabd419c`, boot `082df7b9`, `2026-12-21 17:24:36`–`17:29:07 CET`)
+- After the controlled reboot from `33aa6d43`, boot `082df7b9` booted with `loglevel=3` and hit a real BCM4375 stall on `phy0` (`17:24:48` `brcmf_escan_timeout`, `CTRL-EVENT-SCAN-FAILED ret=-16`, then `brcmf_msgbuf_query_dcmd` timeouts and `scan error (-5)`).
+- `beyond1lte-wifi-watchdog` ran end-to-end on the real stall:
+  - `17:25:02`: `threshold=3` in `window=300 s` -> reload #1 (`phy0 -> phy1`, done `17:25:10`).
+  - `17:25:20`: `phy1` stalled (`brcmf_escan_timeout`, `CTRL-EVENT-SCAN-FAILED ret=-16`, `scan error (-5)`).
+  - `17:26:40`: `verify_timeout=90 s` expired (`1/2`); retry scheduled in `30 s`.
+  - `17:27:10`: reload #2 (`phy1 -> phy2`, done `17:27:20`).
+  - `17:27:34`: `phy2` stalled (`brcmf_escan_timeout`, `scan error (-5)`).
+  - `17:28:51`: verification failed `2/2`; `RebootGuard` persisted `consecutive_reboots=1` (`1797870531.1262963`) and escalated to `systemctl reboot` (`17:29:07` journal stopped).
+- Totals in `082df7b9`: `3` `brcmf_escan_timeout`, `27` `brcmf_msgbuf_query_dcmd` timeouts, `0` `Failed to reserve space in commonring`, `13` `scan error (-5)`, `15` `CTRL-EVENT-SCAN-FAILED`.
+- PCIe `remove`/`rescan` and `pcie_exynos9820` power cycle were not run on `082df7b9` because the watchdog escalated autonomously.
+
+### Post-Reboot State (`mb013`, `7.3.8-g0860dabd419c`, boot `656af77f`, `2026-12-21T17:35:55+01:00`)
+- `/proc/cmdline`: `loglevel=3` persisted (`loglevel=7` absent); `/proc/sys/kernel/printk`: `3 4 1 7`; `tainted=0`; `systemctl --failed`: `0`.
+- `wlp1s0`: `operstate=up`, `nmcli` `wlp1s0:wifi:connected`, `wifi.scan-rand-mac-address=no`, `wifi.powersave=2`; `ping -c 3 -W 2 1.1.1.1`: `3/3`, `0%` loss, `15.483/19.093/23.194 ms`.
+- `brcmfmac`: firmware `BCM4375/5 18.38.8.5` (`FWID 01-86a33162`) loaded cleanly; `0` `brcmf_escan_timeout`/`brcmf_msgbuf_query_dcmd`/`commonring`/`scan error`/`TRAP`, `0` `CTRL-EVENT-SCAN-FAILED`, `0` `PRIORITY=0..3` `brcmf`/`wlp1s0`/`ieee80211` lines in boot `656af77f`.
+- `beyond1lte-wifi-watchdog.service`: `active`, `enabled`, `NRestarts=0` (installed script & unit match repo).
+- `RebootGuard` (`/var/lib/beyond1lte-wifi-watchdog/state.json`): `{"consecutive_reboots": 0, "reboot_timestamps": [1797870531.1262963]}` (cleared at `17:30:05 CET` after healthy connection).
+- `watchdog0` (`S3C2410 Watchdog`): `state=active`, `timeout=60`, `timeleft` sampled `50`/`54`/`51`/`48`/`52`/`45` s, `bootstatus=0`, `nowayout=0`.
+- Boot entry diffs vs `/boot/loader/entries-backup-209/` confirm only `loglevel=7` -> `loglevel=3` changed in `debian-s10.conf` (`a526f777...`) and `k7.3.8-g0860dabd419c.conf` (`61f9e09f...`); recovery entries (`issue34.conf` `7e189ecd...`, `safemode.conf` `c150f9d6...`, `fsck.conf` `53310a89...`) and `loader.conf` (`4388bb20...`) untouched.
+- Full evidence recorded on issue `#209` (comment `7919302750`). Issue remains open until the 72 h uptime criterion is met.
