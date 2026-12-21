@@ -622,6 +622,7 @@ class TestReloadAndCLI(unittest.TestCase):
         self.assertIn("iface_present=yes", status_res.stdout)
         self.assertIn("iface_operstate=up", status_res.stdout)
         self.assertIn("max_failed_reloads=2", status_res.stdout)
+        self.assertIn("recovery_ladder=reload,reload,pcie_reset,power_cycle", status_res.stdout)
         self.assertIn("reboot_consecutive=0", status_res.stdout)
 
     def test_watch_mode_mock_journal_triggers_reload_on_ret5(self):
@@ -667,6 +668,8 @@ class TestReloadAndCLI(unittest.TestCase):
                 "BEYOND1LTE_NM_CONF": str(self.nm_conf),
                 "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
                 "BEYOND1LTE_STATE_FILE": str(self.root / "state.json"),
+                "BEYOND1LTE_PCI_REMOVE": str(self.root / "pci" / "0000:01:00.0" / "remove"),
+                "BEYOND1LTE_PCI_RESCAN": str(self.root / "pci" / "rescan"),
                 "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
                 "BEYOND1LTE_MODPROBE": str(fake_mp),
                 "BEYOND1LTE_NMCLI": str(fake_nmcli),
@@ -738,6 +741,8 @@ class TestReloadAndCLI(unittest.TestCase):
                 "BEYOND1LTE_NM_CONF": str(self.nm_conf),
                 "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
                 "BEYOND1LTE_STATE_FILE": str(self.root / "state.json"),
+                "BEYOND1LTE_PCI_REMOVE": str(self.root / "pci" / "0000:01:00.0" / "remove"),
+                "BEYOND1LTE_PCI_RESCAN": str(self.root / "pci" / "rescan"),
                 "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
                 "BEYOND1LTE_MODPROBE": str(fake_mp),
                 "BEYOND1LTE_NMCLI": str(fake_nmcli),
@@ -830,6 +835,9 @@ class TestReloadAndCLI(unittest.TestCase):
             "BEYOND1LTE_VERIFY_TIMEOUT": "0.15",
             "BEYOND1LTE_RETRY_DELAY": "0.05",
             "BEYOND1LTE_MAX_FAILED_RELOADS": "2",
+            "BEYOND1LTE_RECOVERY_LADDER": "reload,reload",
+            "BEYOND1LTE_PCI_REMOVE": str(self.root / "pci" / "0000:01:00.0" / "remove"),
+            "BEYOND1LTE_PCI_RESCAN": str(self.root / "pci" / "rescan"),
             "BEYOND1LTE_MAX_REBOOTS": "2",
             "BEYOND1LTE_POLL_INTERVAL": "0.03",
         }
@@ -978,6 +986,435 @@ class TestReloadAndCLI(unittest.TestCase):
             monotonic_fn=fake_mono,
         )
         self.assertTrue(ok)
+
+
+class TestRecoveryLadder(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_module()
+        self.tmp = tempfile.TemporaryDirectory(prefix="beyond1lte-ladder-test.")
+        self.root = Path(self.tmp.name)
+        self.proc_modules = self.root / "modules"
+        self.sys_net = self.root / "sys_net"
+        self.sys_reg = self.root / "sys_reg"
+        self.dt_compat = self.root / "compatible"
+        self.nm_conf = self.root / "90-beyond1lte-wifi.conf"
+        self.pci_dir = self.root / "pci"
+        self.pci_dev = self.pci_dir / "0000:01:00.0"
+        self.pci_remove = self.pci_dev / "remove"
+        self.pci_rescan = self.pci_dir / "rescan"
+
+        self.sys_net.mkdir()
+        (self.sys_net / "wlp1s0").mkdir()
+        (self.sys_net / "wlp1s0" / "operstate").write_text("up\n", encoding="utf-8")
+        self.dt_compat.write_bytes(b"samsung,beyond1lte\x00samsung,exynos9820\x00")
+        self.nm_conf.write_text(NM_CONF_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+        self.pci_dev.mkdir(parents=True)
+        self.pci_remove.write_text("", encoding="utf-8")
+        self.pci_rescan.write_text("", encoding="utf-8")
+        self.reg3 = self.sys_reg / "regulator.3"
+        self.reg3.mkdir(parents=True)
+        (self.reg3 / "name").write_text("wlan_reg_on\n", encoding="utf-8")
+        (self.reg3 / "state").write_text("enabled\n", encoding="utf-8")
+        (self.reg3 / "num_users").write_text("1\n", encoding="utf-8")
+        self.proc_modules.write_text(
+            "brcmfmac_wcc 12288 0 - Live 0x0\n"
+            "brcmfmac 282624 1 brcmfmac_wcc, Live 0x0\n"
+            "brcmutil 20480 1 brcmfmac, Live 0x0\n"
+            "pcie_exynos9820 16384 0 - Live 0x0\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_build_recovery_ladder_defaults_and_validation(self):
+        self.assertEqual(
+            self.mod.build_recovery_ladder(),
+            ("reload", "reload", "pcie_reset", "power_cycle"),
+        )
+        self.assertEqual(
+            self.mod.build_recovery_ladder(raw_ladder="reload, pcie_reset, power_cycle"),
+            ("reload", "pcie_reset", "power_cycle"),
+        )
+        with self.assertRaises(ValueError):
+            self.mod.build_recovery_ladder(raw_ladder="reload,bogus")
+        with self.assertRaises(ValueError):
+            self.mod.build_recovery_ladder(raw_ladder=" , ")
+
+    def test_find_wlan_regulator(self):
+        reg = self.mod.find_wlan_regulator(str(self.sys_reg), "wlan_reg_on")
+        self.assertIsNotNone(reg)
+        self.assertEqual(reg["id"], "regulator.3")
+        self.assertEqual(reg["state"], "enabled")
+        self.assertEqual(reg["num_users"], "1")
+        self.assertIsNone(self.mod.find_wlan_regulator(str(self.sys_reg), "does_not_exist"))
+
+    def test_detector_advances_through_full_ladder_and_resets_on_recovery(self):
+        det = self.mod.ScanStallDetector(
+            verify_timeout_sec=90.0,
+            retry_delay_sec=30.0,
+            max_failed_reloads=2,
+            recovery_ladder=("reload", "reload", "pcie_reset", "power_cycle"),
+        )
+        self.assertEqual(det.max_steps, 4)
+        self.assertEqual(det.current_step(), "reload")
+        det.begin_verify(10.0)
+        det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 20.0)
+        self.assertEqual(det.check_post_reload(100.0, False), "failed")
+        self.assertEqual(det.current_step(), "reload")
+        self.assertEqual(det.check_post_reload(130.0, False), "retry")
+
+        det.begin_verify(135.0)
+        det.process_line("ieee80211 phy1: brcmf_escan_timeout: timer expired", 145.0)
+        self.assertEqual(det.check_post_reload(225.0, False), "failed")
+        self.assertEqual(det.current_step(), "pcie_reset")
+        self.assertEqual(det.check_post_reload(255.0, False), "retry")
+
+        det.begin_verify(260.0)
+        det.process_line("ieee80211 phy2: brcmf_msgbuf_query_dcmd: Timeout on response for query command", 270.0)
+        self.assertEqual(det.check_post_reload(350.0, False), "failed")
+        self.assertEqual(det.current_step(), "power_cycle")
+        self.assertEqual(det.check_post_reload(380.0, False), "retry")
+
+        det.begin_verify(385.0)
+        det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-12", 395.0)
+        self.assertEqual(det.check_post_reload(475.0, False), "reboot")
+
+        # Verify recovery at pcie_reset clears the ladder back to step 0
+        det2 = self.mod.ScanStallDetector(
+            verify_timeout_sec=90.0,
+            retry_delay_sec=30.0,
+            recovery_ladder=("reload", "pcie_reset", "power_cycle"),
+        )
+        self.assertEqual(det2.record_reload_failure(10.0), "retry_scheduled")
+        self.assertEqual(det2.current_step(), "pcie_reset")
+        det2.begin_verify(40.0)
+        det2.process_line("wlp1s0: CTRL-EVENT-CONNECTED - Connection completed", 45.0)
+        self.assertEqual(det2.check_post_reload(46.0, True), "ok")
+        self.assertEqual(det2.failed_reloads, 0)
+        self.assertEqual(det2.current_step(), "reload")
+
+    def test_pcie_reset_removes_rescans_and_waits_for_iface(self):
+        events = []
+
+        def fake_write(path):
+            events.append(("write", path))
+            if path == str(self.pci_remove):
+                shutil.rmtree(self.pci_dev)
+                shutil.rmtree(self.sys_net / "wlp1s0")
+            elif path == str(self.pci_rescan):
+                self.pci_dev.mkdir(parents=True, exist_ok=True)
+                (self.sys_net / "wlp1s0").mkdir(parents=True, exist_ok=True)
+
+        t = [0.0]
+
+        def fake_mono():
+            t[0] += 0.2
+            return t[0]
+
+        ok = self.mod.pcie_reset_brcmfmac(
+            pci_remove_path=str(self.pci_remove),
+            pci_rescan_path=str(self.pci_rescan),
+            proc_modules_path=str(self.proc_modules),
+            sysfs_net_dir=str(self.sys_net),
+            settle_sec=0,
+            wait_iface_sec=2.0,
+            write_sysfs_fn=fake_write,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=fake_mono,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(
+            events,
+            [
+                ("write", str(self.pci_remove)),
+                ("write", str(self.pci_rescan)),
+            ],
+        )
+
+    def test_pcie_reset_skips_missing_device_and_still_rescans(self):
+        shutil.rmtree(self.pci_dev)
+        shutil.rmtree(self.sys_net / "wlp1s0")
+        events = []
+        mp_calls = []
+
+        class FakeRes:
+            def __init__(self, rc=0):
+                self.returncode = rc
+                self.stdout = ""
+                self.stderr = ""
+
+        def fake_write(path):
+            events.append(path)
+            self.pci_dev.mkdir(parents=True, exist_ok=True)
+            # Leave brcmfmac absent from proc_modules to exercise fallback modprobe
+            self.proc_modules.write_text("pcie_exynos9820 16384 0 - Live 0x0\n", encoding="utf-8")
+
+        def fake_run(cmd, **_kwargs):
+            mp_calls.append(cmd)
+            (self.sys_net / "wlp1s0").mkdir(parents=True, exist_ok=True)
+            return FakeRes(0)
+
+        t = [0.0]
+
+        def fake_mono():
+            t[0] += 0.5
+            return t[0]
+
+        ok = self.mod.pcie_reset_brcmfmac(
+            pci_remove_path=str(self.pci_remove),
+            pci_rescan_path=str(self.pci_rescan),
+            modprobe_bin="/sbin/modprobe",
+            proc_modules_path=str(self.proc_modules),
+            sysfs_net_dir=str(self.sys_net),
+            settle_sec=0,
+            wait_iface_sec=3.0,
+            write_sysfs_fn=fake_write,
+            run_cmd=fake_run,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=fake_mono,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(events, [str(self.pci_rescan)])
+        self.assertEqual(mp_calls, [["/sbin/modprobe", "brcmfmac"]])
+
+    def test_power_cycle_unloads_and_reloads_pcie_driver_and_drops_regulator(self):
+        calls = []
+        reg_states = []
+
+        class FakeRes:
+            def __init__(self, rc=0):
+                self.returncode = rc
+                self.stdout = ""
+                self.stderr = ""
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd == ["/sbin/modprobe", "-r", "brcmfmac_wcc", "brcmfmac"]:
+                shutil.rmtree(self.sys_net / "wlp1s0", ignore_errors=True)
+                self.proc_modules.write_text("pcie_exynos9820 16384 0 - Live 0x0\n", encoding="utf-8")
+            elif cmd == ["/sbin/modprobe", "-r", "pcie_exynos9820"]:
+                (self.reg3 / "state").write_text("disabled\n", encoding="utf-8")
+                (self.reg3 / "num_users").write_text("0\n", encoding="utf-8")
+                reg_states.append(("off", (self.reg3 / "state").read_text().strip()))
+                self.proc_modules.write_text("", encoding="utf-8")
+            elif cmd == ["/sbin/modprobe", "pcie_exynos9820"]:
+                (self.reg3 / "state").write_text("enabled\n", encoding="utf-8")
+                (self.reg3 / "num_users").write_text("1\n", encoding="utf-8")
+                reg_states.append(("on", (self.reg3 / "state").read_text().strip()))
+                (self.sys_net / "wlp1s0").mkdir(exist_ok=True)
+                self.proc_modules.write_text(
+                    "brcmfmac 282624 0 - Live 0x0\npcie_exynos9820 16384 0 - Live 0x0\n",
+                    encoding="utf-8",
+                )
+            return FakeRes(0)
+
+        t = [0.0]
+
+        def fake_mono():
+            t[0] += 0.2
+            return t[0]
+
+        ok = self.mod.power_cycle_brcmfmac(
+            modprobe_bin="/sbin/modprobe",
+            pcie_module="pcie_exynos9820",
+            proc_modules_path=str(self.proc_modules),
+            sysfs_net_dir=str(self.sys_net),
+            sysfs_regulator_dir=str(self.sys_reg),
+            regulator_name="wlan_reg_on",
+            settle_sec=0,
+            wait_iface_sec=2.0,
+            run_cmd=fake_run,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=fake_mono,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(
+            calls,
+            [
+                ["/sbin/modprobe", "-r", "brcmfmac_wcc", "brcmfmac"],
+                ["/sbin/modprobe", "-r", "pcie_exynos9820"],
+                ["/sbin/modprobe", "pcie_exynos9820"],
+            ],
+        )
+        self.assertEqual(reg_states, [("off", "disabled"), ("on", "enabled")])
+
+    def test_power_cycle_handles_missing_pcie_module_and_autoload_fallback(self):
+        self.proc_modules.write_text("", encoding="utf-8")
+        shutil.rmtree(self.sys_net / "wlp1s0")
+        calls = []
+
+        class FakeRes:
+            def __init__(self, rc=0):
+                self.returncode = rc
+                self.stdout = ""
+                self.stderr = ""
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd == ["/sbin/modprobe", "brcmfmac"]:
+                (self.sys_net / "wlp1s0").mkdir(exist_ok=True)
+            return FakeRes(0)
+
+        t = [0.0]
+
+        def fake_mono():
+            t[0] += 0.5
+            return t[0]
+
+        ok = self.mod.power_cycle_brcmfmac(
+            modprobe_bin="/sbin/modprobe",
+            pcie_module="pcie_exynos9820",
+            proc_modules_path=str(self.proc_modules),
+            sysfs_net_dir=str(self.sys_net),
+            sysfs_regulator_dir=str(self.sys_reg),
+            regulator_name="wlan_reg_on",
+            settle_sec=0,
+            wait_iface_sec=3.0,
+            run_cmd=fake_run,
+            sleep_fn=lambda _s: None,
+            monotonic_fn=fake_mono,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(
+            calls,
+            [
+                ["/sbin/modprobe", "pcie_exynos9820"],
+                ["/sbin/modprobe", "brcmfmac"],
+            ],
+        )
+
+    def test_watch_mode_runs_full_ladder_before_reboot_and_logs_status(self):
+        mock_bin = self.root / "bin"
+        mock_bin.mkdir()
+        modprobe_log = self.root / "modprobe.log"
+        reboot_log = self.root / "reboot.log"
+        state_file = self.root / "state.json"
+
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text(
+            "#!/bin/sh\n"
+            "printf 'wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.03\n"
+            "printf 'wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.03\n"
+            "printf 'wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 2.0\n",
+            encoding="utf-8",
+        )
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {modprobe_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_mp.chmod(0o755)
+
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nmcli.chmod(0o755)
+
+        fake_reboot = mock_bin / "fake-reboot"
+        fake_reboot.write_text(
+            f"#!/bin/sh\necho reboot_called >> {reboot_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_reboot.chmod(0o755)
+
+        env = {
+            **os.environ,
+            "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+            "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+            "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+            "BEYOND1LTE_SYSFS_REGULATOR": str(self.sys_reg),
+            "BEYOND1LTE_PCI_REMOVE": str(self.pci_remove),
+            "BEYOND1LTE_PCI_RESCAN": str(self.pci_rescan),
+            "BEYOND1LTE_NM_CONF": str(self.nm_conf),
+            "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
+            "BEYOND1LTE_STATE_FILE": str(state_file),
+            "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
+            "BEYOND1LTE_MODPROBE": str(fake_mp),
+            "BEYOND1LTE_NMCLI": str(fake_nmcli),
+            "BEYOND1LTE_REBOOT_CMD": str(fake_reboot),
+            "BEYOND1LTE_COALESCE": "0.01",
+            "BEYOND1LTE_SETTLE": "0",
+            "BEYOND1LTE_PCI_SETTLE": "0",
+            "BEYOND1LTE_POWER_CYCLE_SETTLE": "0",
+            "BEYOND1LTE_NM_SETTLE": "0",
+            "BEYOND1LTE_WAIT_IFACE": "0.5",
+            "BEYOND1LTE_PCIE_WAIT_IFACE": "0.5",
+            "BEYOND1LTE_VERIFY_TIMEOUT": "0.10",
+            "BEYOND1LTE_RETRY_DELAY": "0.03",
+            "BEYOND1LTE_MAX_FAILED_RELOADS": "2",
+            "BEYOND1LTE_MAX_REBOOTS": "2",
+            "BEYOND1LTE_POLL_INTERVAL": "0.02",
+        }
+
+        status_res = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--status"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(status_res.returncode, 0, status_res.stderr)
+        self.assertIn("pcie_module=pcie_exynos9820:loaded", status_res.stdout)
+        self.assertIn("pci_device_present=yes", status_res.stdout)
+        self.assertIn("wlan_regulator=wlan_reg_on:enabled:users=1", status_res.stdout)
+        self.assertIn("recovery_ladder=reload,reload,pcie_reset,power_cycle", status_res.stdout)
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(150):
+                if reboot_log.exists():
+                    break
+                time.sleep(0.05)
+            proc.terminate()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertTrue(reboot_log.exists(), f"stdout={out} stderr={err}")
+        self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["reboot_called"])
+        # Verify order: reload #1, reload #2, pcie_reset (remove+rescan), power_cycle (pcie_exynos9820), reboot
+        self.assertIn("running recovery step 1/4: reload", out)
+        self.assertIn("running recovery step 2/4: reload", out)
+        self.assertIn("running recovery step 3/4: pcie_reset", out)
+        self.assertIn("running recovery step 4/4: power_cycle", out)
+        self.assertEqual(self.pci_remove.read_text(encoding="utf-8").strip(), "1")
+        self.assertEqual(self.pci_rescan.read_text(encoding="utf-8").strip(), "1")
+        self.assertEqual(
+            modprobe_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
+                "-r brcmfmac_wcc brcmfmac",
+                "-r pcie_exynos9820",
+                "pcie_exynos9820",
+            ],
+        )
+
+        # CLI invalid ladder fails cleanly with rc=2
+        bad_res = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--status"],
+            env={**env, "BEYOND1LTE_RECOVERY_LADDER": "reload,nope"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(bad_res.returncode, 2)
+        self.assertIn("unknown recovery step", bad_res.stderr)
 
 
 if __name__ == "__main__":
