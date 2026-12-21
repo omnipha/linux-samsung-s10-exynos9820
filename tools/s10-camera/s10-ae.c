@@ -345,11 +345,11 @@ void s10_measure_roi_luma(const uint16_t *pix, unsigned int w, unsigned int h,
 	uint64_t count = 0, sat_count = 0;
 	unsigned int x, y;
 
-	/* Green sites (even y, odd x) in SGRBG10. */
+	/* Green sites (even y, even x) in SGRBG10. */
 	for (y = y0 + 2; y + 2 < y1; y += 2) {
 		const uint16_t *row = pix + y * stride_px;
 
-		for (x = x0 + 3; x + 2 < x1; x += 2) {
+		for (x = x0 + 2; x + 2 < x1; x += 2) {
 			uint16_t v = row[x] & 0x3ff;
 
 			sum += (double)v;

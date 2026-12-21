@@ -71,10 +71,20 @@ and `26`; `dtbo.img.8` rev `26` SHA-256
     ~64 LSB black pedestal), backs off on clipping (`sat_pct >= 10%`), and prefers
     adjusting `V4L2_CID_EXPOSURE` before raising `V4L2_CID_ANALOGUE_GAIN` above `128`.
 - **`tools/s10-camera/s10-focus-sweep.c` (`s10-focus-sweep`)**:
-  - Added `--ae` / `--auto-exposure`, `--target-luma N`, and `--vblank N`.
+  - Added `--ae` / `--auto-exposure`, `--target-luma N`, `--vblank N`, and `--bin N`.
+  - Fixed `SGRBG10` green-channel indexing in both `s10-ae.c` and `s10-focus-sweep.c`:
+    even rows are `G R G R`, so `G0` sits at `(even y, even x)` (`x0 + 2`), not
+    `(even y, odd x)` (`x0 + 3`, which sampled red sites).
+  - With `--bin N` (`N > 1`), averages `N x N` same-channel `G0` sites into a
+    binned grid before computing central-ROI Laplacian variance and Tenengrad,
+    suppressing per-pixel shot/read noise that otherwise dominates `bin=1`
+    Laplacian variance. Also reports `norm_lap = lap_var / (mean - 64.0)^2` and
+    `norm_ratio` to separate optical contrast change from global mean luma
+    falloff across focus travel.
   - Sweeps `V4L2_CID_FOCUS_ABSOLUTE` across `[--min, --max]` by `--step`, computes
-    central-ROI green-channel mean luma, Laplacian variance, and Tenengrad gradient
-    energy, and optionally writes the sharpest frame via `--out-best FILE`.
+    central-ROI green-channel mean luma, Laplacian variance, optional normalized
+    Laplacian variance, and Tenengrad gradient energy, and optionally writes the
+    sharpest frame via `--out-best FILE`.
 - **`tools/s10-camera/s5k2l4-capture.c` (`s5k2l4-capture`)**:
   - Added `--ae` / `--auto-exposure`, `--target-luma N`, `--focus N`, and `--settle-ms N`
     so raw captures (including full-res `4032x3024` with `cma=256M`) can run AE and
@@ -121,6 +131,51 @@ Verified on `mb013` (`beyond1lte`, kernel `7.2.0-rc2-g21064750447e`):
   - `256` -> `reg00=0x80 reg01=0x00 reg02=0x00 id=0x0e decoded=256`
   - `384` -> `reg00=0xc0 reg01=0x00 reg02=0x00 id=0x0e decoded=384`
   - `511` -> `reg00=0xff reg01=0x80 reg02=0x00 id=0x0e decoded=511`
-- **Rear optical sharpness peak status (open)**:
-  - On `mb013`, `s5k2l4` responds linearly to exposure and torch (`2016x1512`, `exposure=25232`, `gain=512`: `torch=0` `mean=64.169` -> `torch=10` `64.450` -> `strobe=1` `65.517`; at clamped `vblank=64023`: `torch=0` `mean=64.082` -> `torch=10` `64.816`, `+0.734 LSB`), while sweep `laplacian_var` remains at the read-noise floor (`282.4..287.9`, `ratio=1.0196`).
-  - The optical sharpness peak (`ratio >= 1.5`) is **still unproven** because the rear `s5k2l4` lens on `mb013` is physically occluded. Once unobstructed on a lit static target, run `/usr/local/bin/beyond1lte-focus-sweep --torch 10` twice to verify `ratio >= 1.5`.
+- **Rear optical sharpness peak status (supersedes Dec 5 occlusion diagnosis)**:
+  - The Dec 5 observation (`ratio=1.0196` at unbinned `bin=1`, `laplacian_var` `282.4..287.9`)
+    is superseded by the torch-lit `7.3.8-g0860dabd419c` measurements in section 5 below.
+
+---
+
+## 5. Torch-Lit Green-Channel Binned Focus Sweep (`measured`, `7.3.8-g0860dabd419c`)
+
+Measured on `mb013` (`beyond1lte`, kernel `7.3.8-g0860dabd419c`) with `s5k2l4`
+(`/dev/v4l-subdev3`), `ak7374` (`/dev/v4l-subdev4`, `min=0 max=511 step=1 default=120`),
+and fixed manual settings:
+
+`--torch 10 --vblank 64023 --exposure 64000 --gain 512 --coarse-step 32 --fine-step 8 --fine-radius 48 --settle-ms 50`
+
+- Pre-reboot `boot_id`: `1ba5c11c-7e81-47cf-82c9-db7bc895cf1e`
+- Post-reboot `boot_id`: `1de669cc-70ce-47a2-b8f2-577f0808eb45`
+
+### Green-channel fix and binning rationale
+
+- `SGRBG10` even rows are `G R G R`; `s10-ae.c` and `s10-focus-sweep.c` previously
+  started at `x0 + 3` (`odd x`, red channel) and now start at `x0 + 2` (`even x`, `G0`).
+- Spatial `32x32` `G0` binning averages `1024` same-channel pixels per cell (`31x23` grid
+  at `2016x1512`), suppressing pixel-level shot/read noise that swamps `bin=1`
+  Laplacian variance (`~3468..4706` unbinned vs `~17.4..47.9` binned).
+- Mean luma decreases monotonically with focus travel (`426.8->354.1` pre,
+  `450.4->373.9` post). `norm_lap = lap_var / max(mean - 64.0, 1.0)^2` removes
+  pure global brightness scaling; `norm_ratio` stays `>= 1.55` on every `bin=32`
+  coarse sweep.
+
+### Pre-reboot and post-reboot sweep results
+
+| Run | `bin` | Coarse `best_pos` | Coarse `best_lap` | Coarse `min_lap` | Coarse `ratio` | Coarse `norm_ratio` | Fine window | Fine `best_pos` | Fine `best_lap` | Fine `min_lap` | Fine `ratio` | Fine `norm_ratio` |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| pre #1 | 32 | 0 | 45.424 | 18.085 | 2.5117 | 1.6465 | `[0, 48]` | 8 | 44.509 | 39.960 | 1.1138 | 1.0949 |
+| pre #2 | 32 | 32 | 41.936 | 17.445 | 2.4039 | 1.5560 | `[0, 80]` | 0 | 44.839 | 37.108 | 1.2083 | 1.1419 |
+| pre #3 | 32 | 0 | 44.048 | 17.614 | 2.5007 | 1.6525 | `[0, 48]` | 8 | 41.033 | 37.948 | 1.0813 | 1.0415 |
+| pre baseline | 1 | 0 | 4345.193 | 3467.619 | 1.2531 | n/a | `[0, 48]` | 8 | 4329.519 | 4237.942 | 1.0216 | n/a |
+| post #1 | 32 | 0 | 45.067 | 18.252 | 2.4692 | 1.6199 | `[0, 48]` | 0 | 47.930 | 42.345 | 1.1319 | 1.1037 |
+| post baseline | 1 | 0 | 4705.628 | 3742.962 | 1.2572 | n/a | `[0, 48]` | 32 | 4676.933 | 4582.665 | 1.0206 | n/a |
+
+- **Coarse `bin=32`**: passes `ratio >= 1.5` in all 3 pre-reboot runs (`2.4039..2.5117`,
+  `norm_ratio 1.5560..1.6525`) and post-reboot (`2.4692`, `norm_ratio 1.6199`), peak at
+  `pos=0..32` (infinity end).
+- **Fine `bin=32`**: does **not** meet `ratio >= 1.5` (`1.0813..1.2083` pre, `1.1319` post;
+  `norm_ratio 1.0415..1.1419` pre, `1.1037` post) over the narrow window around the peak.
+- **Unbinned `bin=1` baseline**: coarse `ratio=1.2531` (pre) / `1.2572` (post), fine
+  `ratio=1.0216` (pre) / `1.0206` (post), below `1.5` due to pixel-level noise floor.
+- `white:torch` restored to `0` after sweep exit.

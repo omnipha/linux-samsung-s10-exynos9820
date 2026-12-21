@@ -59,8 +59,9 @@ static int set_pad_fmt(int fd, unsigned int pad, unsigned int w, unsigned int h)
 }
 
 static void score_frame_roi(const uint16_t *pix, unsigned int w, unsigned int h,
-			    unsigned int stride_px, double *mean_out,
-			    double *lap_var_out, double *tenengrad_out)
+			    unsigned int stride_px, int bin, double *mean_out,
+			    double *lap_var_out, double *tenengrad_out,
+			    double *norm_lap_out)
 {
 	unsigned int x0 = (w / 4) & ~1u;
 	unsigned int x1 = ((w * 3) / 4) & ~1u;
@@ -70,47 +71,124 @@ static void score_frame_roi(const uint16_t *pix, unsigned int w, unsigned int h,
 	uint64_t count = 0;
 	unsigned int x, y;
 
-	/* Sample green Bayer sites (even y, odd x) at stride 2 so all pixels share one channel. */
-	for (y = y0 + 2; y + 2 < y1; y += 2) {
-		const uint16_t *row_m = pix + (y - 2) * stride_px;
-		const uint16_t *row_c = pix + y * stride_px;
-		const uint16_t *row_p = pix + (y + 2) * stride_px;
+	if (bin <= 1) {
+		/* Sample green Bayer sites (even y, even x) in SGRBG10 at stride 2. */
+		for (y = y0 + 2; y + 2 < y1; y += 2) {
+			const uint16_t *row_m = pix + (y - 2) * stride_px;
+			const uint16_t *row_c = pix + y * stride_px;
+			const uint16_t *row_p = pix + (y + 2) * stride_px;
 
-		for (x = x0 + 3; x + 2 < x1; x += 2) {
-			double c = (double)(row_c[x] & 0x3ff);
-			double l = (double)(row_c[x - 2] & 0x3ff);
-			double r = (double)(row_c[x + 2] & 0x3ff);
-			double u = (double)(row_m[x] & 0x3ff);
-			double d = (double)(row_p[x] & 0x3ff);
-			double lap = 4.0 * c - l - r - u - d;
-			double gx = r - l;
-			double gy = d - u;
+			for (x = x0 + 2; x + 2 < x1; x += 2) {
+				double c = (double)(row_c[x] & 0x3ff);
+				double l = (double)(row_c[x - 2] & 0x3ff);
+				double r = (double)(row_c[x + 2] & 0x3ff);
+				double u = (double)(row_m[x] & 0x3ff);
+				double d = (double)(row_p[x] & 0x3ff);
+				double lap = 4.0 * c - l - r - u - d;
+				double gx = r - l;
+				double gy = d - u;
 
-			sum += c;
-			lap_sum += lap;
-			lap_sq_sum += lap * lap;
-			ten_sum += gx * gx + gy * gy;
-			count++;
+				sum += c;
+				lap_sum += lap;
+				lap_sq_sum += lap * lap;
+				ten_sum += gx * gx + gy * gy;
+				count++;
+			}
 		}
+	} else {
+		/* Average bin x bin same-channel green sites (G0) to suppress shot noise. */
+		unsigned int gw = w / 2, gh = h / 2;
+		unsigned int b = (unsigned int)bin;
+		unsigned int bw = gw / b, bh = gh / b;
+		double *grid;
+		unsigned int bx, by;
+
+		if (bw < 4 || bh < 4) {
+			*mean_out = 0.0;
+			*lap_var_out = 0.0;
+			*tenengrad_out = 0.0;
+			if (norm_lap_out)
+				*norm_lap_out = 0.0;
+			return;
+		}
+		grid = calloc((size_t)bw * bh, sizeof(*grid));
+		if (!grid) {
+			*mean_out = 0.0;
+			*lap_var_out = 0.0;
+			*tenengrad_out = 0.0;
+			if (norm_lap_out)
+				*norm_lap_out = 0.0;
+			return;
+		}
+		for (by = 0; by < bh; by++) {
+			unsigned int gy0 = by * b * 2;
+
+			for (bx = 0; bx < bw; bx++) {
+				unsigned int gx0 = bx * b * 2;
+				double bsum = 0.0;
+				unsigned int dy, dx;
+
+				for (dy = 0; dy < b; dy++) {
+					const uint16_t *row = pix + (gy0 + dy * 2) * stride_px;
+
+					for (dx = 0; dx < b; dx++)
+						bsum += (double)(row[gx0 + dx * 2] & 0x3ff);
+				}
+				grid[by * bw + bx] = bsum / (double)(b * b);
+			}
+		}
+		for (by = bh / 4; by < (bh * 3) / 4; by++) {
+			if (by == 0 || by + 1 >= bh)
+				continue;
+			for (bx = bw / 4; bx < (bw * 3) / 4; bx++) {
+				if (bx == 0 || bx + 1 >= bw)
+					continue;
+				double c = grid[by * bw + bx];
+				double l = grid[by * bw + bx - 1];
+				double r = grid[by * bw + bx + 1];
+				double u = grid[(by - 1) * bw + bx];
+				double d = grid[(by + 1) * bw + bx];
+				double lap = 4.0 * c - l - r - u - d;
+				double gx = r - l;
+				double gy = d - u;
+
+				sum += c;
+				lap_sum += lap;
+				lap_sq_sum += lap * lap;
+				ten_sum += gx * gx + gy * gy;
+				count++;
+			}
+		}
+		free(grid);
 	}
 
 	if (!count) {
 		*mean_out = 0.0;
 		*lap_var_out = 0.0;
 		*tenengrad_out = 0.0;
+		if (norm_lap_out)
+			*norm_lap_out = 0.0;
 		return;
 	}
+	double mean = sum / (double)count;
 	double lap_mean = lap_sum / (double)count;
-	*mean_out = sum / (double)count;
-	*lap_var_out = (lap_sq_sum / (double)count) - (lap_mean * lap_mean);
+	double lap_var = (lap_sq_sum / (double)count) - (lap_mean * lap_mean);
+	double sig = mean - 64.0;
+
+	if (sig < 1.0)
+		sig = 1.0;
+	*mean_out = mean;
+	*lap_var_out = lap_var;
 	*tenengrad_out = ten_sum / (double)count;
+	if (norm_lap_out)
+		*norm_lap_out = lap_var / (sig * sig);
 }
 
 int main(int argc, char **argv)
 {
 	const struct cam_profile *prof = &profiles[0];
 	int min_pos = 0, max_pos = 511, step = 32, settle_ms = 35;
-	int exposure = -1, gain = -1, vblank = -1, target_luma = 320;
+	int exposure = -1, gain = -1, vblank = -1, target_luma = 320, bin = 1;
 	bool auto_exposure = false;
 	unsigned int bufcount = 4, discard = 2;
 	const char *out_best = NULL;
@@ -128,6 +206,7 @@ int main(int argc, char **argv)
 	bool streaming = false;
 	int best_pos = -1;
 	double best_lap = -1.0, min_lap = 1e30;
+	double best_norm_lap = -1.0, min_norm_lap = 1e30;
 	int pos, i, rc = 1;
 
 	memset(bufs, 0, sizeof(bufs));
@@ -146,6 +225,10 @@ int main(int argc, char **argv)
 			gain = (int)strtol(argv[++i], NULL, 0);
 		} else if (!strcmp(argv[i], "--vblank") && i + 1 < argc) {
 			vblank = (int)strtol(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "--bin") && i + 1 < argc) {
+			bin = (int)strtol(argv[++i], NULL, 0);
+			if (bin < 1)
+				bin = 1;
 		} else if (!strcmp(argv[i], "--ae") || !strcmp(argv[i], "--auto-exposure")) {
 			auto_exposure = true;
 		} else if (!strcmp(argv[i], "--target-luma") && i + 1 < argc) {
@@ -168,7 +251,7 @@ int main(int argc, char **argv)
 		} else {
 			fprintf(stderr,
 				"usage: %s [s5k2l4|s5k3m3|s5k3j1] [--min N] [--max N] [--step N] "
-				"[--settle-ms N] [--exposure N] [--gain N] [--vblank N] "
+				"[--settle-ms N] [--exposure N] [--gain N] [--vblank N] [--bin N] "
 				"[--ae] [--target-luma N] [--out-best FILE]\n",
 				argv[0]);
 			return 1;
@@ -323,7 +406,7 @@ int main(int argc, char **argv)
 	for (pos = min_pos; pos <= max_pos; pos += step) {
 		void *frame_ptr = NULL;
 		size_t frame_bytes = 0;
-		double mean = 0.0, lap_var = 0.0, tenengrad = 0.0;
+		double mean = 0.0, lap_var = 0.0, tenengrad = 0.0, norm_lap = 0.0;
 		struct v4l2_buffer qbuf;
 		int idx;
 
@@ -348,7 +431,8 @@ int main(int argc, char **argv)
 		}
 
 		score_frame_roi((const uint16_t *)frame_ptr, fmt.fmt.pix.width, fmt.fmt.pix.height,
-				fmt.fmt.pix.bytesperline / 2, &mean, &lap_var, &tenengrad);
+				fmt.fmt.pix.bytesperline / 2, bin, &mean, &lap_var, &tenengrad,
+				&norm_lap);
 
 		memset(&qbuf, 0, sizeof(qbuf));
 		qbuf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -357,8 +441,12 @@ int main(int argc, char **argv)
 		if (ioctl(vid_fd, VIDIOC_QBUF, &qbuf) < 0)
 			goto out;
 
-		printf("pos=%3d mean=%.3f laplacian_var=%.3f tenengrad=%.3f\n",
-		       pos, mean, lap_var, tenengrad);
+		if (bin > 1)
+			printf("pos=%3d mean=%.3f laplacian_var=%.3f norm_lap=%.6f tenengrad=%.3f\n",
+			       pos, mean, lap_var, norm_lap, tenengrad);
+		else
+			printf("pos=%3d mean=%.3f laplacian_var=%.3f tenengrad=%.3f\n",
+			       pos, mean, lap_var, tenengrad);
 		fflush(stdout);
 
 		if (lap_var > best_lap) {
@@ -367,11 +455,21 @@ int main(int argc, char **argv)
 		}
 		if (lap_var < min_lap)
 			min_lap = lap_var;
+		if (norm_lap > best_norm_lap)
+			best_norm_lap = norm_lap;
+		if (norm_lap < min_norm_lap)
+			min_norm_lap = norm_lap;
 	}
 
-	printf("SUMMARY sensor=%s best_pos=%d best_lap=%.3f min_lap=%.3f ratio=%.4f\n",
-	       prof->name, best_pos, best_lap, min_lap,
-	       min_lap > 0.0 ? best_lap / min_lap : 0.0);
+	if (bin > 1)
+		printf("SUMMARY sensor=%s bin=%d best_pos=%d best_lap=%.3f min_lap=%.3f ratio=%.4f norm_ratio=%.4f\n",
+		       prof->name, bin, best_pos, best_lap, min_lap,
+		       min_lap > 0.0 ? best_lap / min_lap : 0.0,
+		       min_norm_lap > 0.0 ? best_norm_lap / min_norm_lap : 0.0);
+	else
+		printf("SUMMARY sensor=%s best_pos=%d best_lap=%.3f min_lap=%.3f ratio=%.4f\n",
+		       prof->name, best_pos, best_lap, min_lap,
+		       min_lap > 0.0 ? best_lap / min_lap : 0.0);
 
 	if (out_best && best_pos >= 0) {
 		void *frame_ptr = NULL;

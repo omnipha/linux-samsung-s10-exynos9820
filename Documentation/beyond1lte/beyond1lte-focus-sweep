@@ -20,6 +20,8 @@ FULL_RES=0
 USE_AE=1
 EXPOSURE=""
 GAIN=""
+VBLANK=""
+BIN=""
 SWEEP_BIN=${S10_FOCUS_SWEEP:-/usr/local/bin/s10-focus-sweep}
 CAP_BIN=${S5K2L4_CAPTURE:-/usr/local/bin/s5k2l4-capture}
 TORCH_SYSFS=/sys/class/leds/white:torch/brightness
@@ -37,6 +39,8 @@ Usage: $0 [options]
   --settle-ms N       Actuator settle delay in ms (default: 35)
   --exposure N        Manual exposure (disables AE unless --ae is set)
   --gain N            Manual analogue gain
+  --vblank N          Vertical blanking (extends max exposure)
+  --bin N             Spatial green-channel binning factor before sharpness score
   --out FILE          Save best-focus raw SGRBG10 frame to FILE
   --full-res          Use 4032x3024 via s5k2l4-capture for --out (needs cma=256M)
   -h, --help          Show this help
@@ -54,6 +58,8 @@ while [ $# -gt 0 ]; do
 	--settle-ms) SETTLE_MS=$2; shift 2 ;;
 	--exposure) EXPOSURE=$2; USE_AE=0; shift 2 ;;
 	--gain) GAIN=$2; USE_AE=0; shift 2 ;;
+	--vblank) VBLANK=$2; shift 2 ;;
+	--bin) BIN=$2; shift 2 ;;
 	--out) OUT_FILE=$2; shift 2 ;;
 	--full-res) FULL_RES=1; shift ;;
 	-h|--help) usage; exit 0 ;;
@@ -102,6 +108,8 @@ cleanup_tmp() {
 trap cleanup_tmp EXIT INT TERM
 
 set -- "$SENSOR" --min 0 --max 511 --step "$COARSE_STEP" --settle-ms "$SETTLE_MS"
+[ -n "$VBLANK" ] && set -- "$@" --vblank "$VBLANK"
+[ -n "$BIN" ] && set -- "$@" --bin "$BIN"
 if [ "$USE_AE" -eq 1 ]; then
 	set -- "$@" --ae --target-luma "$TARGET_LUMA"
 else
@@ -130,6 +138,8 @@ FINE_MAX=$((COARSE_BEST + FINE_RADIUS))
 [ "$FINE_MAX" -gt 511 ] && FINE_MAX=511
 
 set -- "$SENSOR" --min "$FINE_MIN" --max "$FINE_MAX" --step "$FINE_STEP" --settle-ms "$SETTLE_MS"
+[ -n "$VBLANK" ] && set -- "$@" --vblank "$VBLANK"
+[ -n "$BIN" ] && set -- "$@" --bin "$BIN"
 [ -n "$EXPOSURE" ] && set -- "$@" --exposure "$EXPOSURE"
 [ -n "$GAIN" ] && set -- "$@" --gain "$GAIN"
 if [ -n "$OUT_FILE" ] && [ "$FULL_RES" -eq 0 ]; then
