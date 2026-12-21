@@ -896,16 +896,20 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 	u32 addr;
 	u8 ch;
 	u32 newidx;
+	u32 remaining;
 
 	if (!error && !BRCMF_FWCON_ON())
 		return;
 
 	console = &devinfo->shared.console;
-	if (!console->base_addr)
+	if (!console->base_addr || !console->bufsize)
 		return;
 	addr = console->base_addr + BRCMF_CONSOLE_WRITEIDX_OFFSET;
 	newidx = brcmf_pcie_read_tcm32(devinfo, addr);
-	while (newidx != console->read_idx) {
+	if (newidx >= console->bufsize)
+		return;
+	remaining = console->bufsize;
+	while (newidx != console->read_idx && remaining--) {
 		addr = console->buf_addr + console->read_idx;
 		ch = brcmf_pcie_read_tcm8(devinfo, addr);
 		console->read_idx++;
@@ -1610,6 +1614,44 @@ static int brcmf_pcie_reset(struct device *dev)
 	return err;
 }
 
+static void brcmf_pcie_dump_ctl_timeout(struct device *dev)
+{
+	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
+	struct brcmf_pciedev *buspub;
+	struct brcmf_pciedev_info *devinfo;
+	u32 intmask, mbint, mbmask, dtoh_mb = 0;
+	u16 pci_cmd = 0xffff, lnkctl = 0xffff;
+
+	if (!bus_if || !bus_if->bus_priv.pcie)
+		return;
+
+	buspub = bus_if->bus_priv.pcie;
+	devinfo = buspub->devinfo;
+	if (!devinfo || devinfo->state != BRCMFMAC_PCIE_STATE_UP ||
+	    !devinfo->regs || !devinfo->tcm || !devinfo->reginfo)
+		return;
+
+	intmask = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask);
+	mbint = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
+	mbmask = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxmask);
+	if (devinfo->shared.dtoh_mb_data_addr)
+		dtoh_mb = brcmf_pcie_read_tcm32(devinfo,
+						devinfo->shared.dtoh_mb_data_addr);
+	if (pci_read_config_word(devinfo->pdev, PCI_COMMAND, &pci_cmd))
+		pci_cmd = 0xffff;
+	if (pcie_capability_read_word(devinfo->pdev, PCI_EXP_LNKCTL, &lnkctl))
+		lnkctl = 0xffff;
+
+	__brcmf_err(bus_if, __func__,
+		    "pcie ctl timeout: state=%u use_mb=%u shared=0x%08x intmask=0x%08x mbint=0x%08x mbmask=0x%08x dtoh_mb=0x%08x pci_cmd=0x%04x lnkctl=0x%04x\n",
+		    (unsigned int)devinfo->state,
+		    devinfo->use_mailbox ? 1U : 0U,
+		    devinfo->shared.flags, intmask, mbint, mbmask, dtoh_mb,
+		    pci_cmd, lnkctl);
+
+	brcmf_pcie_bus_console_read(devinfo, true);
+}
+
 static const struct brcmf_bus_ops brcmf_pcie_bus_ops = {
 	.preinit = brcmf_pcie_preinit,
 	.txdata = brcmf_pcie_tx,
@@ -1623,6 +1665,7 @@ static const struct brcmf_bus_ops brcmf_pcie_bus_ops = {
 	.reset = brcmf_pcie_reset,
 	.debugfs_create = brcmf_pcie_debugfs_create,
 	.rx_mbdata = brcmf_pcie_rx_mbdata,
+	.dump_ctl_timeout = brcmf_pcie_dump_ctl_timeout,
 };
 
 
