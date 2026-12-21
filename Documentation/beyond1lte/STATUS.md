@@ -27,7 +27,7 @@ S10+ results do not apply here.
 
 | | Area | State | Open |
 |---|---|---|---|
-| ✅ | Display | `7.3.8`: `simple-framebuffer` `1440x3040` `dpms=On`, `panfrost` `renderD128` (`156 MHz`), `greetd`/`keel`/`deck`/`rudder` running (#354); `deck-idle-blank` `timeout 300` (`PowerSaveMode` `3`/`0`, `10 s` test blank `9.79 s`, `uinput` wake `1.68..1.69 s`, `10/10` tests, [deck-idle-blank.md](deck-idle-blank.md), #540) | Native DECON, suspend, post-reboot, real finger/power-key wake (#540) |
+| ✅ | Display | `7.3.8`: `simple-framebuffer` `1440x3040` `dpms=On`, `panfrost` `renderD128` (`156 MHz`), `greetd`/`keel`/`deck`/`rudder` running (#354); `deck-idle-blank` `timeout 300` (`PowerSaveMode` `3`/`0`, pre/post-reboot `18f6e26f` `10 s` blank `9.79`/`9.88 s`, `uinput` wake `1.68..1.69`/`1.94 s`, `10/10` tests, [deck-idle-blank.md](deck-idle-blank.md), #540) | Native DECON, suspend, real finger/power-key wake (#540) |
 | ✅ | Brightness | `7.3.8-g0860dabd419c`: `s6e3ha9-beyond1` `128/255` (`raw`, `bl_power=0`); AOR writes + `s5k3j1` optical luminance `white` `0/10/128/255` = `65.574/66.455/109.766/130.066` DN vs `black` `64.103/64.101` DN (`44.8×` net, [evidence](bringup-evidence.md), #190) | Calibrated lux (no ALS IIO) |
 | ✅ | Touch | `7.3.8`: `s6sy761` (`event1`, `seat0`, `363` IRQs); prior rotation matrix sync `<=0.11 px` ([phosh-display-touch.md](phosh-display-touch.md), #354) | Install udev rotation rule on Debian |
 

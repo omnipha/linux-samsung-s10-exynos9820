@@ -86,10 +86,17 @@ Measured results (`mb013`, kernel `7.3.8-g0860dabd419c`):
 - Repo installer verification: `sudo ./Documentation/beyond1lte/install-beyond1lte-deck-idle-blank` exited `0`, printed `enabled` / `active`, left 1 `swayidle` process with `timeout 300`.
 - Pre-reboot rollback/safety checks: `issue34.conf`, `safemode.conf`, `fsck.conf`, and default `k7.3.8-g0860dabd419c.conf` all have existing kernel/initrd/DTB files; `watchdog0` `active` (`timeout=60`, `timeleft` sampled `49,47,45`); `beyond1lte-wifi-watchdog.service` `active` + `enabled`; `wlp1s0` `connected`.
 
-### Post-reboot
+### Post-reboot (`boot_id`: `18f6e26f-168e-468a-bf1b-e657d96eeeb3`)
 
-<!-- POSTBOOT_PLACEHOLDER -->
-Pending reboot verification.
+- `deck-idle-blank.service` auto-started: `active`, `enabled`, `1` `swayidle` process with `timeout 300`.
+- `gsettings`: `idle-delay` = `uint32 300`, `sleep-inactive-battery-type` = `'nothing'`, `sleep-inactive-ac-type` = `'nothing'`.
+- Configured `DECK_IDLE_BLANK_SEC=10` cycle:
+  - Blank: `dpms=Off`, `enabled=disabled`, `PowerSaveMode=i 3` at `9.88 s` after `0.5 s` restart settle.
+  - Wake (`uinput` multitouch): `dpms=On`, `enabled=enabled`, `PowerSaveMode=i 0` in `1.94 s` (includes `1.0 s` virtual device settle).
+  - Restored to `timeout 300` (`1` `swayidle` process, `active`/`enabled`).
+- `wlp1s0`: `connected`.
+- `beyond1lte-wifi-watchdog.service`: `active` / `enabled`.
+- `watchdog0`: `active` (`timeout=60`, `timeleft` sampled `53,51`).
 
 ## Not Measured
 
