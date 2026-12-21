@@ -447,3 +447,49 @@ Evidence items are categorized as follows:
 
 - Non-ext4 messages during workload window (`journalctl -b 0 --since "2026-12-20 23:20:00"`, 3 lines total): 2× `systemd-journald: Under memory pressure, flushing caches.` and 1× `brcmf_msgbuf_rxbuf_ctrl_post: Failed to alloc SKB`. Boot-time `irq 128: nobody cared` (`t=12.175 s`) predated the workload (tracked in `#238`).
 - Scope: `beyond1lte` only; does not apply S10+ (`beyond2lte`) results and does not close `#44` or `#377`.
+
+## Backlight optical luminance proof on `7.3.8-g0860dabd419c` (#190)
+
+- Device: `mb013` (Galaxy S10, SM-G973F, `beyond1lte`), `7.3.8-g0860dabd419c`, `tainted=0`.
+- Backlight: `/sys/class/backlight/s6e3ha9-beyond1` (`type=raw`, `max_brightness=255`, `brightness=128`, `bl_power=0`), below `card0-Unknown-1` (`connected`, `enabled`, `On`, `1440x3040`).
+- AOR register writes (`dynamic_debug` on `drivers/video/backlight/s6e3ha9_beyond1_bl.c`): `255 -> 0x0014`, `128 -> 0x0463`, `100 -> 0x0476`, `10 -> 0x0ba4`, `0 -> 0x0bc9`; `0` driver errors.
+- Sensor availability: `/sys/bus/iio/devices/` empty (no ALS/CHUB/SSP IIO driver); `s5k3j1` (`6-0010`, `/dev/video1`) optical capture used instead. Values are uncalibrated 10-bit sensor digital numbers (DN), not SI lux/cd/m².
+- Method: `greetd` stopped temporarily, `/dev/fb0` (`1440x3040` `XR24`) filled full-black (`0x00`) or full-white (`0xff`), `0.5 s` settle per step, `s5k3j1-capture` `1824x1368` `BA10` (`4` buffers, `2` warmup skipped, `gain=512`). `VBLANK` restored to `63`, `brightness` restored to `128`, `/dev/fb0` cleared, `greetd` restarted.
+- Sweep 1 (`VBLANK=63`, `exposure=1427`, `gain=512`):
+
+| Case | `fb` | `actual` | `mean` (10-bit DN) | `std` | `max` | `>70` (%) |
+|---|---|---:|---:|---:|---:|---:|
+| `v63_black_bl0` | `black` | `0` | `63.630` | `2.765` | `377` | `0.615` |
+| `v63_white_bl0` | `white` | `0` | `63.837` | `2.789` | `390` | `0.805` |
+| `v63_white_bl10` | `white` | `10` | `63.940` | `2.802` | `417` | `0.919` |
+| `v63_white_bl128` | `white` | `128` | `69.477` | `4.208` | `422` | `37.712` |
+| `v63_white_bl255` | `white` | `255` | `72.058` | `5.202` | `426` | `58.343` |
+| `v63_black_bl255` | `black` | `255` | `63.648` | `2.777` | `414` | `0.637` |
+
+- Sweep 2 (`VBLANK=10000`, `exposure=11000`, `gain=512`, full-frame `mean` net vs `black_pre_0=64.103`, center `200x200` ROI net vs `64.581`):
+
+| Step | `fb` | `actual` | AOR | `mean` | Net | `std` | `max` | `>70` (%) | `center` | `sha256` (prefix) |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|---|
+| `black_pre_0` | `black` | `0` | `0x0bc9` | `64.103` | `+0.000` | `3.381` | `894` | `1.166` | `64.581` | `7d64e088076f` |
+| `white_up_0` | `white` | `0` | `0x0bc9` | `65.574` | `+1.471` | `3.641` | `898` | `5.414` | `67.899` | `eb70d5f51dbf` |
+| `white_up_10` | `white` | `10` | `0x0ba4` | `66.455` | `+2.352` | `3.851` | `928` | `10.669` | `69.772` | `2eba5f0361d5` |
+| `white_up_50` | `white` | `50` | `0x0a1e` | `76.951` | `+12.848` | `7.485` | `943` | `81.181` | `92.575` | `fcd79c4f41d1` |
+| `white_up_92` | `white` | `92` | `0x0476` | `109.344` | `+45.241` | `21.825` | `987` | `99.903` | `162.973` | `af305dc5efeb` |
+| `white_up_126` | `white` | `126` | `0x0476` | `109.373` | `+45.270` | `21.823` | `987` | `99.908` | `162.987` | `4447d1921fb0` |
+| `white_up_128` | `white` | `128` | `0x0463` | `109.766` | `+45.663` | `22.011` | `977` | `99.914` | `163.920` | `b8e84f63b8bc` |
+| `white_up_165` | `white` | `165` | `0x014f` | `124.818` | `+60.715` | `28.869` | `1017` | `99.996` | `196.701` | `f3e30ebf3bf8` |
+| `white_up_223` | `white` | `223` | `0x014f` | `124.777` | `+60.674` | `28.852` | `1019` | `99.995` | `196.675` | `cc747d83744f` |
+| `white_up_255` | `white` | `255` | `0x0014` | `130.066` | `+65.963` | `31.271` | `1023` | `99.998` | `208.195` | `9b800e324f48` |
+| `white_dn_128` | `white` | `128` | `0x0463` | `109.807` | `+45.704` | `21.973` | `1010` | `99.921` | `164.089` | `9fd2dd7f4613` |
+| `white_dn_10` | `white` | `10` | `0x0ba4` | `66.478` | `+2.375` | `3.948` | `953` | `10.830` | `69.740` | `f04a89652106` |
+| `white_dn_0` | `white` | `0` | `0x0bc9` | `65.536` | `+1.433` | `3.781` | `958` | `5.304` | `67.670` | `0210f64e9863` |
+| `black_post_255` | `black` | `255` | `0x0014` | `64.101` | `-0.002` | `3.604` | `972` | `1.230` | `64.626` | `e1e0108f7c9c` |
+| `black_post_0` | `black` | `0` | `0x0bc9` | `64.033` | `-0.070` | `3.604` | `954` | `1.146` | `64.587` | `e6033afedb90` |
+
+- Net ratios (`white` above `black_pre_0`): full-frame `255/0 = 44.8×`, `255/10 = 28.0×`; center ROI `255/0 = 43.3×`, `255/10 = 27.7×`.
+- Controls: `black` `0 -> 255` delta `-0.002 DN` (`center +0.045 DN`), ruling out electrical/AOR crosstalk.
+- AOR plateaus match table: `92..126` (`0x0476`) `Δ=+0.029 DN`; `165..223` (`0x014f`) `Δ=-0.041 DN`.
+- Up/down repeatability: `128` `Δ=+0.041 DN`, `10` `Δ=+0.023 DN`, `0` `Δ=-0.038 DN`.
+- Post-sweep checks: `s6e3ha9-beyond1` `128/255` (`actual=128`, `bl_power=0`, `type=raw`), `card0-Unknown-1` `connected`/`enabled`/`On`/`1440x3040`, `greetd=active`, `s6sy761` (`input1`), `wlp1s0` `UP`/`LOWER_UP`, audio cards `0 S10` / `1 S10Mic`, UDC `not attached`, `s6e3ha9` `dmesg` errors `0`, `vblank=63`, `tainted=0`.
+- Note: initial `VBLANK=30000` failed `STREAMON` (`-110`, `s5k-cis 6-0010`); `VBLANK=63` and `VBLANK=10000` succeeded `0` errors.
+- Scope: `beyond1lte` only; calibrated SI lux not measured (no ALS IIO device).

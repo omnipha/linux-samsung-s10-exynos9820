@@ -28,7 +28,7 @@ S10+ results do not apply here.
 | | Area | State | Open |
 |---|---|---|---|
 | ✅ | Display | `7.3.8`: `simple-framebuffer` `1440x3040` `dpms=On`, `panfrost` `renderD128` (`156 MHz`), `greetd`/`keel`/`deck`/`rudder` running (#354) | Native DECON, suspend |
-| 🟡 | Brightness | `7.3.8`: `s6e3ha9-beyond1` `128/255`, `bl_power=0`; DSIM AOR writes verified (#190, PR #210, #354) | Visible luminance (#190) |
+| ✅ | Brightness | `7.3.8-g0860dabd419c`: `s6e3ha9-beyond1` `128/255` (`raw`, `bl_power=0`); AOR writes + `s5k3j1` optical luminance `white` `0/10/128/255` = `65.574/66.455/109.766/130.066` DN vs `black` `64.103/64.101` DN (`44.8×` net, [evidence](bringup-evidence.md), #190) | Calibrated lux (no ALS IIO) |
 | ✅ | Touch | `7.3.8`: `s6sy761` (`event1`, `seat0`, `363` IRQs); prior rotation matrix sync `<=0.11 px` ([phosh-display-touch.md](phosh-display-touch.md), #354) | Install udev rotation rule on Debian |
 
 ## 📡 Connectivity
