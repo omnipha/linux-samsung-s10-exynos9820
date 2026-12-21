@@ -163,3 +163,44 @@ During Test B, `modprobe pcie_exynos9820` re-enabled `wlan_reg_on` (`200 ms` sta
 - `watchdog0` (`S3C2410 Watchdog`): `state=active`, `timeout=60`, `timeleft` sampled `50`/`54`/`51`/`48`/`52`/`45` s, `bootstatus=0`, `nowayout=0`.
 - Boot entry diffs vs `/boot/loader/entries-backup-209/` confirm only `loglevel=7` -> `loglevel=3` changed in `debian-s10.conf` (`a526f777...`) and `k7.3.8-g0860dabd419c.conf` (`61f9e09f...`); recovery entries (`issue34.conf` `7e189ecd...`, `safemode.conf` `c150f9d6...`, `fsck.conf` `53310a89...`) and `loader.conf` (`4388bb20...`) untouched.
 - Full evidence recorded on issue `#209` (comment `7919302750`). Issue remains open until the 72 h uptime criterion is met.
+
+## 9. Recovery Ladder Between Module Reload and Reboot (Issue #209)
+
+### WLAN Supply, Reset, and Control Inventory (`mb013`, `exynos9820-beyond1lte.dts`)
+- **Regulator**: `wlan_pwr: regulator-wlan` (`regulator-fixed`, `regulator-name = "wlan_reg_on"`, `gpio = <&gpg0 5 GPIO_ACTIVE_HIGH>`, `enable-active-high`, `startup-delay-us = <200000>`). Consumer: `&pcie_wifi` (`13f00000.pcie`, `vpcie-supply = <&wlan_pwr>`).
+- **PERST# reset GPIO**: `reset-gpios = <&gpf2 2 GPIO_ACTIVE_LOW>` (`gpiochip19` `gpf2-2`, held `out hi ACTIVE LOW` when linked up, asserted during `exynos9820_pcie_host_deinit()` / `stop_link()`).
+- **Sysfs / debugfs / userspace controls**:
+  - `/sys/class/regulator/regulator.3/` (`name=wlan_reg_on`): `state` and `num_users` are read-only (`0444`); no `reg-userspace-consumer` DT node.
+  - `/sys/kernel/debug/regulator/wlan_reg_on/`: read-only (`open_count`, `use_count`, `bypass_count`).
+  - `gpg0-5` GPIO: exclusively owned by kernel `reg-fixed-voltage` (`regulator-wlan`); cannot be claimed by userspace `gpiod` while bound.
+  - `/sys/class/rfkill/rfkill0`: `hci0` (`bluetooth`). `phy*` wlan rfkill only toggles cfg80211 state and does not drop `wlan_reg_on`.
+  - `/sys/bus/platform/drivers/exynos9820-pcie/`: `.suppress_bind_attrs = true` in `drivers/pci/controller/dwc/pcie-exynos9820.c` (no `bind`/`unbind` sysfs files).
+  - `/sys/bus/pci/devices/0000:01:00.0/remove` + `/sys/bus/pci/rescan`: writeable (`0220`/`0200`); unbinds/removes and re-enumerates `0000:01:00.0` (`wlan_reg_on` stays `enabled`).
+  - `modprobe -r pcie_exynos9820` + `modprobe pcie_exynos9820`: calls `exynos9820_pcie_host_deinit()` -> asserts `PERST#`, disables PHY in PMU, calls `regulator_disable(ep->vpcie)` (drops `wlan_reg_on` to `disabled`/`users=0`); reload re-enables `wlan_reg_on` (`200 ms` delay), retrains PCIe Gen1 x1 link, and udev auto-loads `brcmfmac` (watchdog falls back to explicit `modprobe brcmfmac` if not auto-loaded).
+
+### Ladder Implementation & Budget (`Documentation/beyond1lte/beyond1lte-wifi-watchdog`)
+- Default recovery ladder: `reload` -> `reload` -> `pcie_reset` -> `power_cycle` -> `reboot` (configurable via `BEYOND1LTE_RECOVERY_LADDER`, steps validated against `reload,pcie_reset,power_cycle`).
+- `DEFAULT_MAX_FAILED_RELOADS = 2` is preserved (module reload still gets 2 attempts before escalating to PCIe reset and power cycle).
+- Worst-case time budget before reboot (all 4 steps hitting `verify_timeout=90 s` with `retry_delay=30 s` between steps): `4 × 90 s + 3 × 30 s = 450 s` (vs `210 s` for 2 reloads previously).
+- New CLI modes: `--pcie-reset` and `--power-cycle` (both wrapped with `nmcli radio wifi off/on` and serialized with `recovery_lock`). `--status` reports `pcie_module`, `pci_device_present`, `wlan_regulator` (discovered dynamically by name `wlan_reg_on`), and `recovery_ladder`.
+- Offline tests (`./Documentation/beyond1lte/test-beyond1lte-wifi-watchdog`): `Ran 34 tests in 11.050s, OK` (`26` existing + `8` new ladder/regulator/PCIe/power-cycle tests).
+- Installed via `sudo ./Documentation/beyond1lte/install-beyond1lte-wifi-watchdog`; `beyond1lte-wifi-watchdog.service` `active` and `enabled` (`ladder=reload,reload,pcie_reset,power_cycle`).
+
+### Natural Stall Observed (`mb013`, boot `656af77f`, `17:47:30 CET`)
+- Real BCM4375 stall on `phy0`: `brcmf_escan_timeout`, `brcmf_msgbuf_query_dcmd` timeout, `scan error (-5)`.
+- Watchdog triggered `reload` at `17:47:45`, `wlp1s0` reappeared at `17:47:52` (`7 s`), health verified at `17:48:00` (`15 s` total). `phy1` later logged `1×` `brcmf_psm_watchdog_notify` (`17:51:58`, recovered in-driver).
+
+### Synthetic Fault Measurements (`mb013`, `7.3.8-g0860dabd419c`, boot `656af77f`)
+Because no real stall was active during step testing, each step below was triggered after a **synthetic** fault (`echo 0000:01:00.0 > /sys/bus/pci/drivers/brcmfmac/unbind`, confirming `wlp1s0` absent and `ping` `rc=2`). These results validate the ladder mechanics and recovery timings, NOT recovery from a wedged BCM4375 firmware.
+
+| Step (synthetic unbind) | Cmd time | Connect wait | Total recovery | Scan APs | `ping 1.1.1.1` | `brcmf`/scan errs | `wlan_reg_on` | Post state |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `--reload` (`phy1 -> phy2`) | `3.67 s` | `3.21 s` | `6.88 s` | `31` (`rc=0`) | `3/3`, `0%`, `12.639/64.352/165.552 ms` | `0` | stayed `enabled`/`users=1` | `tainted=0`, `hci0=1`, wd `active` |
+| `--pcie-reset` (`phy2 -> phy3`) | `3.74 s` | `2.83 s` | `6.58 s` | `39` (`rc=0`) | `3/3`, `0%`, `12.361/39.350/61.352 ms` | `0` | stayed `enabled`/`users=1` (`gpg0-5 out hi`) | `2.5 GT/s PCIe x1`, `tainted=0`, `hci0=1`, wd `active` |
+| `--power-cycle` (`phy3 -> phy4`) | `4.07 s` | `2.86 s` | `6.93 s` | `30` (`rc=0`) | `3/3`, `0%`, `11.716/66.960/175.905 ms` | `0` | `enabled/1` -> `disabled/0` -> `enabled/1` | `ltssm 11`/`2.5 GT/s PCIe x1`, `tainted=0`, `hci0=1`, wd `active` |
+
+Notes on `--power-cycle`: `pcie_exynos9820` re-trained `PCIe Gen.1 x1 link up (ltssm 11, try 0, dstate 0)`, re-enabled IRQ 137, and udev auto-loaded `brcmfmac` (`BCM4375/5`). One benign DW-PCIe message appeared (`can not insert [bus 01-ff] under [bus 00-01]`).
+
+### Remaining Limitations (Issue #209 Kept Open)
+- Real BCM4375 firmware stall recovery via `--pcie-reset` and `--power-cycle` is still unmeasured (validated on synthetic driver-unbind only).
+- 72 h uptime acceptance criterion is not yet met.

@@ -11,10 +11,11 @@ EIO), and after 63 timed-out dcmds brcmf_msgbuf_tx_ioctl() fails with -12
 with CTRL-EVENT-SCAN-FAILED ret=-5 or wlan0 remaining down.
 
 This daemon monitors the systemd journal for sustained scan failures (>=3 in
-300 s) or post-resume stalls (operstate down and no CONNECTED for >60 s),
-cleanly reloads brcmfmac (plus cycles NetworkManager Wi-Fi radio if available),
-verifies recovery, and escalates to a controlled reboot after two consecutive
-failed module reloads (guarded against reboot loops).
+300 s) or post-resume stalls (operstate down and no CONNECTED for >60 s), runs a
+recovery ladder (2x brcmfmac module reload -> PCIe remove/rescan of 0000:01:00.0
+-> WLAN supply power cycle via pcie_exynos9820 reload, cycling NetworkManager
+Wi-Fi radio around each step), verifies recovery, and escalates to a controlled
+reboot only after the ladder is exhausted (guarded against reboot loops).
 """
 
 import argparse
@@ -41,6 +42,11 @@ DEFAULT_SYSFS_NET = "/sys/class/net"
 DEFAULT_NM_CONF = "/etc/NetworkManager/conf.d/90-beyond1lte-wifi.conf"
 DEFAULT_LOCK_FILE = "/run/beyond1lte-wifi-watchdog.lock"
 DEFAULT_STATE_FILE = "/var/lib/beyond1lte-wifi-watchdog/state.json"
+DEFAULT_SYSFS_REGULATOR = "/sys/class/regulator"
+DEFAULT_WLAN_REGULATOR_NAME = "wlan_reg_on"
+DEFAULT_PCI_REMOVE_PATH = "/sys/bus/pci/devices/0000:01:00.0/remove"
+DEFAULT_PCI_RESCAN_PATH = "/sys/bus/pci/rescan"
+DEFAULT_PCIE_MODULE = "pcie_exynos9820"
 DEFAULT_MODPROBE = "modprobe"
 DEFAULT_JOURNALCTL = "journalctl"
 DEFAULT_NMCLI = "nmcli"
@@ -55,8 +61,11 @@ DEFAULT_COALESCE_SEC = 1.5
 DEFAULT_RESUME_TIMEOUT_SEC = 60.0
 DEFAULT_POLL_INTERVAL_SEC = 1.0
 DEFAULT_SETTLE_SEC = 1.0
+DEFAULT_PCI_SETTLE_SEC = 1.0
+DEFAULT_POWER_CYCLE_SETTLE_SEC = 1.0
 DEFAULT_NM_TOGGLE_SETTLE_SEC = 1.0
 DEFAULT_WAIT_IFACE_SEC = 15.0
+DEFAULT_PCIE_WAIT_IFACE_SEC = 20.0
 DEFAULT_CONNECT_TIMEOUT_SEC = 30.0
 DEFAULT_RESTORE_ATTEMPTS = 2
 DEFAULT_MAX_FAILED_RELOADS = 2
@@ -66,6 +75,8 @@ DEFAULT_MAX_REBOOTS = 2
 DEFAULT_REBOOT_WINDOW_SEC = 3600.0
 
 VENDOR_SUBMODULES = ("brcmfmac_wcc", "brcmfmac_bca", "brcmfmac_cyw")
+VALID_RECOVERY_STEPS = ("reload", "pcie_reset", "power_cycle")
+DEFAULT_ESCALATION_STEPS = ("pcie_reset", "power_cycle")
 
 SCAN_FAIL_PATTERNS = (
     re.compile(r"\bCTRL-EVENT-SCAN-FAILED\b"),
@@ -161,6 +172,71 @@ def read_iface_operstate(sysfs_net_dir, ifname="wlan0"):
             return fh.read().strip()
     except OSError:
         return "missing"
+
+
+def find_wlan_regulator(
+    sysfs_regulator_dir=DEFAULT_SYSFS_REGULATOR,
+    target_name=DEFAULT_WLAN_REGULATOR_NAME,
+):
+    """Discover the WLAN regulator sysfs entry (e.g. wlan_reg_on) by name."""
+    try:
+        entries = sorted(os.listdir(sysfs_regulator_dir))
+    except OSError:
+        return None
+    for entry in entries:
+        reg_dir = os.path.join(sysfs_regulator_dir, entry)
+        name_path = os.path.join(reg_dir, "name")
+        try:
+            with open(name_path, "r", encoding="utf-8", errors="replace") as fh:
+                name = fh.read().strip()
+        except OSError:
+            continue
+        if name != target_name:
+            continue
+        state = "unknown"
+        num_users = "unknown"
+        try:
+            with open(os.path.join(reg_dir, "state"), "r", encoding="utf-8", errors="replace") as fh:
+                state = fh.read().strip() or "unknown"
+        except OSError:
+            pass
+        try:
+            with open(os.path.join(reg_dir, "num_users"), "r", encoding="utf-8", errors="replace") as fh:
+                num_users = fh.read().strip() or "unknown"
+        except OSError:
+            pass
+        return {
+            "id": entry,
+            "path": reg_dir,
+            "name": name,
+            "state": state,
+            "num_users": num_users,
+        }
+    return None
+
+
+def build_recovery_ladder(
+    max_failed_reloads=DEFAULT_MAX_FAILED_RELOADS,
+    escalation_steps=DEFAULT_ESCALATION_STEPS,
+    raw_ladder=None,
+):
+    """Return the ordered tuple of non-reboot recovery steps."""
+    if raw_ladder is not None and raw_ladder != "":
+        if isinstance(raw_ladder, str):
+            steps = tuple(s.strip() for s in raw_ladder.split(",") if s.strip())
+        else:
+            steps = tuple(str(s).strip() for s in raw_ladder if str(s).strip())
+        if not steps:
+            raise ValueError("recovery ladder must contain at least one step")
+        for step in steps:
+            if step not in VALID_RECOVERY_STEPS:
+                raise ValueError(
+                    f"unknown recovery step {step!r} (valid: {', '.join(VALID_RECOVERY_STEPS)})"
+                )
+        return steps
+    reloads = ["reload"] * max(1, int(max_failed_reloads))
+    extras = [s for s in escalation_steps if s in VALID_RECOVERY_STEPS]
+    return tuple(reloads + extras)
 
 
 def check_nm_conf(nm_conf_path):
@@ -340,7 +416,7 @@ def escalate_reboot(
 
 
 class ScanStallDetector:
-    """Sliding-window detector for scan failures, post-resume stalls, and reload escalation."""
+    """Sliding-window detector for scan failures, post-resume stalls, and recovery escalation."""
 
     def __init__(
         self,
@@ -352,6 +428,7 @@ class ScanStallDetector:
         verify_timeout_sec=DEFAULT_VERIFY_TIMEOUT_SEC,
         retry_delay_sec=DEFAULT_RETRY_DELAY_SEC,
         max_failed_reloads=DEFAULT_MAX_FAILED_RELOADS,
+        recovery_ladder=None,
     ):
         self.threshold = threshold
         self.window_sec = window_sec
@@ -361,6 +438,10 @@ class ScanStallDetector:
         self.verify_timeout_sec = verify_timeout_sec
         self.retry_delay_sec = retry_delay_sec
         self.max_failed_reloads = max_failed_reloads
+        if recovery_ladder is None:
+            self.recovery_ladder = tuple(["reload"] * max(1, max_failed_reloads))
+        else:
+            self.recovery_ladder = build_recovery_ladder(raw_ladder=recovery_ladder)
         self.events = deque()
         self.last_event_ts = None
         self.last_reload_ts = None
@@ -372,6 +453,14 @@ class ScanStallDetector:
         self.verify_saw_scan_results = False
         self.retry_due_at = None
         self.reboot_suppressed = False
+
+    @property
+    def max_steps(self):
+        return len(self.recovery_ladder)
+
+    def current_step(self):
+        idx = min(self.failed_reloads, len(self.recovery_ladder) - 1)
+        return self.recovery_ladder[idx]
 
     def reset(self):
         self.events.clear()
@@ -404,15 +493,15 @@ class ScanStallDetector:
         self.retry_due_at = None
 
     def record_reload_failure(self, now):
-        """Record an immediate reload failure (e.g. modprobe failed or iface missing).
+        """Record an immediate recovery step failure (e.g. modprobe/PCIe error or iface missing).
 
-        Returns 'reboot' when failed_reloads reaches max_failed_reloads, else 'retry_scheduled'.
+        Returns 'reboot' when all ladder steps are exhausted, else 'retry_scheduled'.
         """
         self.pending_verify_since = None
         self.verify_saw_failure = False
         self.verify_saw_scan_results = False
         self.failed_reloads += 1
-        if self.failed_reloads >= self.max_failed_reloads:
+        if self.failed_reloads >= self.max_steps:
             self.retry_due_at = None
             return "reboot"
         self.retry_due_at = now + self.retry_delay_sec
@@ -502,7 +591,7 @@ class ScanStallDetector:
                     return "ok"
                 self.pending_verify_since = None
                 self.failed_reloads += 1
-                if self.failed_reloads >= self.max_failed_reloads:
+                if self.failed_reloads >= self.max_steps:
                     self.retry_due_at = None
                     return "reboot"
                 self.retry_due_at = now + self.retry_delay_sec
@@ -542,6 +631,60 @@ class ScanStallDetector:
             return False
 
         return self._trigger_reload(now)
+
+
+def _wait_for_brcm_iface(
+    sysfs_net_dir,
+    ifname,
+    wait_iface_sec,
+    context_label,
+    proc_modules_path=None,
+    modprobe_bin=None,
+    autoload_after_sec=None,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    start = monotonic_fn()
+    deadline = start + wait_iface_sec
+    autoload_tried = False
+    while monotonic_fn() < deadline:
+        if ifname:
+            found = ifname if iface_exists(sysfs_net_dir, ifname) else None
+        else:
+            found = _find_brcm_iface(sysfs_net_dir)
+        if found:
+            log(f"{found} reappeared after {context_label}")
+            return True
+        if (
+            autoload_after_sec is not None
+            and not autoload_tried
+            and proc_modules_path
+            and modprobe_bin
+            and (monotonic_fn() - start) >= autoload_after_sec
+        ):
+            autoload_tried = True
+            if "brcmfmac" not in loaded_modules(proc_modules_path):
+                log("brcmfmac not auto-loaded; loading module explicitly")
+                res = run_cmd(
+                    [modprobe_bin, "brcmfmac"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    err(f"modprobe brcmfmac fallback failed (rc={res.returncode}): {res.stderr.strip()}")
+        sleep_fn(0.25)
+
+    target = ifname or "brcmfmac interface"
+    err(f"timed out waiting {wait_iface_sec}s for {target} after {context_label}")
+    return False
+
+
+def _write_sysfs_one(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("1\n")
+        fh.flush()
 
 
 def reload_brcmfmac(
@@ -589,20 +732,164 @@ def reload_brcmfmac(
         err(f"modprobe brcmfmac failed (rc={res.returncode}): {res.stderr.strip()}")
         return False
 
-    deadline = monotonic_fn() + wait_iface_sec
-    while monotonic_fn() < deadline:
-        if ifname:
-            found = ifname if iface_exists(sysfs_net_dir, ifname) else None
-        else:
-            found = _find_brcm_iface(sysfs_net_dir)
-        if found:
-            log(f"{found} reappeared after brcmfmac reload")
-            return True
-        sleep_fn(0.25)
+    return _wait_for_brcm_iface(
+        sysfs_net_dir=sysfs_net_dir,
+        ifname=ifname,
+        wait_iface_sec=wait_iface_sec,
+        context_label="brcmfmac reload",
+        run_cmd=run_cmd,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
 
-    target = ifname or "brcmfmac interface"
-    err(f"timed out waiting {wait_iface_sec}s for {target} after brcmfmac reload")
-    return False
+
+def pcie_reset_brcmfmac(
+    pci_remove_path=DEFAULT_PCI_REMOVE_PATH,
+    pci_rescan_path=DEFAULT_PCI_RESCAN_PATH,
+    modprobe_bin=DEFAULT_MODPROBE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    ifname=None,
+    settle_sec=DEFAULT_PCI_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_PCIE_WAIT_IFACE_SEC,
+    write_sysfs_fn=_write_sysfs_one,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Remove the WLAN PCIe endpoint (0000:01:00.0) and rescan the PCIe bus."""
+    if os.path.exists(pci_remove_path):
+        log(f"removing PCIe device via {pci_remove_path}")
+        try:
+            write_sysfs_fn(pci_remove_path)
+        except OSError as exc:
+            err(f"failed to remove PCIe device via {pci_remove_path}: {exc}")
+            return False
+        dev_dir = os.path.dirname(pci_remove_path)
+        rm_deadline = monotonic_fn() + 2.0
+        while os.path.exists(dev_dir) and monotonic_fn() < rm_deadline:
+            sleep_fn(0.1)
+    else:
+        log(f"PCIe remove path absent ({pci_remove_path}); proceeding to rescan")
+
+    if settle_sec > 0:
+        sleep_fn(settle_sec)
+
+    log(f"rescanning PCIe bus via {pci_rescan_path}")
+    try:
+        write_sysfs_fn(pci_rescan_path)
+    except OSError as exc:
+        err(f"failed to rescan PCIe bus via {pci_rescan_path}: {exc}")
+        return False
+
+    autoload_after = min(5.0, wait_iface_sec / 2.0) if wait_iface_sec > 0 else None
+    return _wait_for_brcm_iface(
+        sysfs_net_dir=sysfs_net_dir,
+        ifname=ifname,
+        wait_iface_sec=wait_iface_sec,
+        context_label="PCIe remove/rescan",
+        proc_modules_path=proc_modules_path,
+        modprobe_bin=modprobe_bin,
+        autoload_after_sec=autoload_after,
+        run_cmd=run_cmd,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+
+
+def power_cycle_brcmfmac(
+    modprobe_bin=DEFAULT_MODPROBE,
+    pcie_module=DEFAULT_PCIE_MODULE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    sysfs_regulator_dir=DEFAULT_SYSFS_REGULATOR,
+    regulator_name=DEFAULT_WLAN_REGULATOR_NAME,
+    ifname=None,
+    settle_sec=DEFAULT_POWER_CYCLE_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_PCIE_WAIT_IFACE_SEC,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Power-cycle the WLAN supply (wlan_reg_on) by reloading pcie_exynos9820."""
+    reg_before = find_wlan_regulator(sysfs_regulator_dir, regulator_name)
+    if reg_before:
+        log(
+            f"WLAN regulator before power cycle: {reg_before['name']} "
+            f"({reg_before['id']}) state={reg_before['state']} users={reg_before['num_users']}"
+        )
+
+    mods = loaded_modules(proc_modules_path)
+    unload_brcm = [m for m in VENDOR_SUBMODULES if m in mods]
+    if "brcmfmac" in mods:
+        unload_brcm.append("brcmfmac")
+    if unload_brcm:
+        log(f"unloading modules: {' '.join(unload_brcm)}")
+        res = run_cmd(
+            [modprobe_bin, "-r", *unload_brcm],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err(f"modprobe -r {' '.join(unload_brcm)} failed (rc={res.returncode}): {res.stderr.strip()}")
+            return False
+
+    if pcie_module in mods:
+        log(f"unloading PCIe host driver to drop WLAN supply: {pcie_module}")
+        res = run_cmd(
+            [modprobe_bin, "-r", pcie_module],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            err(f"modprobe -r {pcie_module} failed (rc={res.returncode}): {res.stderr.strip()}")
+            return False
+    else:
+        log(f"{pcie_module} not currently loaded; loading directly")
+
+    if settle_sec > 0:
+        sleep_fn(settle_sec)
+
+    reg_off = find_wlan_regulator(sysfs_regulator_dir, regulator_name)
+    if reg_off:
+        log(
+            f"WLAN regulator while powered off: {reg_off['name']} "
+            f"({reg_off['id']}) state={reg_off['state']} users={reg_off['num_users']}"
+        )
+
+    log(f"loading PCIe host driver to restore WLAN supply: {pcie_module}")
+    res = run_cmd(
+        [modprobe_bin, pcie_module],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        err(f"modprobe {pcie_module} failed (rc={res.returncode}): {res.stderr.strip()}")
+        return False
+
+    autoload_after = min(5.0, wait_iface_sec / 2.0) if wait_iface_sec > 0 else None
+    ok = _wait_for_brcm_iface(
+        sysfs_net_dir=sysfs_net_dir,
+        ifname=ifname,
+        wait_iface_sec=wait_iface_sec,
+        context_label="WLAN supply power cycle",
+        proc_modules_path=proc_modules_path,
+        modprobe_bin=modprobe_bin,
+        autoload_after_sec=autoload_after,
+        run_cmd=run_cmd,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+    reg_after = find_wlan_regulator(sysfs_regulator_dir, regulator_name)
+    if reg_after:
+        log(
+            f"WLAN regulator after power cycle: {reg_after['name']} "
+            f"({reg_after['id']}) state={reg_after['state']} users={reg_after['num_users']}"
+        )
+    return ok
 
 
 def _nmcli_available(nmcli_bin):
@@ -792,6 +1079,98 @@ def _reload_with_nm(
     return ok
 
 
+def _pcie_reset_with_nm(
+    pci_remove_path=DEFAULT_PCI_REMOVE_PATH,
+    pci_rescan_path=DEFAULT_PCI_RESCAN_PATH,
+    modprobe_bin=DEFAULT_MODPROBE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    nmcli_bin=DEFAULT_NMCLI,
+    ifname=None,
+    settle_sec=DEFAULT_PCI_SETTLE_SEC,
+    nm_toggle_settle_sec=DEFAULT_NM_TOGGLE_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_PCIE_WAIT_IFACE_SEC,
+    write_sysfs_fn=_write_sysfs_one,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Disable NM Wi-Fi radio, remove/rescan PCIe endpoint, then re-enable radio."""
+    has_nmcli = _nmcli_available(nmcli_bin)
+    if has_nmcli:
+        if not set_nm_wifi_radio("off", nmcli_bin=nmcli_bin, run_cmd=run_cmd):
+            return False
+        if nm_toggle_settle_sec > 0:
+            sleep_fn(nm_toggle_settle_sec)
+
+    ok = pcie_reset_brcmfmac(
+        pci_remove_path=pci_remove_path,
+        pci_rescan_path=pci_rescan_path,
+        modprobe_bin=modprobe_bin,
+        proc_modules_path=proc_modules_path,
+        sysfs_net_dir=sysfs_net_dir,
+        ifname=ifname,
+        settle_sec=settle_sec,
+        wait_iface_sec=wait_iface_sec,
+        write_sysfs_fn=write_sysfs_fn,
+        run_cmd=run_cmd,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+
+    if has_nmcli:
+        if not set_nm_wifi_radio("on", nmcli_bin=nmcli_bin, run_cmd=run_cmd):
+            return False
+
+    return ok
+
+
+def _power_cycle_with_nm(
+    modprobe_bin=DEFAULT_MODPROBE,
+    pcie_module=DEFAULT_PCIE_MODULE,
+    proc_modules_path=DEFAULT_PROC_MODULES,
+    sysfs_net_dir=DEFAULT_SYSFS_NET,
+    sysfs_regulator_dir=DEFAULT_SYSFS_REGULATOR,
+    regulator_name=DEFAULT_WLAN_REGULATOR_NAME,
+    nmcli_bin=DEFAULT_NMCLI,
+    ifname=None,
+    settle_sec=DEFAULT_POWER_CYCLE_SETTLE_SEC,
+    nm_toggle_settle_sec=DEFAULT_NM_TOGGLE_SETTLE_SEC,
+    wait_iface_sec=DEFAULT_PCIE_WAIT_IFACE_SEC,
+    run_cmd=subprocess.run,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+):
+    """Disable NM Wi-Fi radio, power-cycle WLAN supply via pcie_exynos9820, then re-enable radio."""
+    has_nmcli = _nmcli_available(nmcli_bin)
+    if has_nmcli:
+        if not set_nm_wifi_radio("off", nmcli_bin=nmcli_bin, run_cmd=run_cmd):
+            return False
+        if nm_toggle_settle_sec > 0:
+            sleep_fn(nm_toggle_settle_sec)
+
+    ok = power_cycle_brcmfmac(
+        modprobe_bin=modprobe_bin,
+        pcie_module=pcie_module,
+        proc_modules_path=proc_modules_path,
+        sysfs_net_dir=sysfs_net_dir,
+        sysfs_regulator_dir=sysfs_regulator_dir,
+        regulator_name=regulator_name,
+        ifname=ifname,
+        settle_sec=settle_sec,
+        wait_iface_sec=wait_iface_sec,
+        run_cmd=run_cmd,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+
+    if has_nmcli:
+        if not set_nm_wifi_radio("on", nmcli_bin=nmcli_bin, run_cmd=run_cmd):
+            return False
+
+    return ok
+
+
 def restore_wifi(
     modprobe_bin=DEFAULT_MODPROBE,
     proc_modules_path=DEFAULT_PROC_MODULES,
@@ -864,15 +1243,30 @@ def print_status(
     dt_compat_path=DEFAULT_DT_COMPAT,
     proc_modules_path=DEFAULT_PROC_MODULES,
     sysfs_net_dir=DEFAULT_SYSFS_NET,
+    sysfs_regulator_dir=DEFAULT_SYSFS_REGULATOR,
+    regulator_name=DEFAULT_WLAN_REGULATOR_NAME,
+    pci_remove_path=DEFAULT_PCI_REMOVE_PATH,
+    pcie_module=DEFAULT_PCIE_MODULE,
     nm_conf_path=DEFAULT_NM_CONF,
     state_file=DEFAULT_STATE_FILE,
     max_failed_reloads=DEFAULT_MAX_FAILED_RELOADS,
+    recovery_ladder=None,
     max_reboots=DEFAULT_MAX_REBOOTS,
     reboot_window_sec=DEFAULT_REBOOT_WINDOW_SEC,
     ifname=None,
 ):
     cur_ifname = ifname or detect_brcm_iface(sysfs_net_dir)
-    mods = [m for m in loaded_modules(proc_modules_path) if m.startswith("brcm")]
+    all_mods = loaded_modules(proc_modules_path)
+    mods = [m for m in all_mods if m.startswith("brcm")]
+    ladder = (
+        build_recovery_ladder(raw_ladder=recovery_ladder)
+        if recovery_ladder is not None
+        else build_recovery_ladder(max_failed_reloads=max_failed_reloads)
+    )
+    reg = find_wlan_regulator(sysfs_regulator_dir, regulator_name)
+    reg_str = (
+        f"{reg['name']}:{reg['state']}:users={reg['num_users']}" if reg else "missing"
+    )
     guard = RebootGuard(
         state_path=state_file,
         max_reboots=max_reboots,
@@ -882,10 +1276,14 @@ def print_status(
     print(f"beyond1lte_dt={'yes' if is_beyond1lte_dt(dt_compat_path) else 'no'}")
     print(f"nm_conf={check_nm_conf(nm_conf_path)}")
     print(f"brcm_modules={','.join(mods) if mods else 'none'}")
+    print(f"pcie_module={pcie_module}:{'loaded' if pcie_module in all_mods else 'absent'}")
+    print(f"pci_device_present={'yes' if os.path.exists(pci_remove_path) else 'no'}")
+    print(f"wlan_regulator={reg_str}")
     print(f"iface={cur_ifname}")
     print(f"iface_present={'yes' if iface_exists(sysfs_net_dir, cur_ifname) else 'no'}")
     print(f"iface_operstate={read_iface_operstate(sysfs_net_dir, cur_ifname)}")
     print(f"max_failed_reloads={max_failed_reloads}")
+    print(f"recovery_ladder={','.join(ladder)}")
     print(f"reboot_consecutive={gstat['consecutive_reboots']}")
     print(f"reboot_recent={gstat['recent_reboots']}")
     print(f"reboot_max={gstat['max_reboots']}")
@@ -898,31 +1296,39 @@ def _iface_connected_for_verify(sysfs_net_dir, ifname, nmcli_bin):
     return nm_device_connected(nmcli_bin=nmcli_bin, ifname=cur_ifname, sysfs_net_dir=sysfs_net_dir)
 
 
-def _run_reload_and_track(detector, reload_fn, reboot_fn, now_fn):
-    ok = bool(reload_fn())
+def _run_reload_and_track(detector, step_fns, reboot_fn, now_fn):
+    step_name = detector.current_step()
+    step_num = min(detector.failed_reloads + 1, detector.max_steps)
+    fn = step_fns.get(step_name) or step_fns["reload"]
+    log(f"running recovery step {step_num}/{detector.max_steps}: {step_name}")
+    ok = bool(fn())
     now = now_fn()
     if ok:
         detector.begin_verify(now)
         log(
-            f"reload complete; verifying health for {detector.verify_timeout_sec:.0f}s "
-            f"(failed_reloads={detector.failed_reloads}/{detector.max_failed_reloads})"
+            f"recovery step {step_name} complete; verifying health for {detector.verify_timeout_sec:.0f}s "
+            f"(step={step_num}/{detector.max_steps})"
         )
         return
     outcome = detector.record_reload_failure(now)
     err(
-        f"brcmfmac reload failed ({detector.failed_reloads}/{detector.max_failed_reloads})"
+        f"recovery step {step_name} failed ({detector.failed_reloads}/{detector.max_steps})"
     )
     if outcome == "reboot":
         if reboot_fn is not None and not reboot_fn():
             detector.mark_reboot_suppressed()
     else:
-        log(f"scheduling retry reload in {detector.retry_delay_sec:.0f}s")
+        log(
+            f"scheduling next recovery step ({detector.current_step()}) "
+            f"in {detector.retry_delay_sec:.0f}s"
+        )
 
 
 def watch_journal(
     detector,
     journalctl_bin=DEFAULT_JOURNALCTL,
     reload_fn=reload_brcmfmac,
+    step_fns=None,
     reboot_fn=None,
     reboot_guard=None,
     check_connected_fn=None,
@@ -933,7 +1339,9 @@ def watch_journal(
     sleep_fn=time.sleep,
     monotonic_fn=time.monotonic,
 ):
-    """Stream journalctl output, reload brcmfmac, verify recovery, and escalate to reboot."""
+    """Stream journalctl output, run recovery ladder, verify health, and escalate to reboot."""
+    if step_fns is None:
+        step_fns = {"reload": reload_fn}
     if check_connected_fn is None:
         check_connected_fn = lambda: _iface_connected_for_verify(sysfs_net_dir, ifname, nmcli_bin)
 
@@ -943,7 +1351,8 @@ def watch_journal(
         f"resume_timeout={detector.resume_timeout_sec:.0f}s, "
         f"verify_timeout={detector.verify_timeout_sec:.0f}s, "
         f"retry_delay={detector.retry_delay_sec:.0f}s, "
-        f"max_failed_reloads={detector.max_failed_reloads})"
+        f"max_failed_reloads={detector.max_failed_reloads}, "
+        f"ladder={','.join(detector.recovery_ladder)})"
     )
     while not _STOP:
         proc = subprocess.Popen(
@@ -974,8 +1383,8 @@ def watch_journal(
                         while "\n" in buf:
                             line, buf = buf.split("\n", 1)
                             if detector.process_line(line, monotonic_fn()):
-                                log("scan failure threshold reached; reloading brcmfmac")
-                                _run_reload_and_track(detector, reload_fn, reboot_fn, monotonic_fn)
+                                log("scan failure threshold reached; starting recovery ladder")
+                                _run_reload_and_track(detector, step_fns, reboot_fn, monotonic_fn)
                 now = monotonic_fn()
                 need_conn_check = (
                     detector.pending_verify_since is not None
@@ -991,25 +1400,26 @@ def watch_journal(
 
                 state = detector.check_post_reload(now, connected_ok)
                 if state == "ok":
-                    log("brcmfmac health verified after reload")
+                    log("brcmfmac health verified after recovery")
                     if reboot_guard is not None:
                         reboot_guard.record_healthy()
                 elif state == "failed":
                     err(
-                        f"post-reload verification timed out after {detector.verify_timeout_sec:.0f}s "
-                        f"({detector.failed_reloads}/{detector.max_failed_reloads}); "
-                        f"scheduling retry reload in {detector.retry_delay_sec:.0f}s"
+                        f"post-recovery verification timed out after {detector.verify_timeout_sec:.0f}s "
+                        f"({detector.failed_reloads}/{detector.max_steps}); "
+                        f"scheduling next recovery step ({detector.current_step()}) "
+                        f"in {detector.retry_delay_sec:.0f}s"
                     )
                 elif state == "retry":
                     log(
-                        f"retrying brcmfmac reload "
-                        f"(failed_reloads={detector.failed_reloads}/{detector.max_failed_reloads})"
+                        f"advancing recovery ladder to {detector.current_step()} "
+                        f"(failed_steps={detector.failed_reloads}/{detector.max_steps})"
                     )
-                    _run_reload_and_track(detector, reload_fn, reboot_fn, monotonic_fn)
+                    _run_reload_and_track(detector, step_fns, reboot_fn, monotonic_fn)
                 elif state == "reboot":
                     err(
-                        f"post-reload verification failed "
-                        f"{detector.failed_reloads}/{detector.max_failed_reloads} times; "
+                        f"recovery ladder exhausted "
+                        f"({detector.failed_reloads}/{detector.max_steps} failed); "
                         f"escalating to reboot"
                     )
                     if reboot_fn is not None and not reboot_fn():
@@ -1019,8 +1429,8 @@ def watch_journal(
                 if detector.check_resume_timeout(
                     monotonic_fn(), read_iface_operstate(sysfs_net_dir, cur_ifname)
                 ):
-                    log(f"{cur_ifname} remained down after resume; reloading brcmfmac")
-                    _run_reload_and_track(detector, reload_fn, reboot_fn, monotonic_fn)
+                    log(f"{cur_ifname} remained down after resume; starting recovery ladder")
+                    _run_reload_and_track(detector, step_fns, reboot_fn, monotonic_fn)
                 if eof:
                     break
         finally:
@@ -1047,6 +1457,16 @@ def parse_args(argv):
     mode.add_argument("--status", action="store_true", help="Print status and exit")
     mode.add_argument("--reload", action="store_true", help="Reload brcmfmac once and exit")
     mode.add_argument(
+        "--pcie-reset",
+        action="store_true",
+        help="Remove 0000:01:00.0 and rescan PCIe bus once and exit",
+    )
+    mode.add_argument(
+        "--power-cycle",
+        action="store_true",
+        help="Power-cycle WLAN supply (wlan_reg_on) via pcie_exynos9820 reload once and exit",
+    )
+    mode.add_argument(
         "--restore",
         action="store_true",
         help="Reload brcmfmac, cycle nmcli radio wifi off/on, and verify connection restored",
@@ -1064,6 +1484,11 @@ def main(argv=None):
     dt_compat = os.environ.get("BEYOND1LTE_DT_COMPAT", DEFAULT_DT_COMPAT)
     proc_modules = os.environ.get("BEYOND1LTE_PROC_MODULES", DEFAULT_PROC_MODULES)
     sysfs_net = os.environ.get("BEYOND1LTE_SYSFS_NET", DEFAULT_SYSFS_NET)
+    sysfs_regulator = os.environ.get("BEYOND1LTE_SYSFS_REGULATOR", DEFAULT_SYSFS_REGULATOR)
+    regulator_name = os.environ.get("BEYOND1LTE_WLAN_REGULATOR", DEFAULT_WLAN_REGULATOR_NAME)
+    pci_remove_path = os.environ.get("BEYOND1LTE_PCI_REMOVE", DEFAULT_PCI_REMOVE_PATH)
+    pci_rescan_path = os.environ.get("BEYOND1LTE_PCI_RESCAN", DEFAULT_PCI_RESCAN_PATH)
+    pcie_module = os.environ.get("BEYOND1LTE_PCIE_MODULE", DEFAULT_PCIE_MODULE)
     nm_conf = os.environ.get("BEYOND1LTE_NM_CONF", DEFAULT_NM_CONF)
     iface = os.environ.get("BEYOND1LTE_IFACE") or None
     lock_file = os.environ.get("BEYOND1LTE_LOCK_FILE", DEFAULT_LOCK_FILE)
@@ -1082,24 +1507,46 @@ def main(argv=None):
     resume_timeout_sec = float(os.environ.get("BEYOND1LTE_RESUME_TIMEOUT", DEFAULT_RESUME_TIMEOUT_SEC))
     poll_interval_sec = float(os.environ.get("BEYOND1LTE_POLL_INTERVAL", DEFAULT_POLL_INTERVAL_SEC))
     settle_sec = float(os.environ.get("BEYOND1LTE_SETTLE", DEFAULT_SETTLE_SEC))
+    pci_settle_sec = float(os.environ.get("BEYOND1LTE_PCI_SETTLE", DEFAULT_PCI_SETTLE_SEC))
+    power_cycle_settle_sec = float(
+        os.environ.get("BEYOND1LTE_POWER_CYCLE_SETTLE", DEFAULT_POWER_CYCLE_SETTLE_SEC)
+    )
     nm_toggle_settle_sec = float(os.environ.get("BEYOND1LTE_NM_SETTLE", DEFAULT_NM_TOGGLE_SETTLE_SEC))
     wait_iface_sec = float(os.environ.get("BEYOND1LTE_WAIT_IFACE", DEFAULT_WAIT_IFACE_SEC))
+    pcie_wait_iface_sec = float(
+        os.environ.get("BEYOND1LTE_PCIE_WAIT_IFACE", DEFAULT_PCIE_WAIT_IFACE_SEC)
+    )
     connect_timeout_sec = float(os.environ.get("BEYOND1LTE_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT_SEC))
     restore_attempts = int(os.environ.get("BEYOND1LTE_RESTORE_ATTEMPTS", DEFAULT_RESTORE_ATTEMPTS))
     max_failed_reloads = int(os.environ.get("BEYOND1LTE_MAX_FAILED_RELOADS", DEFAULT_MAX_FAILED_RELOADS))
+    raw_ladder = os.environ.get("BEYOND1LTE_RECOVERY_LADDER")
     verify_timeout_sec = float(os.environ.get("BEYOND1LTE_VERIFY_TIMEOUT", DEFAULT_VERIFY_TIMEOUT_SEC))
     retry_delay_sec = float(os.environ.get("BEYOND1LTE_RETRY_DELAY", DEFAULT_RETRY_DELAY_SEC))
     max_reboots = int(os.environ.get("BEYOND1LTE_MAX_REBOOTS", DEFAULT_MAX_REBOOTS))
     reboot_window_sec = float(os.environ.get("BEYOND1LTE_REBOOT_WINDOW", DEFAULT_REBOOT_WINDOW_SEC))
+
+    try:
+        recovery_ladder = build_recovery_ladder(
+            max_failed_reloads=max_failed_reloads,
+            raw_ladder=raw_ladder,
+        )
+    except ValueError as exc:
+        err(str(exc))
+        return 2
 
     if args.status:
         print_status(
             dt_compat_path=dt_compat,
             proc_modules_path=proc_modules,
             sysfs_net_dir=sysfs_net,
+            sysfs_regulator_dir=sysfs_regulator,
+            regulator_name=regulator_name,
+            pci_remove_path=pci_remove_path,
+            pcie_module=pcie_module,
             nm_conf_path=nm_conf,
             state_file=state_file,
             max_failed_reloads=max_failed_reloads,
+            recovery_ladder=recovery_ladder,
             max_reboots=max_reboots,
             reboot_window_sec=reboot_window_sec,
             ifname=iface,
@@ -1123,8 +1570,45 @@ def main(argv=None):
                 wait_iface_sec=wait_iface_sec,
             )
 
+    def _do_pcie_reset():
+        with recovery_lock(lock_file):
+            return _pcie_reset_with_nm(
+                pci_remove_path=pci_remove_path,
+                pci_rescan_path=pci_rescan_path,
+                modprobe_bin=modprobe_bin,
+                proc_modules_path=proc_modules,
+                sysfs_net_dir=sysfs_net,
+                nmcli_bin=nmcli_bin,
+                ifname=iface,
+                settle_sec=pci_settle_sec,
+                nm_toggle_settle_sec=nm_toggle_settle_sec,
+                wait_iface_sec=pcie_wait_iface_sec,
+            )
+
+    def _do_power_cycle():
+        with recovery_lock(lock_file):
+            return _power_cycle_with_nm(
+                modprobe_bin=modprobe_bin,
+                pcie_module=pcie_module,
+                proc_modules_path=proc_modules,
+                sysfs_net_dir=sysfs_net,
+                sysfs_regulator_dir=sysfs_regulator,
+                regulator_name=regulator_name,
+                nmcli_bin=nmcli_bin,
+                ifname=iface,
+                settle_sec=power_cycle_settle_sec,
+                nm_toggle_settle_sec=nm_toggle_settle_sec,
+                wait_iface_sec=pcie_wait_iface_sec,
+            )
+
     if args.reload:
         return 0 if _do_reload() else 1
+
+    if args.pcie_reset:
+        return 0 if _do_pcie_reset() else 1
+
+    if args.power_cycle:
+        return 0 if _do_power_cycle() else 1
 
     if args.restore:
         return 0 if restore_wifi(
@@ -1152,16 +1636,23 @@ def main(argv=None):
         verify_timeout_sec=verify_timeout_sec,
         retry_delay_sec=retry_delay_sec,
         max_failed_reloads=max_failed_reloads,
+        recovery_ladder=recovery_ladder,
     )
     reboot_guard = RebootGuard(
         state_path=state_file,
         max_reboots=max_reboots,
         reboot_window_sec=reboot_window_sec,
     )
+    step_fns = {
+        "reload": _do_reload,
+        "pcie_reset": _do_pcie_reset,
+        "power_cycle": _do_power_cycle,
+    }
     watch_journal(
         detector,
         journalctl_bin=journalctl_bin,
         reload_fn=_do_reload,
+        step_fns=step_fns,
         reboot_fn=lambda: escalate_reboot(reboot_guard, reboot_cmd=reboot_cmd),
         reboot_guard=reboot_guard,
         nmcli_bin=nmcli_bin,
