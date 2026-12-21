@@ -94,3 +94,8 @@ Boot `-6` (`Nov 30 20:11:42`) showed the identical sequence: `set-hw-addr (scann
 - Three `CTRL-EVENT-SCAN-FAILED` events occurred in `21 s` (`18:36:06`, `18:36:21`, `18:36:27`), before the ring exhausted at `18:38:13`.
 - Debian 13 (trixie) renames `wlan0` -> `wlp1s0` (`brcmfmac` driver symlink). `beyond1lte-wifi-watchdog` previously hardcoded `wlan0` (reporting `iface=wlan0`, `iface_present=no`, `iface_operstate=missing`). Updated `beyond1lte-wifi-watchdog` to auto-detect the `brcmfmac` netdev from `/sys/class/net/*/device/driver` (falling back to `wlan0`, overridable via `BEYOND1LTE_IFACE`).
 - Cross-boot check (`mb013`): stalls occurred in `5/10` boots (`-8`, `-7`, `-5`, `-4` without `90-beyond1lte-wifi.conf`, and `-2` with `90-beyond1lte-wifi.conf`); boots `-9`, `-6`, `-3`, `-1`, and `0` (`7.3.8-g0860dabd419c`) had `0` scan errors.
+- On-device `--reload` verification (`mb013`, `7.3.8-g0860dabd419c`, boot `1ba5c11c`, `2026-12-21T01:48:19+01:00`):
+  - `sudo /usr/local/sbin/beyond1lte-wifi-watchdog --reload`: `rc=0`, `5 s` reload (`nmcli radio wifi off` -> `modprobe -r brcmfmac_wcc brcmfmac` -> `modprobe brcmfmac` -> `wlp1s0 reappeared` -> `nmcli radio wifi on`).
+  - `wlp1s0` reconnected in `8 s` total downtime (`operstate=up`, `nmcli=connected`).
+  - `ping -c 3 -W 2 1.1.1.1`: `3/3`, `0%` loss, `min/avg/max/mdev = 17.665/24.876/33.275/6.427 ms`.
+  - Firmware `BCM4375/5` `18.38.8.5` (`FWID 01-86a33162`) reloaded cleanly; `0` `escan_timeout`/`dcmd` timeout/`commonring`/`scan error`/`TRAP` lines; `beyond1lte-wifi-watchdog.service` remained `active`.
