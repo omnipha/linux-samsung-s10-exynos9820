@@ -87,6 +87,8 @@ struct brcmf_bus_dcmd {
  * @get_memdump: obtain device memory dump in provided buffer.
  * @debugfs_create: create bus debugfs entries (optional).
  * @rx_mbdata: process D2H mailbox data received over msgbuf (optional).
+ * @dump_ctl_timeout: dump bus state and firmware console on control timeout
+ *	(optional).
  * @reset: reset the bus device (optional).
  * @remove: initiate unbind of the device.
  *
@@ -109,6 +111,7 @@ struct brcmf_bus_ops {
 			enum brcmf_blob_type type);
 	void (*debugfs_create)(struct device *dev);
 	void (*rx_mbdata)(struct device *dev, u32 mb_data);
+	void (*dump_ctl_timeout)(struct device *dev);
 	int (*reset)(struct device *dev);
 	void (*remove)(struct device *dev);
 };
@@ -274,6 +277,14 @@ void brcmf_bus_debugfs_create(struct brcmf_bus *bus)
 		return;
 
 	return bus->ops->debugfs_create(bus->dev);
+}
+
+static inline void brcmf_bus_dump_ctl_timeout(struct brcmf_bus *bus)
+{
+	if (!bus->ops->dump_ctl_timeout)
+		return;
+
+	bus->ops->dump_ctl_timeout(bus->dev);
 }
 
 static inline
