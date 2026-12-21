@@ -36,7 +36,7 @@ S10+ results do not apply here.
 | | Area | State | Open |
 |---|---|---|---|
 | 🟡 | Wi-Fi | `7.3.8-g0860dabd419c` + `90-beyond1lte-wifi.conf` + `beyond1lte-wifi-watchdog`: live 2-fail reboot escalation proved on boot `082df7b9` -> `656af77f` (`consecutive_reboots=0`, `wlp1s0` up, `ping` `3/3`, `0` errors); `loglevel=3` + `printk=3 4 1 7` persisted; healthy-baseline `remove`/`rescan` (`7.89 s`) & power cycle (`10.27 s`) ([wifi-stall.md](wifi-stall.md), `#209`) | Real-stall recovery w/o reboot, 72 h uptime (`#209`) |
-| 🟡 | Bluetooth | `7.3.8`: `beyond1lte-bt-firmware` installed+enabled, `hci0` patched `build 0173` (`hci_revision=173`, `2.07 s` @ `2 Mbps`), `Powered: yes`, `Pairable: yes`, `55` devices in `10 s` scan; `.hcd` packed in `initramfs-7.3.8-g096d34b20b7b-fw` (#211) | 2nd cold boot, A2DP sink (`libspa-0.2-bluetooth`/`wireplumber` missing), `deck` UI |
+| 🟡 | Bluetooth | `7.3.8-g0860dabd419c` cold boot (`656af77f`): `hci0` patched `build 0173` (`1.77 s`, `hci_revision=173`), `bluetoothd` active w/ `10-s10-dbus-resilience.conf`, `Powered: yes`, `Pairable: yes`; `systemctl restart dbus.service` recovered `bluetoothd` in `1.71 s` (`<30 s`); `libspa-0.2-bluetooth`/`wireplumber`/`pipewire-pulse` present (`Audio Source`/`Audio Sink`, `19` A2DP endpoints); `58` devices / `0` A2DP sinks in `10 s` scan ([bluetooth-firmware.md](bluetooth-firmware.md), #211, #237) | Physical A2DP sink pairing/playback (#237); `logind`/`resolved`/`networkd`/`mpris-proxy`/`deck`/`rudder` on `dbus` restart |
 | 🟡 | USB | `7.3.8`: `dwc3`/`g1` `maximum_speed=super-speed-plus`, `usb0` present, `max77705-usbc` PD 3.0 (`5324` IRQs, unplugged, #354) | Connected SS host (#220) |
 | ⚪ | Mobile network, NFC, GNSS | Not measured | |
 

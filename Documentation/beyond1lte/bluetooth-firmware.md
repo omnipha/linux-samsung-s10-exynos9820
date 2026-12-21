@@ -364,13 +364,74 @@ Live verification (no reboot):
 - `bluetoothctl --timeout 10 scan on`: `Discovery started`, `24` RSSI events,
   `55` unique devices seen (addresses/names omitted).
 
-Remaining not-verified items for #211 closure:
+Remaining not-verified items for #211 closure (at the time of Section 7):
 
-- **Second cold boot:** not verified (reboot not authorized in this session).
-  Operator check after next cold boot: verify `dmesg` `.hcd` load timestamp,
-  `bluetoothd` start timestamp, `beyond1lte-bt-firmware --status`
-  (`hci_revision=173`, skipped rebind), and `bluetoothctl show` (`Powered: yes`).
-- **A2DP playback to a physical sink:** not verified (`0` paired/trusted/connected
-  devices, `0` devices advertising A2DP Sink `0000110b`, `1` unpaired `audio-card`
-  class device seen; Debian 13 also lacks `libspa-0.2-bluetooth` and
-  `wireplumber`, so `Audio Source` `0000110a` is not registered).
+- **Second cold boot:** verified subsequently on `7.3.8-g0860dabd419c` (see
+  Section 8).
+- **A2DP playback to a physical sink:** still blocked on hardware availability
+  (Section 8).
+
+## 8. Cold-boot, D-Bus restart, and BT audio check (`mb013`, 2026-12-21, #237)
+
+Environment: `mb013` (SM-G973F, `beyond1lte`), Debian GNU/Linux 13 (`trixie`),
+kernel `7.3.8-g0860dabd419c`, boot `656af77f-c6af-4d58-bd07-1c0f0b65b89d`
+(started `2026-12-21 17:29:54 CET`, `/boot/loader/loader.conf` default
+`k7.3.8-g0860dabd419c.conf`). System bus is `dbus.service` (`dbus-daemon`, not
+`dbus-broker.service`). Installed PR #251 files verified byte-identical via `cmp`
+(`10-s10-dbus-resilience.conf`, `s10-bt-bluez-config`,
+`beyond1lte-bt-firmware`, `beyond1lte-bt-firmware.service`);
+`/etc/bluetooth/main.conf` contains `AlwaysPairable = true` and
+`PairableTimeout = 0`. `s10-bt-health` is not installed on Debian 13.
+
+### Post-cold-boot verification (no manual action after boot)
+
+- Kernel `dmesg` early patchram load:
+  - `2.864254 s -> 4.634785 s` (`1.771 s`): `BCM4362A2 'brcm/BCM4362A2.samsung,beyond1lte.hcd' Patch` -> `BCM4375B1 Beyond E43 Ant0 [Baseline: 0173]`, `build 0173`.
+- Monotonic unit timeline (`journalctl -b -o short-monotonic` / `systemctl show`):
+  - `6.406891 s -> 6.537308 s`: `beyond1lte-bt-firmware.service` (`ActiveState=active`, `SubState=exited`, `Result=success`; logged `already patched (hci_revision=173); skipping rebind`).
+  - `6.416255 s -> 6.468755 s`: `dbus.service` (`ActiveState=active`, `SubState=running`, PID `4651`, wall `17:30:01 CET`).
+  - `6.562600 s -> 6.620343 s`: `bluetooth.service` (`ActiveState=active`, `SubState=running`, PID `4714`, wall `17:30:01 CET`, `DropInPaths=/etc/systemd/system/bluetooth.service.d/10-s10-dbus-resilience.conf`, `BindsTo=dbus.service`, `Restart=always`, `RestartUSec=3s`, `StartLimitIntervalUSec=1min`, `StartLimitBurst=10`, `LimitNPROC=1`).
+  - `8.951305 s -> 8.961939 s`: WirePlumber registered `19` A2DP endpoints (`ldac`, `aptx_hd`, `aptx`, `opus_g`, `sbc`, `aptx_ll_*`, `faststream*`, `opus_05*`) on `bluetoothd[4714]`.
+- `beyond1lte-bt-firmware --status`: `serdev=serial0-0`, `hci=hci0`, `hci_revision=173`, `patched=yes`.
+- `bluetoothctl show` (controller BD address omitted): `Powered: yes`, `PowerState: on`, `Pairable: yes`, `Audio Source (0000110a)` and `Audio Sink (0000110b)` registered.
+
+### D-Bus restart resilience (`sudo systemctl restart dbus.service`)
+
+- Pre-restart PIDs: `dbus.service` `4651`, `bluetooth.service` `4714`, `NetworkManager.service` `4682`, `beyond1lte-wifi-watchdog.service` `4768`, `systemd-logind.service` `4656`, `greetd.service` `4775`.
+- `systemctl restart dbus.service`: exit `0` in `1.265 s`.
+- `bluetooth.service` recovery: `ActiveState=active`, `SubState=running`, new PID `8750` (`ExecMainStartTimestamp=17:47:20 CET`), `Powered: yes`, `PowerState: on`, `Pairable: yes` in **`1.708 s`** (`< 30 s` requirement).
+- Side effects observed on `dbus-daemon` restart (session subsequently restored):
+  - `NetworkManager` (`4682 -> 8748`) and `wpa_supplicant` (`8781`) restarted; `brcmfmac` hit `CTRL-EVENT-SCAN-FAILED ret=-5` during the restart window, `beyond1lte-wifi-watchdog` (`4768`, stayed active) reloaded `brcmfmac`, and `wlp1s0` returned to `connected` (ping `3/3`, `0%` packet loss, avg `73.8 ms`).
+  - `systemd-logind` (`4656`) lost its D-Bus name (`org.freedesktop.login1` fell back to `(activatable)`) until `systemctl restart systemd-logind.service` (`9102`).
+  - `systemd-resolved` (`org.freedesktop.resolve1` fell back to `(activatable)`, causing DNS resolution failure for `github.com`) and `systemd-networkd` (`org.freedesktop.network1`) also lost their D-Bus registrations until `systemctl restart systemd-resolved.service systemd-networkd.service`.
+  - `mpris-proxy.service` exited `status=1/FAILURE` for both users (`uid 1000`, `uid 10000`); `deck` and `rudder` exited (leaving `keel` running under `greetd`).
+  - `bluetoothd[8750]` initially had no WirePlumber A2DP endpoints (`Audio Source`/`Audio Sink` absent) until `systemd-logind.service` restarted (`17:49:02`, `19` endpoints re-registered as `:1.30`, then re-registered as `:1.32` at `17:49:04` after `systemctl restart greetd.service`).
+  - After restoring `systemd-logind`, `systemd-resolved`, `systemd-networkd`, `greetd`, and `mpris-proxy`: `deck`, `rudder`, `keel`, `mpris-proxy`, DNS resolution, `bluetooth.service`, `beyond1lte-wifi-watchdog.service`, and `wlp1s0` all healthy; `Audio Source`/`Audio Sink`/`Handsfree` UUIDs and `19` A2DP endpoints active.
+
+### Bluetooth audio userspace and A2DP sink scan
+
+- Already present on Debian 13 (installed `2026-12-20 18:30`):
+  `libspa-0.2-bluetooth 1.4.2-1`, `wireplumber 0.5.8-2`,
+  `pipewire-pulse 1.4.2-1`, `pipewire 1.4.2-1`, `bluez 5.82-1.1`.
+  `/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/` contains `libspa-bluez5.so` and
+  codec plugins (`aptx`, `faststream`, `g722`, `lc3`, `ldac`, `opus-g`, `opus`,
+  `sbc`).
+- `bluetoothctl show`: `Audio Source (0000110a)`, `Audio Sink (0000110b)`,
+  `Handsfree (0000111e)`, `Handsfree Audio Gateway (0000111f)` registered; `19`
+  `/MediaEndpoint/A2DP*` endpoints active via WirePlumber.
+- Reachable A2DP sink check (`bluetoothctl --timeout 10 scan on`, addresses and
+  names omitted): `Paired: 0`, `Trusted: 0`, `Connected: 0`; `scan_rc=0`,
+  `elapsed=10.13 s`, `discovery_started=True`, `rssi_events=31`,
+  `total_devices=58`, `devices_with_uuids=9`, `a2dp_sink_uuid_0000110b=0`,
+  `audio_icons={'phone': 1}`, `av_major_class_devices={}`.
+- Offline tests: `TMPDIR=/tmp make -C tools/s10-bt test` `70/70` passed (`21`
+  setup + `17` pairing + `9` retry + `23` health);
+  `sh Documentation/beyond1lte/test-beyond1lte-bt-firmware` `37/37` passed.
+
+### Remaining hardware-boundary blocker (#237)
+
+- **Physical A2DP sink pairing and playback:** blocked on hardware availability
+  (`0` paired/connected devices, `0` reachable devices advertising A2DP Sink
+  `0000110b`). All software/config/userspace items (`Pairable: yes` on cold
+  boot, `dbus.service` restart recovery `< 30 s`, `libspa-0.2-bluetooth` +
+  `wireplumber` + `Audio Source` + A2DP endpoints) are verified.
