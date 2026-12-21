@@ -81,11 +81,10 @@ DEFAULT_ESCALATION_STEPS = ("pcie_reset", "power_cycle")
 SCAN_FAIL_PATTERNS = (
     re.compile(r"\bCTRL-EVENT-SCAN-FAILED\b"),
     re.compile(r"\bbrcmf_cfg80211_scan:\s+scan error\s+\(-?\d+\)"),
-)
-VERIFY_FAIL_PATTERNS = SCAN_FAIL_PATTERNS + (
     re.compile(r"\bbrcmf_escan_timeout:\s+timer expired\b"),
     re.compile(r"\bbrcmf_msgbuf_query_dcmd:\s+Timeout on response for query command\b"),
 )
+VERIFY_FAIL_PATTERNS = SCAN_FAIL_PATTERNS
 SCAN_RECOVERY_PATTERNS = (
     re.compile(r"\bCTRL-EVENT-SCAN-RESULTS\b"),
     re.compile(r"\bCTRL-EVENT-CONNECTED\b"),
