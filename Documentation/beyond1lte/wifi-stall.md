@@ -204,3 +204,31 @@ Notes on `--power-cycle`: `pcie_exynos9820` re-trained `PCIe Gen.1 x1 link up (l
 ### Remaining Limitations (Issue #209 Kept Open)
 - Real BCM4375 firmware stall recovery via `--pcie-reset` and `--power-cycle` is still unmeasured (validated on synthetic driver-unbind only).
 - 72 h uptime acceptance criterion is not yet met.
+
+## 10. Live `--pcie-reset` & `--power-cycle` Measurements (Boot `18f6e26f`, Issue #209)
+
+Measured on `mb013` (`beyond1lte`, Debian 13 trixie), kernel `7.3.8-g0860dabd419c` (`tainted=0`, `loglevel=3`, `printk=3 4 1 7`), boot `18f6e26f-168e-468a-bf1b-e657d96eeeb3`, running the current watchdog (`ladder=reload,pcie_reset,power_cycle,reload` with immediate reboot after the 2nd failed `reload`, PR #539; byte-identical to `/usr/local/sbin/beyond1lte-wifi-watchdog`).
+
+### Safety Preconditions
+- Recovery entries verified unchanged and bootable: `issue34.conf` (`7e189ecd...`), `safemode.conf` (`c150f9d6...`), `fsck.conf` (`53310a89...`), `loader.conf` (`4388bb20...`).
+- `watchdog0` active and fed (`timeleft` replenishing: `47, 44, 57, 54`).
+- `beyond1lte-wifi-watchdog.service` active/enabled; `deck-idle-blank.service` (`debian` user) active.
+- Prior boot activity recorded earlier in `18f6e26f`: `phy0` logged `1×` `brcmf_psm_watchdog_notify` (`22:31:18`); an earlier `--pcie-reset` (`22:34:51`–`22:34:56`, `phy0 -> phy1`) was clean; an earlier `--power-cycle` (`22:35:19`–`22:35:24`, `phy1 -> phy2`) hit a real `brcmf_escan_timeout` stall at `22:35:37` (`+13 s`) that the watchdog recovered at `step 1/4: reload` (`22:35:41`–`22:35:55`, `14 s`, `phy2 -> phy3`).
+
+### Controlled Step Measurements (Non-Unbind, Live Device)
+
+| Step | Cmd (`rc=0`) | `operstate=up` | NM `connected` | `ping -c 3 -W 2 1.1.1.1` | Firmware line | Kernel `brcmfmac` error delta | Post state |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `--pcie-reset` (`phy3 -> phy4`, `22:37:48`) | `4.68 s` | `7.29 s` | `7.61 s` | `3/3`, `0%`, `23.069/34.250/52.535/13.035 ms` (`9.68 s` total) | `BCM4375/5` `18.38.8.5` (`FWID 01-86a33162`) | `0` (`escan 1->1`, `dcmd 6->6`, `commonring 0->0`, `scan error 0->0`, `TRAP 0->0`) | `2.5 GT/s PCIe x1`, `tainted=0`, wd `active` |
+| `--power-cycle` (`phy4 -> phy5`, `22:38:13`) | `4.97 s` | `None` at `60 s` (stalled `+10 s`) | `None` at `60 s` (stalled `+10 s`) | `rc=2` at `60.30 s`; post-watchdog `3/3`, `0%`, `67.257/89.650/116.958/20.585 ms` | `BCM4375/5` `18.38.8.5` (`FWID 01-86a33162`) ×2 (`phy5`, then `phy6`) | `escan +1`, `Scan abort +1`, `dcmd +8`, `scan error (-5) +4`, `commonring 0`, `TRAP 0` | `wlan_reg_on` `enabled/1 -> disabled/0 -> enabled/1`, `ltssm 11`/`2.5 GT/s x1`, `hci0=1`, `tainted=0`, wd `active` |
+
+### Real Stalls Observed & Watchdog Ladder Recovery
+No debugfs fault-injection hook exists (`/sys/kernel/debug/brcmfmac/` absent), so no synthetic stall was injected. However, **both** `--power-cycle` runs on boot `18f6e26f` triggered the known stochastic BCM4375 RSDB initial-`escan` firmware stall (`10–13 s` after firmware load, `0` `commonring`, `0` `TRAP`):
+1. `phy2` (`22:35:37` `brcmf_escan_timeout`, `22:35:39` `Scan abort failed` + `query_dcmd` timeout, `22:35:41` `query_dcmd` timeout): watchdog triggered `step 1/4: reload` at `22:35:41`, `wlp1s0` reappeared `22:35:52`, `brcmfmac health verified after recovery` at `22:35:55` (`14 s`).
+2. `phy5` (`22:38:28` `brcmf_escan_timeout` + `CTRL-EVENT-SCAN-FAILED ret=-16`, `22:38:30` `Scan abort failed` + `query_dcmd` timeout, `scan error (-5)` at `22:38:35`/`22:38:42`/`22:38:52`/`22:39:06`): after the `180 s` post-recovery cooldown from `22:35:41` expired at `22:38:41`, the watchdog counted `22:38:42`, `22:38:52`, `22:39:06` (`3/3`), ran `step 1/4: reload` at `22:39:06`, `wlp1s0` reappeared `22:39:16`, and logged `brcmfmac health verified after recovery` at `22:39:19` (`13 s`).
+
+Post-recovery health (`phy6`): `operstate=up`, NM `connected`, `ping -c 3 -W 2 1.1.1.1` `3/3` (`0%` loss, `10.970/36.353/57.145/19.128 ms`), `RebootGuard` `{"consecutive_reboots": 0, "reboot_timestamps": []}`.
+
+### Remaining Unmeasured (Issue #209 Kept Open)
+- Real-stall recovery via `pcie_reset` (`step 2/4`) and `power_cycle` (`step 3/4`) remains unmeasured (both real stalls on `18f6e26f` recovered at `step 1/4: reload`).
+- `72 h` uptime acceptance criterion is not yet met.
