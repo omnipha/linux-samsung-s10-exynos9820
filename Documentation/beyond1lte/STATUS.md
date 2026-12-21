@@ -35,7 +35,7 @@ S10+ results do not apply here.
 
 | | Area | State | Open |
 |---|---|---|---|
-| 🟡 | Wi-Fi | `7.3.8-g0860dabd419c` + `90-beyond1lte-wifi.conf` + `beyond1lte-wifi-watchdog` (`wlp1s0` auto-detect): `--reload` OK (`5 s` reload, `8 s` reconnect, `3/3` ping `24.876 ms` avg, `0` scan errors); boot `9b0ece38` stalled despite `90-beyond1lte-wifi.conf` (`1` `escan_timeout`, `63` `dcmd` timeouts, `141` `commonring`, `131` `scan error (-12)`) (`#209`, `#524`) | 72 h uptime (`#209`) |
+| 🟡 | Wi-Fi | `7.3.8-g0860dabd419c` + `90-beyond1lte-wifi.conf` + `beyond1lte-wifi-watchdog` (post-reload verify, 2-fail reboot escalation + loop guard, `window=300 s`, `26/26` unit tests): healthy-baseline `remove`/`rescan` (`7.89 s`) & `pcie_exynos9820` power cycle (`10.27 s`, `wlan_reg_on` `disabled`/`out lo`); live `printk=3 4 1 7` + boot entries `loglevel=3` ([wifi-stall.md](wifi-stall.md), `#209`) | Real-stall recovery test, post-reboot `loglevel=3` check, 72 h uptime (`#209`) |
 | 🟡 | Bluetooth | `7.3.8`: `beyond1lte-bt-firmware` installed+enabled, `hci0` patched `build 0173` (`hci_revision=173`, `2.07 s` @ `2 Mbps`), `Powered: yes`, `Pairable: yes`, `55` devices in `10 s` scan; `.hcd` packed in `initramfs-7.3.8-g096d34b20b7b-fw` (#211) | 2nd cold boot, A2DP sink (`libspa-0.2-bluetooth`/`wireplumber` missing), `deck` UI |
 | 🟡 | USB | `7.3.8`: `dwc3`/`g1` `maximum_speed=super-speed-plus`, `usb0` present, `max77705-usbc` PD 3.0 (`5324` IRQs, unplugged, #354) | Connected SS host (#220) |
 | ⚪ | Mobile network, NFC, GNSS | Not measured | |

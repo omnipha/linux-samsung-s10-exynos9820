@@ -41,6 +41,7 @@ class TestConfigAndUnits(unittest.TestCase):
     def test_systemd_units(self):
         text = SERVICE_PATH.read_text(encoding="utf-8")
         self.assertIn("ExecStart=/usr/local/sbin/beyond1lte-wifi-watchdog --watch", text)
+        self.assertIn("StateDirectory=beyond1lte-wifi-watchdog", text)
         self.assertIn("Restart=always", text)
         self.assertIn("WantedBy=multi-user.target", text)
 
@@ -118,6 +119,197 @@ class TestScanStallDetector(unittest.TestCase):
         det.process_line("kernel: PM: suspend exit", 300.0)
         self.assertFalse(det.check_resume_timeout(361.0, "up"))
         self.assertIsNone(det.resume_pending_since)
+
+    def test_default_window_catches_121s_wpa_supplicant_backoff(self):
+        det = self.mod.ScanStallDetector()
+        self.assertGreaterEqual(det.window_sec, 300.0)
+        self.assertFalse(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 100.0))
+        self.assertFalse(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 221.0))
+        self.assertTrue(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 342.0))
+
+    def test_two_failed_reloads_escalate_to_reboot_via_verify_timeout(self):
+        det = self.mod.ScanStallDetector(
+            threshold=3,
+            window_sec=300.0,
+            cooldown_sec=180.0,
+            coalesce_sec=1.5,
+            verify_timeout_sec=90.0,
+            retry_delay_sec=30.0,
+            max_failed_reloads=2,
+        )
+        # Reload #1 triggered and completed at t=10
+        det.begin_verify(10.0)
+        # Kernel-only escan timeout marks verification failure
+        self.assertFalse(det.process_line("ieee80211 phy1: brcmf_escan_timeout: timer expired", 20.0))
+        self.assertEqual(det.check_post_reload(99.0, False), "pending")
+        self.assertEqual(det.check_post_reload(100.0, False), "failed")
+        self.assertEqual(det.failed_reloads, 1)
+        # Retry scheduled at t=130 (bypasses 180s cooldown)
+        self.assertEqual(det.check_post_reload(129.0, False), "idle")
+        self.assertEqual(det.check_post_reload(130.0, False), "retry")
+        # Reload #2 completed at t=135 and fails again with dcmd timeout
+        det.begin_verify(135.0)
+        self.assertFalse(
+            det.process_line(
+                "ieee80211 phy2: brcmf_msgbuf_query_dcmd: Timeout on response for query command",
+                145.0,
+            )
+        )
+        self.assertEqual(det.check_post_reload(224.0, False), "pending")
+        self.assertEqual(det.check_post_reload(225.0, False), "reboot")
+        self.assertEqual(det.failed_reloads, 2)
+
+    def test_second_reload_success_resets_failed_reloads_without_reboot(self):
+        det = self.mod.ScanStallDetector(verify_timeout_sec=90.0, retry_delay_sec=30.0, max_failed_reloads=2)
+        det.begin_verify(10.0)
+        det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 20.0)
+        self.assertEqual(det.check_post_reload(100.0, False), "failed")
+        self.assertEqual(det.failed_reloads, 1)
+        self.assertEqual(det.check_post_reload(130.0, False), "retry")
+        det.begin_verify(135.0)
+        det.process_line("wlp1s0: CTRL-EVENT-CONNECTED - Connection completed", 140.0)
+        self.assertEqual(det.check_post_reload(141.0, True), "ok")
+        self.assertEqual(det.failed_reloads, 0)
+
+    def test_verify_out_of_range_scan_results_treated_as_healthy(self):
+        det = self.mod.ScanStallDetector(verify_timeout_sec=90.0, retry_delay_sec=30.0, max_failed_reloads=2)
+        det.begin_verify(10.0)
+        det.process_line("wlp1s0: CTRL-EVENT-SCAN-RESULTS", 15.0)
+        self.assertEqual(det.check_post_reload(99.0, False), "pending")
+        self.assertEqual(det.check_post_reload(100.0, False), "ok")
+        self.assertEqual(det.failed_reloads, 0)
+
+    def test_two_immediate_reload_failures_escalate_and_suppression_pauses(self):
+        det = self.mod.ScanStallDetector(retry_delay_sec=30.0, max_failed_reloads=2)
+        self.assertEqual(det.record_reload_failure(10.0), "retry_scheduled")
+        self.assertEqual(det.record_reload_failure(40.0), "reboot")
+        det.mark_reboot_suppressed()
+        self.assertFalse(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 50.0))
+        self.assertFalse(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 60.0))
+        self.assertFalse(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 70.0))
+        self.assertEqual(det.check_post_reload(80.0, False), "idle")
+        # Healthy connection clears suppression
+        self.assertEqual(det.check_post_reload(90.0, True), "ok")
+        self.assertFalse(det.reboot_suppressed)
+
+
+class TestRebootGuard(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_module()
+        self.tmp = tempfile.TemporaryDirectory(prefix="beyond1lte-reboot-guard.")
+        self.state_file = Path(self.tmp.name) / "state.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_persists_and_blocks_reboot_loop(self):
+        now = [1000.0]
+        guard = self.mod.RebootGuard(
+            state_path=str(self.state_file),
+            max_reboots=2,
+            reboot_window_sec=3600.0,
+            wall_time_fn=lambda: now[0],
+        )
+        self.assertEqual(guard.can_reboot()[0], True)
+        guard.record_reboot()
+
+        # Simulate process restart on next boot
+        now[0] = 1200.0
+        guard2 = self.mod.RebootGuard(
+            state_path=str(self.state_file),
+            max_reboots=2,
+            reboot_window_sec=3600.0,
+            wall_time_fn=lambda: now[0],
+        )
+        self.assertEqual(guard2.consecutive_reboots, 1)
+        self.assertEqual(guard2.can_reboot()[0], True)
+        guard2.record_reboot()
+
+        # Third unrecovered boot blocked by consecutive & window limit
+        now[0] = 1400.0
+        guard3 = self.mod.RebootGuard(
+            state_path=str(self.state_file),
+            max_reboots=2,
+            reboot_window_sec=3600.0,
+            wall_time_fn=lambda: now[0],
+        )
+        allowed, reason = guard3.can_reboot()
+        self.assertFalse(allowed)
+        self.assertIn("consecutive_reboots=2", reason)
+
+        # Brief healthy boot clears consecutive counter, but hourly cap still blocks
+        guard3.record_healthy()
+        self.assertEqual(guard3.consecutive_reboots, 0)
+        allowed, reason = guard3.can_reboot()
+        self.assertFalse(allowed)
+        self.assertIn("2 reboots in last 3600s", reason)
+
+        # After window expires, reboot allowed again
+        now[0] = 5000.0
+        self.assertTrue(guard3.can_reboot()[0])
+
+    def test_corrupt_state_and_backward_rtc_jump(self):
+        self.state_file.write_text("{not valid json", encoding="utf-8")
+        guard = self.mod.RebootGuard(
+            state_path=str(self.state_file),
+            max_reboots=2,
+            reboot_window_sec=3600.0,
+            wall_time_fn=lambda: 1000.0,
+        )
+        self.assertEqual(guard.consecutive_reboots, 0)
+        self.assertTrue(guard.can_reboot()[0])
+
+        # Future timestamp retained conservatively across backward RTC jump
+        guard.reboot_timestamps = [999999.0, 999998.0]
+        guard.save()
+        guard_reloaded = self.mod.RebootGuard(
+            state_path=str(self.state_file),
+            max_reboots=2,
+            reboot_window_sec=3600.0,
+            wall_time_fn=lambda: 1000.0,
+        )
+        self.assertFalse(guard_reloaded.can_reboot()[0])
+
+    def test_escalate_reboot_runs_command_and_sync_then_suppresses(self):
+        calls = []
+        syncs = []
+
+        class FakeRes:
+            def __init__(self, rc=0):
+                self.returncode = rc
+                self.stdout = ""
+                self.stderr = ""
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            return FakeRes(0)
+
+        guard = self.mod.RebootGuard(
+            state_path=str(self.state_file),
+            max_reboots=1,
+            reboot_window_sec=3600.0,
+            wall_time_fn=lambda: 2000.0,
+        )
+        self.assertTrue(
+            self.mod.escalate_reboot(
+                guard,
+                reboot_cmd="/bin/systemctl reboot",
+                run_cmd=fake_run,
+                sync_fn=lambda: syncs.append(True),
+            )
+        )
+        self.assertEqual(calls, [["/bin/systemctl", "reboot"]])
+        self.assertEqual(syncs, [True])
+        # Second call suppressed
+        self.assertFalse(
+            self.mod.escalate_reboot(
+                guard,
+                reboot_cmd="/bin/systemctl reboot",
+                run_cmd=fake_run,
+                sync_fn=lambda: syncs.append(True),
+            )
+        )
+        self.assertEqual(len(calls), 1)
 
 
 class TestReloadAndCLI(unittest.TestCase):
@@ -429,6 +621,8 @@ class TestReloadAndCLI(unittest.TestCase):
         self.assertIn("brcm_modules=brcmfmac_wcc,brcmfmac,brcmutil", status_res.stdout)
         self.assertIn("iface_present=yes", status_res.stdout)
         self.assertIn("iface_operstate=up", status_res.stdout)
+        self.assertIn("max_failed_reloads=2", status_res.stdout)
+        self.assertIn("reboot_consecutive=0", status_res.stdout)
 
     def test_watch_mode_mock_journal_triggers_reload_on_ret5(self):
         mock_bin = self.root / "bin"
@@ -472,6 +666,7 @@ class TestReloadAndCLI(unittest.TestCase):
                 "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
                 "BEYOND1LTE_NM_CONF": str(self.nm_conf),
                 "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
+                "BEYOND1LTE_STATE_FILE": str(self.root / "state.json"),
                 "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
                 "BEYOND1LTE_MODPROBE": str(fake_mp),
                 "BEYOND1LTE_NMCLI": str(fake_nmcli),
@@ -499,7 +694,9 @@ class TestReloadAndCLI(unittest.TestCase):
 
         self.assertTrue(modprobe_log.exists(), f"stdout={out} stderr={err}")
         self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
-        self.assertEqual(nmcli_log.read_text(encoding="utf-8").splitlines(), ["radio wifi off", "radio wifi on"])
+        nmcli_calls = nmcli_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([c for c in nmcli_calls if c.startswith("radio ")], ["radio wifi off", "radio wifi on"])
+        self.assertIn("-t -f DEVICE,STATE device", nmcli_calls)
 
     def test_watch_mode_mock_journal_triggers_reload_on_resume_timeout(self):
         mock_bin = self.root / "bin"
@@ -540,6 +737,7 @@ class TestReloadAndCLI(unittest.TestCase):
                 "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
                 "BEYOND1LTE_NM_CONF": str(self.nm_conf),
                 "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
+                "BEYOND1LTE_STATE_FILE": str(self.root / "state.json"),
                 "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
                 "BEYOND1LTE_MODPROBE": str(fake_mp),
                 "BEYOND1LTE_NMCLI": str(fake_nmcli),
@@ -568,7 +766,134 @@ class TestReloadAndCLI(unittest.TestCase):
 
         self.assertTrue(modprobe_log.exists(), f"stdout={out} stderr={err}")
         self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
-        self.assertEqual(nmcli_log.read_text(encoding="utf-8").splitlines(), ["radio wifi off", "radio wifi on"])
+        nmcli_calls = nmcli_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([c for c in nmcli_calls if c.startswith("radio ")], ["radio wifi off", "radio wifi on"])
+
+    def test_watch_mode_escalates_to_reboot_after_two_failed_reloads_and_guards_loop(self):
+        mock_bin = self.root / "bin"
+        mock_bin.mkdir()
+        modprobe_log = self.root / "modprobe.log"
+        reboot_log = self.root / "reboot.log"
+        state_file = self.root / "state.json"
+
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text(
+            "#!/bin/sh\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.03\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.03\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.12\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.3\n"
+            "printf 'wlan0: CTRL-EVENT-SCAN-FAILED ret=-5\\n'\n"
+            "sleep 0.8\n",
+            encoding="utf-8",
+        )
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {modprobe_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_mp.chmod(0o755)
+
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nmcli.chmod(0o755)
+
+        fake_reboot = mock_bin / "fake-reboot"
+        fake_reboot.write_text(
+            f"#!/bin/sh\necho reboot_called >> {reboot_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_reboot.chmod(0o755)
+
+        base_env = {
+            **os.environ,
+            "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+            "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+            "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+            "BEYOND1LTE_NM_CONF": str(self.nm_conf),
+            "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
+            "BEYOND1LTE_STATE_FILE": str(state_file),
+            "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
+            "BEYOND1LTE_MODPROBE": str(fake_mp),
+            "BEYOND1LTE_NMCLI": str(fake_nmcli),
+            "BEYOND1LTE_REBOOT_CMD": str(fake_reboot),
+            "BEYOND1LTE_COALESCE": "0.01",
+            "BEYOND1LTE_SETTLE": "0",
+            "BEYOND1LTE_NM_SETTLE": "0",
+            "BEYOND1LTE_WAIT_IFACE": "1",
+            "BEYOND1LTE_VERIFY_TIMEOUT": "0.15",
+            "BEYOND1LTE_RETRY_DELAY": "0.05",
+            "BEYOND1LTE_MAX_FAILED_RELOADS": "2",
+            "BEYOND1LTE_MAX_REBOOTS": "2",
+            "BEYOND1LTE_POLL_INTERVAL": "0.03",
+        }
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env=base_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(80):
+                if reboot_log.exists():
+                    break
+                time.sleep(0.05)
+            proc.terminate()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertTrue(reboot_log.exists(), f"stdout={out} stderr={err}")
+        self.assertEqual(reboot_log.read_text(encoding="utf-8").splitlines(), ["reboot_called"])
+        self.assertEqual(
+            modprobe_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
+                "-r brcmfmac_wcc brcmfmac",
+                "brcmfmac",
+            ],
+        )
+        self.assertTrue(state_file.exists())
+
+        # Now pre-populate state_file at max_reboots=2 and ensure reboot is suppressed
+        state_file.write_text(
+            f'{{"consecutive_reboots": 2, "reboot_timestamps": [{time.time()}, {time.time()}]}}\n',
+            encoding="utf-8",
+        )
+        reboot_log.unlink()
+        proc2 = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env=base_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(60):
+                if proc2.poll() is not None:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.7)
+            proc2.terminate()
+            out2, err2 = proc2.communicate(timeout=5)
+        finally:
+            if proc2.poll() is None:
+                proc2.kill()
+                proc2.wait()
+
+        self.assertFalse(reboot_log.exists(), f"reboot should be suppressed: stdout={out2} stderr={err2}")
+        self.assertIn("reboot escalation suppressed by loop guard", err2)
 
     def test_detects_wlp1s0_via_brcmfmac_driver_symlink(self):
         shutil.rmtree(self.sys_net / "wlan0")

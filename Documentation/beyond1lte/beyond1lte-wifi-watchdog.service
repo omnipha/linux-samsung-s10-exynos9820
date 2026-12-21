@@ -7,6 +7,7 @@ ConditionPathExists=/sys/firmware/devicetree/base/compatible
 
 [Service]
 Type=simple
+StateDirectory=beyond1lte-wifi-watchdog
 ExecStart=/usr/local/sbin/beyond1lte-wifi-watchdog --watch
 Restart=always
 RestartSec=5
