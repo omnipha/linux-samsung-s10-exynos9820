@@ -192,6 +192,82 @@ class TestScanStallDetector(unittest.TestCase):
         self.assertEqual(det.check_post_reload(90.0, True), "ok")
         self.assertFalse(det.reboot_suppressed)
 
+    def test_repeated_query_dcmd_timeouts_reach_threshold(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=300.0, cooldown_sec=180.0, coalesce_sec=1.5)
+        line = "ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command"
+        self.assertFalse(det.process_line(line, 10.0))
+        self.assertFalse(det.process_line(line, 16.0))
+        self.assertTrue(det.process_line(line, 22.0))
+        # Cooldown suppresses subsequent timeout
+        self.assertFalse(det.process_line(line, 28.0))
+
+    def test_repeated_escan_timeouts_reach_threshold(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=300.0, cooldown_sec=180.0, coalesce_sec=1.5)
+        line = "ieee80211 phy4: brcmf_escan_timeout: timer expired"
+        self.assertFalse(det.process_line(line, 10.0))
+        self.assertFalse(det.process_line(line, 20.0))
+        self.assertTrue(det.process_line(line, 30.0))
+
+    def test_isolated_timeout_does_not_trigger(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=300.0, cooldown_sec=180.0, coalesce_sec=1.5)
+        self.assertFalse(
+            det.process_line(
+                "ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command",
+                10.0,
+            )
+        )
+        self.assertEqual(len(det.events), 1)
+        # After 300s window expires, one isolated escan timeout still counts as 1
+        self.assertFalse(det.process_line("ieee80211 phy4: brcmf_escan_timeout: timer expired", 400.0))
+        self.assertEqual(len(det.events), 1)
+
+    def test_coalesces_timeout_and_scan_error_duplicates(self):
+        det = self.mod.ScanStallDetector(threshold=3, window_sec=300.0, cooldown_sec=180.0, coalesce_sec=1.5)
+        # Same failure burst emitting query timeout, escan timeout, scan error, and wpa_supplicant line
+        self.assertFalse(
+            det.process_line(
+                "ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command",
+                10.0,
+            )
+        )
+        self.assertFalse(det.process_line("ieee80211 phy4: brcmf_escan_timeout: timer expired", 10.3))
+        self.assertFalse(det.process_line("ieee80211 phy4: brcmf_cfg80211_scan: scan error (-5)", 10.6))
+        self.assertFalse(det.process_line("wlp1s0: CTRL-EVENT-SCAN-FAILED ret=-5", 10.9))
+        self.assertEqual(len(det.events), 1)
+        # Next burst at t=20s counts as 2 (duplicate within coalesce window ignored)
+        self.assertFalse(
+            det.process_line(
+                "ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command",
+                20.0,
+            )
+        )
+        self.assertFalse(det.process_line("ieee80211 phy4: brcmf_cfg80211_scan: scan error (-5)", 20.5))
+        self.assertEqual(len(det.events), 2)
+        # Third failure at t=30s triggers recovery
+        self.assertTrue(det.process_line("ieee80211 phy4: brcmf_escan_timeout: timer expired", 30.0))
+
+    def test_boot_656af77f_stall_sequence_triggers_before_scan_error(self):
+        det = self.mod.ScanStallDetector()
+        self.assertFalse(
+            det.process_line(
+                "ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command",
+                100.0,
+            )
+        )
+        self.assertFalse(
+            det.process_line(
+                "ieee80211 phy4: brcmf_cfg80211_dump_station: BRCMF_C_GET_ASSOCLIST failed, err=-5",
+                100.1,
+            )
+        )
+        self.assertFalse(det.process_line("ieee80211 phy4: brcmf_escan_timeout: timer expired", 104.0))
+        self.assertTrue(
+            det.process_line(
+                "ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command",
+                106.0,
+            )
+        )
+
 
 class TestRebootGuard(unittest.TestCase):
     def setUp(self):
@@ -700,6 +776,158 @@ class TestReloadAndCLI(unittest.TestCase):
         nmcli_calls = nmcli_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual([c for c in nmcli_calls if c.startswith("radio ")], ["radio wifi off", "radio wifi on"])
         self.assertIn("-t -f DEVICE,STATE device", nmcli_calls)
+
+    def test_watch_mode_mock_journal_starts_step1_on_query_dcmd_timeouts(self):
+        mock_bin = self.root / "bin"
+        mock_bin.mkdir()
+        modprobe_log = self.root / "modprobe.log"
+        nmcli_log = self.root / "nmcli.log"
+
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text(
+            "#!/bin/sh\n"
+            "printf 'ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command\\n'\n"
+            "sleep 0.05\n"
+            "printf 'ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command\\n'\n"
+            "sleep 0.05\n"
+            "printf 'ieee80211 phy4: brcmf_msgbuf_query_dcmd: Timeout on response for query command\\n'\n"
+            "sleep 0.3\n",
+            encoding="utf-8",
+        )
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {modprobe_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_mp.chmod(0o755)
+
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {nmcli_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_nmcli.chmod(0o755)
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env={
+                **os.environ,
+                "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND1LTE_NM_CONF": str(self.nm_conf),
+                "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
+                "BEYOND1LTE_STATE_FILE": str(self.root / "state.json"),
+                "BEYOND1LTE_PCI_REMOVE": str(self.root / "pci" / "0000:01:00.0" / "remove"),
+                "BEYOND1LTE_PCI_RESCAN": str(self.root / "pci" / "rescan"),
+                "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
+                "BEYOND1LTE_MODPROBE": str(fake_mp),
+                "BEYOND1LTE_NMCLI": str(fake_nmcli),
+                "BEYOND1LTE_COALESCE": "0.01",
+                "BEYOND1LTE_SETTLE": "0",
+                "BEYOND1LTE_NM_SETTLE": "0",
+                "BEYOND1LTE_WAIT_IFACE": "1",
+                "BEYOND1LTE_POLL_INTERVAL": "0.05",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(40):
+                if nmcli_log.exists() and len(nmcli_log.read_text(encoding="utf-8").splitlines()) >= 2:
+                    break
+                time.sleep(0.05)
+            proc.terminate()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertTrue(modprobe_log.exists(), f"stdout={out} stderr={err}")
+        self.assertIn("running recovery step 1/4: reload", out)
+        self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
+        nmcli_calls = nmcli_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([c for c in nmcli_calls if c.startswith("radio ")], ["radio wifi off", "radio wifi on"])
+
+    def test_watch_mode_mock_journal_starts_step1_on_escan_timeouts(self):
+        mock_bin = self.root / "bin"
+        mock_bin.mkdir()
+        modprobe_log = self.root / "modprobe.log"
+        nmcli_log = self.root / "nmcli.log"
+
+        fake_jctl = mock_bin / "journalctl"
+        fake_jctl.write_text(
+            "#!/bin/sh\n"
+            "printf 'ieee80211 phy4: brcmf_escan_timeout: timer expired\\n'\n"
+            "sleep 0.05\n"
+            "printf 'ieee80211 phy4: brcmf_escan_timeout: timer expired\\n'\n"
+            "sleep 0.05\n"
+            "printf 'ieee80211 phy4: brcmf_escan_timeout: timer expired\\n'\n"
+            "sleep 0.3\n",
+            encoding="utf-8",
+        )
+        fake_jctl.chmod(0o755)
+
+        fake_mp = mock_bin / "modprobe"
+        fake_mp.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {modprobe_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_mp.chmod(0o755)
+
+        fake_nmcli = mock_bin / "nmcli"
+        fake_nmcli.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {nmcli_log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake_nmcli.chmod(0o755)
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "--watch"],
+            env={
+                **os.environ,
+                "BEYOND1LTE_DT_COMPAT": str(self.dt_compat),
+                "BEYOND1LTE_PROC_MODULES": str(self.proc_modules),
+                "BEYOND1LTE_SYSFS_NET": str(self.sys_net),
+                "BEYOND1LTE_NM_CONF": str(self.nm_conf),
+                "BEYOND1LTE_LOCK_FILE": str(self.root / "wifi.lock"),
+                "BEYOND1LTE_STATE_FILE": str(self.root / "state.json"),
+                "BEYOND1LTE_PCI_REMOVE": str(self.root / "pci" / "0000:01:00.0" / "remove"),
+                "BEYOND1LTE_PCI_RESCAN": str(self.root / "pci" / "rescan"),
+                "BEYOND1LTE_JOURNALCTL": str(fake_jctl),
+                "BEYOND1LTE_MODPROBE": str(fake_mp),
+                "BEYOND1LTE_NMCLI": str(fake_nmcli),
+                "BEYOND1LTE_COALESCE": "0.01",
+                "BEYOND1LTE_SETTLE": "0",
+                "BEYOND1LTE_NM_SETTLE": "0",
+                "BEYOND1LTE_WAIT_IFACE": "1",
+                "BEYOND1LTE_POLL_INTERVAL": "0.05",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for _ in range(40):
+                if nmcli_log.exists() and len(nmcli_log.read_text(encoding="utf-8").splitlines()) >= 2:
+                    break
+                time.sleep(0.05)
+            proc.terminate()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertTrue(modprobe_log.exists(), f"stdout={out} stderr={err}")
+        self.assertIn("running recovery step 1/4: reload", out)
+        self.assertEqual(modprobe_log.read_text(encoding="utf-8").splitlines(), ["-r brcmfmac_wcc brcmfmac", "brcmfmac"])
+        nmcli_calls = nmcli_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([c for c in nmcli_calls if c.startswith("radio ")], ["radio wifi off", "radio wifi on"])
 
     def test_watch_mode_mock_journal_triggers_reload_on_resume_timeout(self):
         mock_bin = self.root / "bin"
