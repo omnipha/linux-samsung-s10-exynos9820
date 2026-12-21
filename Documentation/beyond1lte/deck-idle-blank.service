@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Deck idle display blanking (no suspend)
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/deck-idle-blank
+Restart=on-failure
+RestartSec=3
+Environment=WAYLAND_DISPLAY=wayland-0
+
+[Install]
+WantedBy=default.target

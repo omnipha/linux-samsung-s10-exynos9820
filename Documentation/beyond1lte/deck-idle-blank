@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Blank only the display; wait until the current deck session is ready.
+set -eu
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || \
+      ! busctl --user --quiet status org.gnome.Mutter.DisplayConfig >/dev/null 2>&1; do
+    sleep 2
+done
+DELAY="${DECK_IDLE_BLANK_SEC:-$(gsettings get org.gnome.desktop.session idle-delay 2>/dev/null | awk '{print $NF}')}"
+case "$DELAY" in ''|*[!0-9]*) DELAY=300;; esac
+# Zero is the GNOME convention for disabling idle blanking.
+[ "$DELAY" -gt 0 ] || exit 0
+P="busctl --user set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i"
+exec swayidle -w timeout "$DELAY" "$P 3" resume "$P 0"

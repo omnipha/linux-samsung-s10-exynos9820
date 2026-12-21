@@ -1,0 +1,150 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Install beyond1lte deck idle display blanking script and systemd user unit.
+
+set -eu
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+DESTDIR=${DESTDIR:-}
+BIN_DIR="${DESTDIR}/usr/local/bin"
+USER_UNIT_DIR="${DESTDIR}/usr/local/lib/systemd/user"
+DT_COMPAT="/sys/firmware/devicetree/base/compatible"
+
+FORCE=0
+NO_ENABLE=0
+TARGET_USER="debian"
+
+usage() {
+	cat <<'EOF'
+Usage: install-beyond1lte-deck-idle-blank [--force] [--no-enable] [--user NAME]
+
+Installs:
+  - deck-idle-blank         -> /usr/local/bin/
+  - deck-idle-blank.service -> /usr/local/lib/systemd/user/
+
+Enables deck-idle-blank.service in default.target.wants for the target user
+(default: debian) and disables inactive suspend via gsettings when the user
+D-Bus session is reachable.
+
+Options:
+  --force        Skip samsung,beyond1lte Device Tree check
+  --no-enable    Install files without enabling/starting the user service
+  --user NAME    Target user account whose user service should be enabled (default: debian)
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--force)
+		FORCE=1
+		shift
+		;;
+	--no-enable)
+		NO_ENABLE=1
+		shift
+		;;
+	--user)
+		if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+			echo "Error: --user requires a non-empty user name" >&2
+			usage >&2
+			exit 2
+		fi
+		TARGET_USER="$2"
+		shift 2
+		;;
+	--user=*)
+		TARGET_USER="${1#--user=}"
+		if [ -z "$TARGET_USER" ]; then
+			echo "Error: --user requires a non-empty user name" >&2
+			usage >&2
+			exit 2
+		fi
+		shift
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown option: $1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if [ "$FORCE" -eq 0 ] && [ -z "$DESTDIR" ]; then
+	if [ ! -r "$DT_COMPAT" ] || ! tr '\0' '\n' < "$DT_COMPAT" | grep -qx "samsung,beyond1lte"; then
+		echo "Error: host Device Tree is not samsung,beyond1lte (pass --force to override)" >&2
+		exit 1
+	fi
+fi
+
+install -d -m 0755 "$BIN_DIR" "$USER_UNIT_DIR"
+install -m 0755 "$SCRIPT_DIR/deck-idle-blank" \
+	"$BIN_DIR/deck-idle-blank"
+install -m 0644 "$SCRIPT_DIR/deck-idle-blank.service" \
+	"$USER_UNIT_DIR/deck-idle-blank.service"
+
+if [ -n "$DESTDIR" ] || [ "$NO_ENABLE" -eq 1 ]; then
+	echo "Installed files to ${DESTDIR:-/} (user service enable/start skipped)."
+	exit 0
+fi
+
+for cmd in swayidle busctl gsettings awk; do
+	if ! command -v "$cmd" >/dev/null 2>&1; then
+		echo "Error: required command not found: $cmd" >&2
+		exit 1
+	fi
+done
+
+TARGET_UID=$(id -u "$TARGET_USER")
+TARGET_GID=$(id -g "$TARGET_USER")
+TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
+	echo "Error: home directory not found for user $TARGET_USER" >&2
+	exit 1
+fi
+
+WANTS_DIR="$TARGET_HOME/.config/systemd/user/default.target.wants"
+UNIT_LINK="$WANTS_DIR/deck-idle-blank.service"
+USER_RUNTIME="/run/user/$TARGET_UID"
+USER_BUS="$USER_RUNTIME/bus"
+
+run_as_user() {
+	if [ "$(id -u)" -eq "$TARGET_UID" ]; then
+		XDG_RUNTIME_DIR="$USER_RUNTIME" \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=$USER_BUS" \
+			"$@"
+	elif command -v runuser >/dev/null 2>&1; then
+		runuser -u "$TARGET_USER" -- env \
+			XDG_RUNTIME_DIR="$USER_RUNTIME" \
+			DBUS_SESSION_BUS_ADDRESS="unix:path=$USER_BUS" \
+			"$@"
+	else
+		su -s /bin/sh "$TARGET_USER" -c \
+			'XDG_RUNTIME_DIR="$1" DBUS_SESSION_BUS_ADDRESS="unix:path=$2" exec "$3" "$@"' \
+			_ "$USER_RUNTIME" "$USER_BUS" "$@"
+	fi
+}
+
+install -d -m 0755 -o "$TARGET_UID" -g "$TARGET_GID" \
+	"$TARGET_HOME/.config" \
+	"$TARGET_HOME/.config/systemd" \
+	"$TARGET_HOME/.config/systemd/user" \
+	"$WANTS_DIR"
+ln -sfn /usr/local/lib/systemd/user/deck-idle-blank.service "$UNIT_LINK"
+chown -h "$TARGET_UID:$TARGET_GID" "$UNIT_LINK"
+
+if [ -S "$USER_BUS" ]; then
+	run_as_user gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' || true
+	run_as_user gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' || true
+	run_as_user systemctl --user daemon-reload
+	run_as_user systemctl --user enable deck-idle-blank.service
+	run_as_user systemctl --user restart deck-idle-blank.service
+	run_as_user systemctl --user is-enabled deck-idle-blank.service
+	run_as_user systemctl --user is-active deck-idle-blank.service
+else
+	echo "Enabled symlink $UNIT_LINK (user bus $USER_BUS not running; will start on next login)."
+fi
