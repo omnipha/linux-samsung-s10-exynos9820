@@ -20,8 +20,8 @@ S10+ results do not apply here.
 | | Area | State | Open |
 |---|---|---|---|
 | ✅ | Boot, storage | `7.3.8-g096d34b20b7b` boots Debian trixie (`tainted=0`, up >2h44m, `ap2apm_mailbox` = `samsung,exynos850-mbox`); UFS `G_3 L_2` + `ramoops` (#54, #524, #354); ext4 `sda32` `112.21 GiB`/`33m16s` `0` errors (#371) | `systemd-networkd-wait-online` failed; UFS vreg DT warnings |
-| 🟡 | Stability | `7.3.8-g096d34b20b7b` (`3629caacc9e1` ancestor): `112.21 GiB` ext4 write/meta load (`33m16s`, 5 writers, `0` EXT4/Oops/BUG/SEGV/OOM, #371); `7.2` `c47ac9d5` hung (#377) | Multi-hour/build load (#44); `7.2` hang (#377) |
-| ✅ | Crash log memory | `ramoops@fd910000` inherited from common DT (#54) | Crash test |
+| 🟡 | Stability | `7.3.8-g0860dabd419c` (`3629caacc9e1`, `4335ac7b815fb` ancestors): 25 `reserved-memory` nodes, 14 `#44` regions reserved (`70.3 MiB`; 13 `no-map` + `ramoops` mapped-reserved), `0` Oops/soft lockup/EXT4-fs errors (`1` `irq 128` call trace, #238); prior `7.3.8-g096d34b20b7b` `112.21 GiB` ext4 write/meta load (`33m16s`, `0` errs, #371); `7.2` `c47ac9d5` hang closed (#377) | Multi-hour/build load (#44); offline `e2fsck -f /dev/sda32` |
+| ✅ | Crash log memory | `ramoops@fd910000` inherited from common DT (#54); `7.3.8-g0860dabd419c`: `systemd-pstore` archived `console-ramoops-0` (`193 B`) and `pmsg-ramoops-0` (`771 B`) across clean reboot (`3662.8 s`, #377) | Crash test |
 
 ## 🖥️ Display and input
 
