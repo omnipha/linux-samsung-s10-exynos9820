@@ -35,7 +35,7 @@ S10+ results do not apply here.
 
 | | Area | State | Open |
 |---|---|---|---|
-| 🟡 | Wi-Fi | `7.3.8-g0860dabd419c` + `90-beyond1lte-wifi.conf` + `beyond1lte-wifi-watchdog` (post-reload verify, 2-fail reboot escalation + loop guard, `window=300 s`, `26/26` unit tests): healthy-baseline `remove`/`rescan` (`7.89 s`) & `pcie_exynos9820` power cycle (`10.27 s`, `wlan_reg_on` `disabled`/`out lo`); live `printk=3 4 1 7` + boot entries `loglevel=3` ([wifi-stall.md](wifi-stall.md), `#209`) | Real-stall recovery test, post-reboot `loglevel=3` check, 72 h uptime (`#209`) |
+| 🟡 | Wi-Fi | `7.3.8-g0860dabd419c` + `90-beyond1lte-wifi.conf` + `beyond1lte-wifi-watchdog`: live 2-fail reboot escalation proved on boot `082df7b9` -> `656af77f` (`consecutive_reboots=0`, `wlp1s0` up, `ping` `3/3`, `0` errors); `loglevel=3` + `printk=3 4 1 7` persisted; healthy-baseline `remove`/`rescan` (`7.89 s`) & power cycle (`10.27 s`) ([wifi-stall.md](wifi-stall.md), `#209`) | Real-stall recovery w/o reboot, 72 h uptime (`#209`) |
 | 🟡 | Bluetooth | `7.3.8`: `beyond1lte-bt-firmware` installed+enabled, `hci0` patched `build 0173` (`hci_revision=173`, `2.07 s` @ `2 Mbps`), `Powered: yes`, `Pairable: yes`, `55` devices in `10 s` scan; `.hcd` packed in `initramfs-7.3.8-g096d34b20b7b-fw` (#211) | 2nd cold boot, A2DP sink (`libspa-0.2-bluetooth`/`wireplumber` missing), `deck` UI |
 | 🟡 | USB | `7.3.8`: `dwc3`/`g1` `maximum_speed=super-speed-plus`, `usb0` present, `max77705-usbc` PD 3.0 (`5324` IRQs, unplugged, #354) | Connected SS host (#220) |
 | ⚪ | Mobile network, NFC, GNSS | Not measured | |
