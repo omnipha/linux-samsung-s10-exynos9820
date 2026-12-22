@@ -617,7 +617,11 @@ class ScanStallDetector:
                 return "failed"
             return "pending"
 
-        if connected_ok and (self.failed_reloads > 0 or self.reboot_suppressed or self.retry_due_at is not None):
+        if (
+            connected_ok
+            and self.retry_due_at is None
+            and (self.failed_reloads > 0 or self.reboot_suppressed)
+        ):
             self._clear_escalation()
             return "ok"
 
@@ -1414,7 +1418,13 @@ def watch_journal(
                     or (reboot_guard is not None and reboot_guard.consecutive_reboots > 0)
                 )
                 connected_ok = check_connected_fn() if need_conn_check else False
-                if connected_ok and reboot_guard is not None and reboot_guard.consecutive_reboots > 0:
+                if (
+                    connected_ok
+                    and detector.retry_due_at is None
+                    and detector.pending_verify_since is None
+                    and reboot_guard is not None
+                    and reboot_guard.consecutive_reboots > 0
+                ):
                     reboot_guard.record_healthy()
                     log("connection healthy; cleared reboot guard consecutive counter")
 

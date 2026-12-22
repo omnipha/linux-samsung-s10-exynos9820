@@ -1341,6 +1341,47 @@ class TestRecoveryLadder(unittest.TestCase):
         self.assertEqual(det2.failed_reload_steps, 0)
         self.assertEqual(det2.current_step(), "reload")
 
+    def test_connected_ok_does_not_cancel_scheduled_retry_after_failed_step(self):
+        # Immediate failure (e.g. modprobe -r rc=1 while wlp1s0 stays associated)
+        # must NOT be cleared as healthy during retry_delay; pcie_reset must run.
+        det = self.mod.ScanStallDetector(
+            verify_timeout_sec=90.0,
+            retry_delay_sec=30.0,
+            max_failed_reloads=2,
+            recovery_ladder=("reload", "pcie_reset", "power_cycle", "reload"),
+        )
+        self.assertEqual(det.record_reload_failure(10.0), "retry_scheduled")
+        self.assertEqual(det.current_step(), "pcie_reset")
+        self.assertEqual(det.check_post_reload(11.0, True), "idle")
+        self.assertEqual(det.check_post_reload(39.0, True), "idle")
+        self.assertEqual(det.failed_reloads, 1)
+        self.assertEqual(det.failed_reload_steps, 1)
+        self.assertEqual(det.check_post_reload(40.0, True), "retry")
+        self.assertEqual(det.current_step(), "pcie_reset")
+
+        # Verify timeout due to verify_saw_failure=True on a connected interface
+        # must also advance to pcie_reset instead of clearing during retry_delay.
+        det2 = self.mod.ScanStallDetector(
+            verify_timeout_sec=90.0,
+            retry_delay_sec=30.0,
+            max_failed_reloads=2,
+            recovery_ladder=("reload", "pcie_reset", "power_cycle", "reload"),
+        )
+        det2.begin_verify(10.0)
+        det2.process_line("brcmf_escan_timeout: timer expired", 15.0)
+        self.assertEqual(det2.check_post_reload(100.0, True), "failed")
+        self.assertEqual(det2.current_step(), "pcie_reset")
+        self.assertEqual(det2.check_post_reload(101.0, True), "idle")
+        self.assertEqual(det2.check_post_reload(130.0, True), "retry")
+        self.assertEqual(det2.current_step(), "pcie_reset")
+
+        # Once pcie_reset runs and enters verify cleanly, healthy connection clears escalation.
+        det2.begin_verify(131.0)
+        self.assertEqual(det2.check_post_reload(135.0, True), "ok")
+        self.assertEqual(det2.failed_reloads, 0)
+        self.assertEqual(det2.failed_reload_steps, 0)
+        self.assertEqual(det2.current_step(), "reload")
+
     def test_pcie_reset_removes_rescans_and_waits_for_iface(self):
         events = []
 
