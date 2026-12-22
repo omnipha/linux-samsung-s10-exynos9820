@@ -232,3 +232,26 @@ Post-recovery health (`phy6`): `operstate=up`, NM `connected`, `ping -c 3 -W 2 1
 ### Remaining Unmeasured (Issue #209 Kept Open)
 - Real-stall recovery via `pcie_reset` (`step 2/4`) and `power_cycle` (`step 3/4`) remains unmeasured (both real stalls on `18f6e26f` recovered at `step 1/4: reload`).
 - `72 h` uptime acceptance criterion is not yet met.
+
+## 11. False-Healthy Retry Cancellation Fix & Live Watchdog-Driven `pcie_reset` / `power_cycle` (Boot `18f6e26f`, Issue #209)
+
+### Bug Reproduced Live (Pre-fix `3dba90c95064`)
+In `ScanStallDetector.check_post_reload()`, the post-verify fallback cleared escalation whenever `connected_ok` was `True`, even when `self.retry_due_at is not None` after a failed step. On a still-associated interface (e.g., `modprobe -r` failure or a post-connect stall timing out verification with `verify_saw_failure=True`), `connected_ok` aborted the scheduled `pcie_reset`/`power_cycle`/`reload` step.
+
+Live reproduction (`Test 2A-repro`, `phy7`, `retry_delay=10 s`, temporary `/run/systemd/system/` drop-in with `modprobe -r` failing once `rc=1`):
+- `04:09:11`: `step 1/4: reload` started; `04:09:12`: `modprobe -r brcmfmac_wcc brcmfmac` failed (`rc=1`) -> `scheduling next recovery step (pcie_reset) in 10s`.
+- `04:09:15` (`+3 s`): falsely logged `brcmfmac health verified after recovery`, cancelling `pcie_reset`.
+
+### Fix (`cb96700b0f8b`)
+- `check_post_reload()`: guard the fallback healthy clear with `self.retry_due_at is None` so a scheduled retry step runs after a failed step.
+- `watch_journal()`: guard the early `RebootGuard.record_healthy()` clear with `detector.retry_due_at is None and detector.pending_verify_since is None`.
+- Unit test added: `test_connected_ok_does_not_cancel_scheduled_retry_after_failed_step` (`42/42` `OK` in `13.746 s`). Installed to `/usr/local/sbin/beyond1lte-wifi-watchdog` (`cb96700b0f8beea5f6a9c67ac4497c1fecd42910b80a852270554e96fb4fb87e`).
+
+### Live Verification (`mb013`, `7.3.8-g0860dabd419c`, boot `18f6e26f`)
+
+| Test | Trigger / Fault | Steps executed by watchdog | Timing | Result |
+| --- | --- | --- | --- | --- |
+| Phase 1 (`phy6 -> phy7`, `04:07:39`) | Manual `--power-cycle` | None (no stall) | `5.04 s` cmd | `operstate=up`, NM `connected`, `ping 3/3` (`0%`, `13.394/14.941/17.910 ms`), `0` errors |
+| `Test 2A-repro` (`phy7`, `04:09:05`, pre-fix) | `3x CTRL-EVENT-SCAN-FAILED ret=-12`; `modprobe -r` `rc=1` | `1/4 reload` fail -> cancelled at `+3 s` | `04:09:12 -> 04:09:15` | **BUG**: false healthy cleared `pcie_reset` |
+| `Test 2A-fixed` (`phy7 -> phy8`, `04:10:52`, post-fix) | `3x CTRL-EVENT-SCAN-FAILED ret=-12`; `modprobe -r` `rc=1` once (`retry_delay=10 s`) | `1/4 reload` fail (`04:10:59`) -> **`2/4 pcie_reset`** (`04:11:10..04:11:15`) | `5 s` step; verified `04:11:18` (`+3 s`) | `0000:01:00.0` removed/rescanned, `ping 3/3` (`0%`, `12.781/16.273/19.969 ms`), `0` errors |
+| `Test 2B-fixed` (`phy8 -> phy9`, `04:11:36`, post-fix) | `3x CTRL-EVENT-SCAN-FAILED ret=-12`; `modprobe -r` `rc=1` once + `pcie_reset` `IsADirectoryError` (`retry_delay=8 s`) | `1/4 reload` fail (`04:11:43`) -> `2/4 pcie_reset` fail (`04:11:54`) -> **`3/4 power_cycle`** (`04:12:02..04:12:12`) | `10 s` step; verified `04:12:15` (`+3 s`) | `wlan_reg_on` `enabled/1 -> disabled/0 -> enabled/1`; cleared `3x brcmf_msgbuf_query_dcmd` + `2x chanspec failed (-5)` on `phy8` during teardown; `ping 3/3` (`0%`, `10.746/11.979/13.183 ms`); `phy9` clean at `+18 s` |
