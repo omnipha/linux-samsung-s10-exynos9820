@@ -150,6 +150,39 @@ from the previous pmOS initramfs (11 modules + WLAN firmware, XZ with CRC32,
 modules from this build, `depmod` run for this release). Whether the boot menu
 can be operated by key press on the S10 has not been tested.
 
+**One-shot boot entry verification on mb013 (measured 2026-12-24, #546):**
+`systemd-boot 262.2-0` on `Das U-Boot 8230.256` (`UEFI 2.110`) advertises
+`LoaderFeatures=0x3fffff` (bit 4, `ENTRY_ONESHOT=1`). Setting
+`LoaderEntryOneShot` (vendor GUID `4a67b082-0a4c-41cf-b6c7-440b29bb8c4f`,
+UTF-16LE, NV+BS+RT `0x7`) in `/boot/ubootefi.var` using
+`tools/s10-debian/lib/debian_s10_ubootefi.py` works for one-shot kernel tests
+without changing `loader.conf`:
+
+1. Back up `/boot/ubootefi.var` first (e.g., `make_dated_backup()`, creating
+   `/boot/ubootefi.var.bak-20261224T151320Z`, leaving `.orig` untouched).
+2. Parse with `parse_varfile()`, set `LoaderEntryOneShot` with `set_var()` and
+   `encode_utf16_str("<entry>.conf")`, serialize with `serialize_varfile()`, and
+   write atomically with `atomic_write_bytes()`.
+3. Reboot. `systemd-boot` selects the one-shot entry once and removes
+   `LoaderEntryOneShot` from `/boot/ubootefi.var` and EFI variables.
+
+Measured round-trip on `mb013` (boot `e2657863-9d76-4c82-98ec-0b6766bc7bbd`,
+`7.3.8-gc32285655943`):
+
+| Check | Result |
+| --- | --- |
+| Baseline `/boot/ubootefi.var` (`1232` B, `reserved=0`) | SHA256 `2b71389be080ed3469045bbd6b042633ad267c86dc77547bacdf9724bd2a751d` (`== .orig`, `== .bak-20261224T151320Z`) |
+| `parse_varfile()` -> `serialize_varfile()` round-trip | Byte-identical (`True`) |
+| In-memory arm `LoaderEntryOneShot=k7.3.8-gc32285655943.conf` | `1360` B, SHA256 `60295bdb5fa57444f30ccd5d0bc0d0650fc2896c851360b8e27c45190211b594`; `remove_var()` round-trip byte-identical to baseline |
+| After boot `efivarfs` `LoaderEntrySelected` | `k7.3.8-gc32285655943.conf` |
+| After boot `efivarfs` `LoaderEntryOneShot` | Absent (consumed) |
+| After boot `/boot/ubootefi.var` | Reverted to baseline SHA256 `2b71389be080ed3469045bbd6b042633ad267c86dc77547bacdf9724bd2a751d` (`LoaderEntryOneShot=None`) |
+| `loader.conf` `default` during test | Unchanged (`k7.3.8-g0860dabd419c.conf`) |
+
+This verifies one-shot selection and consumption on a bootable kernel. It does
+not by itself verify automatic watchdog recovery from a pre-`start_kernel` hang
+(the S3C2410 watchdog starts on driver probe).
+
 **CMA headroom for full-resolution raw camera capture:** the default
 `CONFIG_CMA_SIZE_MBYTES=60` leaves too little contiguous DMA memory for full-res
 V4L2 capture (4 `REQBUFS` buffers plus 1 CSIS scratch buffer require ~116.3 MiB

@@ -261,6 +261,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_CONSOLE_BUFADDR_OFFSET		8
 #define BRCMF_CONSOLE_BUFSIZE_OFFSET		12
 #define BRCMF_CONSOLE_WRITEIDX_OFFSET		16
+#define BRCMF_CONSOLE_MAX_BUFSIZE		(256 * 1024)
 
 #define BRCMF_DMA_D2H_SCRATCH_BUF_LEN		8
 #define BRCMF_DMA_D2H_RINGUPD_BUF_LEN		1024
@@ -353,6 +354,7 @@ struct brcmf_pciedev_info {
 	struct brcmf_chip *ci;
 	u32 coreid;
 	struct brcmf_pcie_shared_info shared;
+	spinlock_t console_lock;	/* protects shared.console state */
 	wait_queue_head_t mbdata_resp_wait;
 	bool mbdata_completed;
 	bool use_mailbox;
@@ -865,10 +867,13 @@ static void brcmf_pcie_bus_console_init(struct brcmf_pciedev_info *devinfo)
 {
 	struct brcmf_pcie_shared_info *shared;
 	struct brcmf_pcie_console *console;
+	unsigned long flags;
 	u32 addr;
 
 	shared = &devinfo->shared;
 	console = &shared->console;
+
+	spin_lock_irqsave(&devinfo->console_lock, flags);
 	addr = shared->tcm_base_address + BRCMF_SHARED_CONSOLE_ADDR_OFFSET;
 	console->base_addr = brcmf_pcie_read_tcm32(devinfo, addr);
 
@@ -876,6 +881,9 @@ static void brcmf_pcie_bus_console_init(struct brcmf_pciedev_info *devinfo)
 	console->buf_addr = brcmf_pcie_read_tcm32(devinfo, addr);
 	addr = console->base_addr + BRCMF_CONSOLE_BUFSIZE_OFFSET;
 	console->bufsize = brcmf_pcie_read_tcm32(devinfo, addr);
+	console->read_idx = 0;
+	console->log_idx = 0;
+	spin_unlock_irqrestore(&devinfo->console_lock, flags);
 
 	brcmf_dbg(FWCON, "Console: base %x, buf %x, size %d\n",
 		  console->base_addr, console->buf_addr, console->bufsize);
@@ -893,19 +901,38 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 	struct pci_dev *pdev = devinfo->pdev;
 	struct brcmf_bus *bus = dev_get_drvdata(&pdev->dev);
 	struct brcmf_pcie_console *console;
+	unsigned long flags;
 	u32 addr;
 	u8 ch;
 	u32 newidx;
+	u32 remaining;
 
 	if (!error && !BRCMF_FWCON_ON())
 		return;
 
 	console = &devinfo->shared.console;
-	if (!console->base_addr)
-		return;
+	spin_lock_irqsave(&devinfo->console_lock, flags);
+	if (!console->base_addr || !console->buf_addr || !console->bufsize ||
+	    console->bufsize > BRCMF_CONSOLE_MAX_BUFSIZE ||
+	    console->read_idx >= console->bufsize) {
+		if (error && console->base_addr)
+			__brcmf_err(bus, __func__,
+				    "console invalid meta: buf=0x%08x size=%u read_idx=%u\n",
+				    console->buf_addr, console->bufsize,
+				    console->read_idx);
+		goto out;
+	}
 	addr = console->base_addr + BRCMF_CONSOLE_WRITEIDX_OFFSET;
 	newidx = brcmf_pcie_read_tcm32(devinfo, addr);
-	while (newidx != console->read_idx) {
+	if (newidx >= console->bufsize) {
+		if (error)
+			__brcmf_err(bus, __func__,
+				    "console invalid write_idx=0x%08x (bufsize=%u)\n",
+				    newidx, console->bufsize);
+		goto out;
+	}
+	remaining = console->bufsize;
+	while (newidx != console->read_idx && remaining--) {
 		addr = console->buf_addr + console->read_idx;
 		ch = brcmf_pcie_read_tcm8(devinfo, addr);
 		console->read_idx++;
@@ -931,6 +958,8 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 			console->log_idx = 0;
 		}
 	}
+out:
+	spin_unlock_irqrestore(&devinfo->console_lock, flags);
 }
 
 
@@ -1610,6 +1639,81 @@ static int brcmf_pcie_reset(struct device *dev)
 	return err;
 }
 
+static void brcmf_pcie_dump_ctl_timeout(struct device *dev)
+{
+	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
+	struct brcmf_pciedev *buspub;
+	struct brcmf_pciedev_info *devinfo;
+	struct brcmf_pcie_ringbuf *h2d_ctl, *d2h_ctl;
+	u32 intmask = 0xffffffff, mbint = 0xffffffff, mbmask = 0xffffffff;
+	u32 dtoh_mb = 0;
+	u16 pci_cmd = 0xffff, lnkctl = 0xffff, lnksta = 0xffff;
+	u16 h2d_hw_rp = 0, h2d_hw_wp = 0, d2h_hw_rp = 0, d2h_hw_wp = 0;
+	bool link_ok, can_read_idx;
+
+	if (!bus_if || !bus_if->bus_priv.pcie)
+		return;
+
+	buspub = bus_if->bus_priv.pcie;
+	devinfo = buspub->devinfo;
+	if (!devinfo || !devinfo->pdev ||
+	    READ_ONCE(devinfo->state) != BRCMFMAC_PCIE_STATE_UP ||
+	    !devinfo->regs || !devinfo->tcm || !devinfo->reginfo)
+		return;
+
+	if (pci_read_config_word(devinfo->pdev, PCI_COMMAND, &pci_cmd))
+		pci_cmd = 0xffff;
+	if (pcie_capability_read_word(devinfo->pdev, PCI_EXP_LNKCTL, &lnkctl))
+		lnkctl = 0xffff;
+	if (pcie_capability_read_word(devinfo->pdev, PCI_EXP_LNKSTA, &lnksta))
+		lnksta = 0xffff;
+
+	link_ok = (pci_cmd != 0xffff);
+	if (link_ok) {
+		intmask = brcmf_pcie_read_reg32(devinfo,
+						devinfo->reginfo->intmask);
+		mbint = brcmf_pcie_read_reg32(devinfo,
+					      devinfo->reginfo->mailboxint);
+		mbmask = brcmf_pcie_read_reg32(devinfo,
+					       devinfo->reginfo->mailboxmask);
+		link_ok = (intmask != 0xffffffff);
+	}
+	if (link_ok && devinfo->shared.dtoh_mb_data_addr)
+		dtoh_mb = brcmf_pcie_read_tcm32(devinfo,
+						devinfo->shared.dtoh_mb_data_addr);
+
+	/* Read live DMA/TCM indices without mutating commonring pointers. */
+	can_read_idx = devinfo->read_ptr &&
+		       (devinfo->dma_idx_sz ? !!devinfo->idxbuf : link_ok);
+	h2d_ctl = devinfo->shared.commonrings[BRCMF_H2D_MSGRING_CONTROL_SUBMIT];
+	d2h_ctl = devinfo->shared.commonrings[BRCMF_D2H_MSGRING_CONTROL_COMPLETE];
+	if (can_read_idx && h2d_ctl) {
+		h2d_hw_rp = devinfo->read_ptr(devinfo, h2d_ctl->r_idx_addr);
+		h2d_hw_wp = devinfo->read_ptr(devinfo, h2d_ctl->w_idx_addr);
+	}
+	if (can_read_idx && d2h_ctl) {
+		d2h_hw_rp = devinfo->read_ptr(devinfo, d2h_ctl->r_idx_addr);
+		d2h_hw_wp = devinfo->read_ptr(devinfo, d2h_ctl->w_idx_addr);
+	}
+
+	__brcmf_err(bus_if, __func__,
+		    "pcie ctl timeout: state=%u use_mb=%u dma_idx=%u irq=%d in_irq=%u shared=0x%08x intmask=0x%08x mbint=0x%08x mbmask=0x%08x dtoh_mb=0x%08x h2d_idx(r=%u w=%u) d2h_idx(r=%u w=%u) pci_cmd=0x%04x lnkctl=0x%04x lnksta=0x%04x\n",
+		    (unsigned int)READ_ONCE(devinfo->state),
+		    devinfo->use_mailbox ? 1U : 0U,
+		    (unsigned int)devinfo->dma_idx_sz,
+		    devinfo->pdev->irq,
+		    READ_ONCE(devinfo->in_irq) ? 1U : 0U,
+		    devinfo->shared.flags, intmask, mbint, mbmask, dtoh_mb,
+		    h2d_hw_rp, h2d_hw_wp, d2h_hw_rp, d2h_hw_wp,
+		    pci_cmd, lnkctl, lnksta);
+
+	if (link_ok)
+		brcmf_pcie_bus_console_read(devinfo, true);
+	else
+		__brcmf_err(bus_if, __func__,
+			    "pcie ctl timeout: link down, skipping console read\n");
+}
+
 static const struct brcmf_bus_ops brcmf_pcie_bus_ops = {
 	.preinit = brcmf_pcie_preinit,
 	.txdata = brcmf_pcie_tx,
@@ -1623,6 +1727,7 @@ static const struct brcmf_bus_ops brcmf_pcie_bus_ops = {
 	.reset = brcmf_pcie_reset,
 	.debugfs_create = brcmf_pcie_debugfs_create,
 	.rx_mbdata = brcmf_pcie_rx_mbdata,
+	.dump_ctl_timeout = brcmf_pcie_dump_ctl_timeout,
 };
 
 
@@ -2513,6 +2618,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return ret;
 
 	devinfo->pdev = pdev;
+	spin_lock_init(&devinfo->console_lock);
 	pcie_bus_dev = NULL;
 	devinfo->ci = brcmf_chip_attach(devinfo, pdev->device,
 					&brcmf_pcie_buscore_ops);

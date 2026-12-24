@@ -280,6 +280,7 @@ struct brcmf_msgbuf {
 	u32 reqid;
 	wait_queue_head_t ioctl_resp_wait;
 	bool ctl_completed;
+	bool ctl_timeout_dumped;
 
 	struct brcmf_msgbuf_pktids *tx_pktids;
 	struct brcmf_msgbuf_pktids *rx_pktids;
@@ -528,8 +529,47 @@ static int brcmf_msgbuf_query_dcmd(struct brcmf_pub *drvr, int ifidx,
 	timeout = brcmf_msgbuf_ioctl_resp_wait(msgbuf);
 	if (!timeout) {
 		bphy_err(drvr, "Timeout on response for query command\n");
+		if (!msgbuf->ctl_timeout_dumped) {
+			struct brcmf_commonring *h2d_ctl =
+				msgbuf->commonrings[BRCMF_H2D_MSGRING_CONTROL_SUBMIT];
+			struct brcmf_commonring *d2h_ctl =
+				msgbuf->commonrings[BRCMF_D2H_MSGRING_CONTROL_COMPLETE];
+			u16 h2d_rp = 0, h2d_wp = 0, h2d_d = 0;
+			u16 d2h_rp = 0, d2h_wp = 0, d2h_d = 0;
+
+			msgbuf->ctl_timeout_dumped = true;
+
+			if (h2d_ctl) {
+				brcmf_commonring_lock(h2d_ctl);
+				h2d_rp = h2d_ctl->r_ptr;
+				h2d_wp = h2d_ctl->w_ptr;
+				h2d_d = h2d_ctl->depth;
+				brcmf_commonring_unlock(h2d_ctl);
+			}
+
+			if (d2h_ctl) {
+				/*
+				 * IRQ thread accesses d2h_ctl without its lock;
+				 * snapshot cached pointers without mutating it.
+				 */
+				d2h_rp = READ_ONCE(d2h_ctl->r_ptr);
+				d2h_wp = READ_ONCE(d2h_ctl->w_ptr);
+				d2h_d = READ_ONCE(d2h_ctl->depth);
+			}
+
+			/* Bypass net_ratelimit(): ctl_timeout_dumped is once per stall. */
+			wiphy_err(drvr->wiphy,
+				  "%s: dcmd timeout diag: ifidx=%d cmd=%u trans_id=%u h2d_ctl(r=%u w=%u d=%u) d2h_ctl(r=%u w=%u d=%u) ioctlresp=%u\n",
+				  __func__, ifidx, cmd, (u16)READ_ONCE(msgbuf->reqid),
+				  h2d_rp, h2d_wp, h2d_d,
+				  d2h_rp, d2h_wp, d2h_d,
+				  READ_ONCE(msgbuf->cur_ioctlrespbuf));
+			brcmf_bus_dump_ctl_timeout(drvr->bus_if);
+		}
 		return -EIO;
 	}
+
+	msgbuf->ctl_timeout_dumped = false;
 
 	skb = brcmf_msgbuf_get_pktid(msgbuf->drvr->bus_if->dev,
 				     msgbuf->rx_pktids,
