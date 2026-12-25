@@ -235,6 +235,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_SHARED_MAX_RXBUFPOST_OFFSET	34
 #define BRCMF_SHARED_RING_BASE_OFFSET		52
 #define BRCMF_SHARED_RX_DATAOFFSET_OFFSET	36
+#define BRCMF_SHARED_TRAP_ADDR_OFFSET		4
 #define BRCMF_SHARED_CONSOLE_ADDR_OFFSET	20
 #define BRCMF_SHARED_HTOD_MB_DATA_ADDR_OFFSET	40
 #define BRCMF_SHARED_DTOH_MB_DATA_ADDR_OFFSET	44
@@ -889,20 +890,79 @@ static void brcmf_pcie_bus_console_init(struct brcmf_pciedev_info *devinfo)
 		  console->base_addr, console->buf_addr, console->bufsize);
 }
 
+struct brcmf_pcie_trap_info {
+	u32 type;
+	u32 epc;
+	u32 cpsr;
+	u32 spsr;
+	u32 r0;
+	u32 r1;
+	u32 r2;
+	u32 r3;
+	u32 r4;
+	u32 r5;
+	u32 r6;
+	u32 r7;
+	u32 r8;
+	u32 r9;
+	u32 r10;
+	u32 r11;
+	u32 r12;
+	u32 r13;
+	u32 r14;
+	u32 pc;
+};
+
+static bool brcmf_pcie_tcm_addr_valid(struct brcmf_pciedev_info *devinfo,
+				      u32 addr, size_t len)
+{
+	resource_size_t bar1_size;
+
+	if (!devinfo->pdev || !devinfo->ci || !addr || !len)
+		return false;
+	if (devinfo->ci->ramsize < len)
+		return false;
+	if (addr < devinfo->ci->rambase ||
+	    addr - devinfo->ci->rambase > devinfo->ci->ramsize - len)
+		return false;
+	bar1_size = pci_resource_len(devinfo->pdev, 2);
+	if (bar1_size < len || addr > bar1_size - len)
+		return false;
+	return true;
+}
+
+static void brcmf_pcie_console_parse_trap_ptr(const u8 *line, u32 *trap_ptr)
+{
+	const char *p;
+	u32 val;
+
+	if (!trap_ptr)
+		return;
+	p = strstr((const char *)line, "trap_ptr:");
+	if (p && sscanf(p + 9, " %x", &val) == 1 && val)
+		*trap_ptr = val;
+}
+
 /**
- * brcmf_pcie_bus_console_read - reads firmware messages
+ * brcmf_pcie_bus_console_dump - reads firmware messages
  *
  * @devinfo: pointer to the device data structure
  * @error: specifies if error has occurred (prints messages unconditionally)
+ * @full_wrap: dump full circular buffer starting at write_idx
+ * @trap_ptr: optional output for the last "trap_ptr:" address seen in logs
  */
-static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
-					bool error)
+static void brcmf_pcie_bus_console_dump(struct brcmf_pciedev_info *devinfo,
+					bool error, bool full_wrap,
+					u32 *trap_ptr)
 {
 	struct pci_dev *pdev = devinfo->pdev;
 	struct brcmf_bus *bus = dev_get_drvdata(&pdev->dev);
 	struct brcmf_pcie_console *console;
+	resource_size_t bar1_size;
 	unsigned long flags;
+	bool wrap_dump;
 	u32 addr;
+	u32 idx;
 	u8 ch;
 	u32 newidx;
 	u32 remaining;
@@ -910,11 +970,16 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 	if (!error && !BRCMF_FWCON_ON())
 		return;
 
+	bar1_size = pci_resource_len(pdev, 2);
 	console = &devinfo->shared.console;
 	spin_lock_irqsave(&devinfo->console_lock, flags);
 	if (!console->base_addr || !console->buf_addr || !console->bufsize ||
 	    console->bufsize > BRCMF_CONSOLE_MAX_BUFSIZE ||
-	    console->read_idx >= console->bufsize) {
+	    console->read_idx >= console->bufsize ||
+	    bar1_size < BRCMF_CONSOLE_WRITEIDX_OFFSET + 4 ||
+	    console->base_addr > bar1_size - (BRCMF_CONSOLE_WRITEIDX_OFFSET + 4) ||
+	    bar1_size < console->bufsize ||
+	    console->buf_addr > bar1_size - console->bufsize) {
 		if (error && console->base_addr)
 			__brcmf_err(bus, __func__,
 				    "console invalid meta: buf=0x%08x size=%u read_idx=%u\n",
@@ -931,14 +996,29 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 				    newidx, console->bufsize);
 		goto out;
 	}
+
+	wrap_dump = full_wrap || (error && !console->read_idx);
+	if (wrap_dump) {
+		console->log_idx = 0;
+		idx = newidx;
+		console->read_idx = newidx;
+		__brcmf_err(bus, __func__,
+			    "console wrap dump: buf=0x%08x size=%u write_idx=%u\n",
+			    console->buf_addr, console->bufsize, newidx);
+	} else {
+		idx = console->read_idx;
+	}
+
 	remaining = console->bufsize;
-	while (newidx != console->read_idx && remaining--) {
-		addr = console->buf_addr + console->read_idx;
+	while ((wrap_dump || newidx != idx) && remaining--) {
+		addr = console->buf_addr + idx;
 		ch = brcmf_pcie_read_tcm8(devinfo, addr);
-		console->read_idx++;
-		if (console->read_idx == console->bufsize)
-			console->read_idx = 0;
-		if (ch == '\r')
+		idx++;
+		if (idx == console->bufsize)
+			idx = 0;
+		if (!wrap_dump)
+			console->read_idx = idx;
+		if (ch == '\r' || ch == '\0')
 			continue;
 		console->log_str[console->log_idx] = ch;
 		console->log_idx++;
@@ -950,16 +1030,128 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 		}
 		if (ch == '\n') {
 			console->log_str[console->log_idx] = 0;
-			if (error)
+			if (error) {
 				__brcmf_err(bus, __func__, "CONSOLE: %s",
 					    console->log_str);
-			else
+				brcmf_pcie_console_parse_trap_ptr(console->log_str,
+								  trap_ptr);
+			} else {
 				pr_debug("CONSOLE: %s", console->log_str);
+			}
 			console->log_idx = 0;
 		}
 	}
+	if (error && console->log_idx) {
+		console->log_str[console->log_idx] = 0;
+		__brcmf_err(bus, __func__, "CONSOLE: %s\n", console->log_str);
+		brcmf_pcie_console_parse_trap_ptr(console->log_str, trap_ptr);
+		console->log_idx = 0;
+	}
 out:
 	spin_unlock_irqrestore(&devinfo->console_lock, flags);
+}
+
+/**
+ * brcmf_pcie_bus_console_read - reads firmware messages
+ *
+ * @devinfo: pointer to the device data structure
+ * @error: specifies if error has occurred (prints messages unconditionally)
+ */
+static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
+					bool error)
+{
+	brcmf_pcie_bus_console_dump(devinfo, error, false, NULL);
+}
+
+static void brcmf_pcie_dump_trap_info(struct brcmf_pciedev_info *devinfo,
+				      u32 trap_addr, const char *src)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(&devinfo->pdev->dev);
+	struct brcmf_pcie_trap_info tr;
+
+	if (!trap_addr || (trap_addr & 3) ||
+	    !brcmf_pcie_tcm_addr_valid(devinfo, trap_addr, sizeof(tr))) {
+		__brcmf_err(bus, __func__,
+			    "trap(%s) invalid addr=0x%08x\n", src, trap_addr);
+		return;
+	}
+
+	tr.type = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+					offsetof(struct brcmf_pcie_trap_info, type));
+	tr.epc = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				       offsetof(struct brcmf_pcie_trap_info, epc));
+	tr.cpsr = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+					offsetof(struct brcmf_pcie_trap_info, cpsr));
+	tr.spsr = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+					offsetof(struct brcmf_pcie_trap_info, spsr));
+	tr.r0 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r0));
+	tr.r1 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r1));
+	tr.r2 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r2));
+	tr.r3 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r3));
+	tr.r4 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r4));
+	tr.r5 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r5));
+	tr.r6 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r6));
+	tr.r7 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r7));
+	tr.r8 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r8));
+	tr.r9 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, r9));
+	tr.r10 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				       offsetof(struct brcmf_pcie_trap_info, r10));
+	tr.r11 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				       offsetof(struct brcmf_pcie_trap_info, r11));
+	tr.r12 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				       offsetof(struct brcmf_pcie_trap_info, r12));
+	tr.r13 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				       offsetof(struct brcmf_pcie_trap_info, r13));
+	tr.r14 = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				       offsetof(struct brcmf_pcie_trap_info, r14));
+	tr.pc = brcmf_pcie_read_tcm32(devinfo, trap_addr +
+				      offsetof(struct brcmf_pcie_trap_info, pc));
+
+	__brcmf_err(bus, __func__,
+		    "trap(%s) addr=0x%08x type=0x%x epc=0x%08x cpsr=0x%08x spsr=0x%08x sp=0x%08x lr=0x%08x pc=0x%08x\n",
+		    src, trap_addr, tr.type, tr.epc, tr.cpsr, tr.spsr,
+		    tr.r13, tr.r14, tr.pc);
+	__brcmf_err(bus, __func__,
+		    "trap(%s) r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x\n",
+		    src, tr.r0, tr.r1, tr.r2, tr.r3,
+		    tr.r4, tr.r5, tr.r6, tr.r7);
+	__brcmf_err(bus, __func__,
+		    "trap(%s) r8=0x%08x r9=0x%08x r10=0x%08x r11=0x%08x r12=0x%08x\n",
+		    src, tr.r8, tr.r9, tr.r10, tr.r11, tr.r12);
+}
+
+static void brcmf_pcie_dump_trap(struct brcmf_pciedev_info *devinfo,
+				 u32 console_trap_ptr)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(&devinfo->pdev->dev);
+	u32 tcm_base = devinfo->shared.tcm_base_address;
+	u32 shared_trap_ptr = 0;
+
+	if (tcm_base && tcm_base <= U32_MAX - BRCMF_SHARED_TRAP_ADDR_OFFSET) {
+		u32 addr = tcm_base + BRCMF_SHARED_TRAP_ADDR_OFFSET;
+
+		if (brcmf_pcie_tcm_addr_valid(devinfo, addr, sizeof(u32)))
+			shared_trap_ptr = brcmf_pcie_read_tcm32(devinfo, addr);
+	}
+
+	__brcmf_err(bus, __func__,
+		    "pcie trap ptrs: shared=0x%08x console=0x%08x\n",
+		    shared_trap_ptr, console_trap_ptr);
+
+	if (console_trap_ptr)
+		brcmf_pcie_dump_trap_info(devinfo, console_trap_ptr, "console");
+	if (shared_trap_ptr && shared_trap_ptr != console_trap_ptr)
+		brcmf_pcie_dump_trap_info(devinfo, shared_trap_ptr, "shared");
 }
 
 
@@ -1707,11 +1899,16 @@ static void brcmf_pcie_dump_ctl_timeout(struct device *dev)
 		    h2d_hw_rp, h2d_hw_wp, d2h_hw_rp, d2h_hw_wp,
 		    pci_cmd, lnkctl, lnksta);
 
-	if (link_ok)
-		brcmf_pcie_bus_console_read(devinfo, true);
-	else
+	if (link_ok) {
+		u32 console_trap_ptr = 0;
+
+		brcmf_pcie_bus_console_dump(devinfo, true, true,
+					    &console_trap_ptr);
+		brcmf_pcie_dump_trap(devinfo, console_trap_ptr);
+	} else {
 		__brcmf_err(bus_if, __func__,
 			    "pcie ctl timeout: link down, skipping console read\n");
+	}
 }
 
 static const struct brcmf_bus_ops brcmf_pcie_bus_ops = {
