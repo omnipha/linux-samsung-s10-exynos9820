@@ -51,6 +51,10 @@ class Modem:
         self.cfun = 1
         self.pwr_seq = 0
         self.attach_sent = False
+        self.sim_dirty = False
+        self.sim_recheck_at = None
+        self._sim_recheck_left = 0
+        self._last_sim_present = None
         self.telephony = TelephonyPolicy(self._state_dir(), log)
         self.sms = None
         self.ims_link = ImsLink()
@@ -204,6 +208,14 @@ class Modem:
         key = (main, sub)
         if key == (0x05, 0x01) and pl:
             self.pin = pl[0]
+            if self.pin == 0x80:
+                self.attach_sent = False
+                self.sim_recheck_at = None
+                self._sim_recheck_left = 0
+        elif main == 0x05 and typ != 2 and sub not in (0x08, 0x09):
+            # Any unsolicited SEC notification (05/07, 05/0c, 05/10, ...) may indicate SIM change.
+            self.sim_dirty = True
+            self._sim_recheck_left = max(getattr(self, '_sim_recheck_left', 0), 3)
         elif key == (0x08, 0x05) and len(pl) >= 3:
             self.reg[pl[1]] = pl
         elif key == (0x08, 0x03) and pl:
@@ -403,7 +415,10 @@ class Modem:
 
     def refresh_dynamic(self):
         pl = self.request(0x05, 0x01)
-        if pl: self.pin = pl[0]
+        if pl:
+            self.pin = pl[0]
+            if self.pin == 0x80:
+                self.attach_sent = False
         for dom in (2, 3):
             pl = self.request(0x08, 0x05, 2, bytes([0xff, dom]))
             if pl: self.reg[dom] = pl
@@ -413,6 +428,49 @@ class Modem:
             self.telephony.consider(self)
         if not self.attach_sent and self.sim_present and self.imsi_ready():
             self.attach_sent = self.send_attach_profile()
+
+    def check_sim_change(self, at=None, force_emit=False, now=None):
+        """Refresh SIM state on SEC events and emit +S10SIM URC on presence change."""
+        if now is None:
+            now = time.monotonic()
+        if getattr(self, 'sim_recheck_at', None) is not None and now >= self.sim_recheck_at:
+            self.sim_recheck_at = None
+            self.sim_dirty = True
+        if getattr(self, 'sim_dirty', False):
+            self.sim_dirty = False
+            pl = self.request(0x05, 0x01)
+            if pl:
+                self.pin = pl[0]
+                if self.pin == 0x80:
+                    self.attach_sent = False
+            left = getattr(self, '_sim_recheck_left', 0)
+            if not self.sim_present and left > 0:
+                self._sim_recheck_left = left - 1
+                self.sim_recheck_at = now + 0.5
+            elif self.sim_present and self.pin == 0 and not self.imsi_ready() and left > 0:
+                self._sim_recheck_left = left - 1
+                self.sim_recheck_at = now + 0.5
+            else:
+                self._sim_recheck_left = 0
+                self.sim_recheck_at = None
+        present = self.sim_present
+        if present and not self.attach_sent and self.imsi_ready():
+            self.attach_sent = self.send_attach_profile()
+        # Defer absent->ready emission while unlocked SIM is still populating IMSI within retry budget.
+        if present and self.pin == 0 and getattr(self, 'sim_recheck_at', None) is not None and not force_emit:
+            return False
+        last = getattr(self, '_last_sim_present', None)
+        changed = last is not None and present != last
+        initial_ready = last is None and present
+        if force_emit:
+            should_emit = present or (self.pin == 0x80)
+        else:
+            should_emit = changed or initial_ready
+        self._last_sim_present = present
+        if should_emit and at is not None:
+            at.emit_sim_state(present)
+            return True
+        return False
 
     # ---- SIM PIN (IPC 05.01.03; format from IpcTxSetPinStatus, UNTESTED against a real PIN) ----
     def pin_attempts(self):
@@ -560,6 +618,14 @@ class AT:
 
     def lines(self, ls):
         self.out(''.join('\r\n' + l for l in ls) + '\r\n\r\nOK\r\n')
+
+    def emit_sim_state(self, present):
+        val = 1 if present else 0
+        log('AT> +S10SIM: %d' % val)
+        try:
+            self.out('\r\n+S10SIM: %d\r\n' % val)
+        except OSError:
+            pass
 
     def feed(self, data):
         for ch in data:
@@ -863,6 +929,9 @@ def _active_loop_deadlines(m, last_refresh, refresh_interval=REFRESH_INTERVAL):
     applied_at = getattr(telephony, 'applied_at', None)
     if applied_at is not None:
         deadlines.append(applied_at + 90.0)
+    sim_recheck_at = getattr(m, 'sim_recheck_at', None)
+    if sim_recheck_at is not None:
+        deadlines.append(sim_recheck_at)
     return deadlines
 
 
@@ -900,11 +969,13 @@ def main():
     m.refresh_static(wait_rssi=0.0)
     log('imei ok' if m.imei else 'imei missing', 'ver', m.version, 'pin', m.pin, 'plmn', m.plmn())
     at = AT(m)
+    m.check_sim_change(at, force_emit=True)
     ctl = ctl_open()
     _sd_notify_ready()
     last = time.monotonic()
     while True:
         m.pump()
+        m.check_sim_change(at)
         m.telephony.consider(m)
         m.voice.flush(at)
         if m.sms is not None:
@@ -933,6 +1004,7 @@ def main():
         if now - last >= REFRESH_INTERVAL:
             last = now
             m.refresh_dynamic()
+            m.check_sim_change(at, now=now)
         if at.master not in r:
             continue
         try:

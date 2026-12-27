@@ -12,6 +12,8 @@
 #include "mm-iface-modem.h"
 #include "mm-iface-modem-firmware.h"
 #include "mm-base-modem-at.h"
+#include "mm-port-serial-at.h"
+#include "mm-log-object.h"
 #if defined(__has_include)
 #if __has_include("mm-bind.h")
 #include "mm-bind.h"
@@ -167,13 +169,18 @@ static void s10_bearer_class_init(S10BearerClass *klass) {
     k->disconnect_3gpp = disconnect_start; k->disconnect_3gpp_finish = disconnect_finish;
 }
 
-typedef struct { MMBroadbandModem parent; } S10Modem;
+typedef struct {
+    MMBroadbandModem parent;
+    GRegex *sim_urc_regex;
+    gboolean sim_event_pending;
+} S10Modem;
 typedef struct { MMBroadbandModemClass parent; } S10ModemClass;
 static void modem_iface_init(MMIfaceModemInterface *iface);
 static void iface_modem_firmware_init(MMIfaceModemFirmwareInterface *iface);
 G_DEFINE_TYPE_EXTENDED(S10Modem, s10_modem, MM_TYPE_BROADBAND_MODEM, 0,
                       G_IMPLEMENT_INTERFACE(MM_TYPE_IFACE_MODEM, modem_iface_init)
                       G_IMPLEMENT_INTERFACE(MM_TYPE_IFACE_MODEM_FIRMWARE, iface_modem_firmware_init))
+#define S10_MODEM(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), s10_modem_get_type(), S10Modem))
 static void bearer_created(GObject *source, GAsyncResult *res, GTask *task) {
     GError *error = NULL;
     MMBaseBearer *b = mm_broadband_bearer_new_finish(res, &error);
@@ -195,9 +202,91 @@ static void create_bearer(MMIfaceModem *self, MMBearerProperties *properties,
 static MMBaseBearer *create_bearer_finish(MMIfaceModem *self, GAsyncResult *res, GError **error) {
     return g_task_propagate_pointer(G_TASK(res), error);
 }
+static void
+s10_sim_unsolicited_handler(MMPortSerialAt *port,
+                            GMatchInfo *match_info,
+                            S10Modem *self)
+{
+    g_autofree gchar *str = g_match_info_fetch(match_info, 1);
+    gboolean sim_present;
+
+    if (!str || (*str != '0' && *str != '1') || str[1] != '\0')
+        return;
+    sim_present = (*str == '1');
+
+    if (self->sim_event_pending)
+        return;
+
+    if (!sim_present) {
+        MmGdbusModem *skeleton = NULL;
+        g_object_get(self, MM_IFACE_MODEM_DBUS_SKELETON, &skeleton, NULL);
+        if (skeleton) {
+            MMModemState state = mm_gdbus_modem_get_state(skeleton);
+            MMModemStateFailedReason reason = mm_gdbus_modem_get_state_failed_reason(skeleton);
+            g_object_unref(skeleton);
+            if (state == MM_MODEM_STATE_FAILED &&
+                reason == MM_MODEM_STATE_FAILED_REASON_SIM_MISSING) {
+                mm_obj_dbg(self, "+S10SIM: 0 ignored (already sim-missing)");
+                return;
+            }
+        }
+    }
+
+    mm_obj_msg(self, "+S10SIM: %d -> reprobing modem for SIM change", sim_present ? 1 : 0);
+    self->sim_event_pending = TRUE;
+    mm_iface_modem_process_sim_event(MM_IFACE_MODEM(self));
+}
+
+static gboolean
+modem_setup_sim_hot_swap_finish(MMIfaceModem *self, GAsyncResult *res, GError **error)
+{
+    return g_task_propagate_boolean(G_TASK(res), error);
+}
+
+static void
+modem_setup_sim_hot_swap(MMIfaceModem *self, GAsyncReadyCallback callback, gpointer user_data)
+{
+    GTask *task = g_task_new(self, NULL, callback, user_data);
+    GError *error = NULL;
+    MMPortSerialAt *primary = mm_base_modem_peek_port_primary(MM_BASE_MODEM(self));
+
+    if (!primary) {
+        g_task_return_new_error(task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
+                                "No primary AT port for SIM hot swap");
+        g_object_unref(task);
+        return;
+    }
+
+    mm_port_serial_at_add_unsolicited_msg_handler(
+        primary,
+        S10_MODEM(self)->sim_urc_regex,
+        (MMPortSerialAtUnsolicitedMsgFn)s10_sim_unsolicited_handler,
+        self,
+        NULL);
+
+    if (!mm_broadband_modem_sim_hot_swap_ports_context_init(MM_BROADBAND_MODEM(self), &error)) {
+        mm_obj_warn(self, "failed to initialize SIM hot swap ports context: %s", error->message);
+        g_task_return_error(task, error);
+        g_object_unref(task);
+        return;
+    }
+
+    g_task_return_boolean(task, TRUE);
+    g_object_unref(task);
+}
+
+static void
+modem_cleanup_sim_hot_swap(MMIfaceModem *self)
+{
+    mm_broadband_modem_sim_hot_swap_ports_context_reset(MM_BROADBAND_MODEM(self));
+}
+
 static void modem_iface_init(MMIfaceModemInterface *iface) {
     iface->create_bearer = create_bearer;
     iface->create_bearer_finish = create_bearer_finish;
+    iface->setup_sim_hot_swap = modem_setup_sim_hot_swap;
+    iface->setup_sim_hot_swap_finish = modem_setup_sim_hot_swap_finish;
+    iface->cleanup_sim_hot_swap = modem_cleanup_sim_hot_swap;
 }
 static MMFirmwareUpdateSettings *
 firmware_load_update_settings_finish(MMIfaceModemFirmware *self,
@@ -242,8 +331,18 @@ static void iface_modem_firmware_init(MMIfaceModemFirmwareInterface *iface) {
     iface->load_update_settings = firmware_load_update_settings;
     iface->load_update_settings_finish = firmware_load_update_settings_finish;
 }
-static void s10_modem_init(S10Modem *self) {}
-static void s10_modem_class_init(S10ModemClass *klass) {}
+static void s10_modem_init(S10Modem *self) {
+    self->sim_urc_regex = g_regex_new("\\r\\n\\+S10SIM:\\s*([0-1])\\r\\n",
+                                      G_REGEX_RAW | G_REGEX_OPTIMIZE, 0, NULL);
+    g_assert(self->sim_urc_regex);
+}
+static void s10_modem_finalize(GObject *object) {
+    g_clear_pointer(&S10_MODEM(object)->sim_urc_regex, g_regex_unref);
+    G_OBJECT_CLASS(s10_modem_parent_class)->finalize(object);
+}
+static void s10_modem_class_init(S10ModemClass *klass) {
+    G_OBJECT_CLASS(klass)->finalize = s10_modem_finalize;
+}
 
 #define MM_TYPE_PLUGIN_S10 mm_plugin_s10_get_type()
 MM_DEFINE_PLUGIN(S10, s10, S10)
@@ -272,7 +371,8 @@ static MMBaseModem *create_modem(MMPlugin *self, const gchar *uid, const gchar *
                          MM_BASE_MODEM_PLUGIN, mm_plugin_get_name(self),
                          MM_BASE_MODEM_VENDOR_ID, vendor, MM_BASE_MODEM_PRODUCT_ID, product,
                          MM_BASE_MODEM_DATA_NET_SUPPORTED, TRUE,
-                         MM_BASE_MODEM_DATA_TTY_SUPPORTED, FALSE, NULL);
+                         MM_BASE_MODEM_DATA_TTY_SUPPORTED, FALSE,
+                         MM_IFACE_MODEM_SIM_HOT_SWAP_SUPPORTED, TRUE, NULL);
 }
 MM_PLUGIN_NAMED_CREATOR_SCOPE MMPlugin *mm_plugin_create_s10(void) {
     static const char *subsystems[] = {"tty", "net", NULL};

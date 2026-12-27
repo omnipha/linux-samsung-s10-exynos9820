@@ -379,5 +379,79 @@ class Tests(unittest.TestCase):
         self.assertIn(192.0, deadlines)
         self.assertAlmostEqual(loop_timeout(4, 106.0, 100.0, extra_deadlines=deadlines[1:]), 1.001, places=4)
 
+        self.m.sim_recheck_at = 104.5
+        deadlines = active_deadlines(self.m, 100.0)
+        self.assertIn(104.5, deadlines)
+        self.assertAlmostEqual(loop_timeout(4, 104.0, 100.0, extra_deadlines=deadlines[1:]), 0.501, places=4)
+
+    def test_sim_hot_insert_and_eject_state_machine(self):
+        self.m.pin = None
+        self.m.attach_sent = False
+        self.m.sim_dirty = False
+        self.m.sim_recheck_at = None
+        self.m._sim_recheck_left = 0
+        self.m._last_sim_present = None
+        self.m.imsi_ready = Mock(return_value=False)
+        self.m.send_attach_profile = Mock(return_value=True)
+        self.at.emit_sim_state = Mock()
+
+        # Cold boot with unknown pin=None emits nothing.
+        self.assertFalse(self.m.check_sim_change(self.at, force_emit=True, now=10.0))
+        self.at.emit_sim_state.assert_not_called()
+
+        # 0x05/07 arrives, transitions None -> 0x80 (absent -> absent): emits nothing.
+        self.m.on_ipc(0x05, 0x07, 3, 0, 0, b'\x01')
+        self.assertTrue(self.m.sim_dirty)
+        self.m.request = Mock(return_value=b'\x80')
+        self.assertFalse(self.m.check_sim_change(self.at, now=11.0))
+        self.assertEqual(self.m.pin, 0x80)
+        self.assertIsNotNone(self.m.sim_recheck_at)
+        self.at.emit_sim_state.assert_not_called()
+
+        # Delayed SIM ready: 0x05/0c triggers recheck, pin=0, IMSI first False then True.
+        self.m.on_ipc(0x05, 0x0c, 3, 0, 0, b'\x01')
+        self.m.request = Mock(return_value=b'\x00')
+        self.assertFalse(self.m.check_sim_change(self.at, now=15.0))
+        self.at.emit_sim_state.assert_not_called()
+        self.assertAlmostEqual(self.m.sim_recheck_at, 15.5)
+
+        self.m.imsi_ready.return_value = True
+        self.assertTrue(self.m.check_sim_change(self.at, now=15.5))
+        self.at.emit_sim_state.assert_called_once_with(True)
+        self.assertTrue(self.m.attach_sent)
+        self.assertIsNone(self.m.sim_recheck_at)
+
+        # Hot-eject (pin=0x80) resets attach_sent and emits False.
+        self.at.emit_sim_state.reset_mock()
+        self.m.on_ipc(0x05, 0x01, 3, 0, 0, b'\x80')
+        self.assertFalse(self.m.attach_sent)
+        self.assertTrue(self.m.check_sim_change(self.at, now=20.0))
+        self.at.emit_sim_state.assert_called_once_with(False)
+
+        # Hot-insert with PIN lock (pin=0x01, IMSI not ready yet) emits True immediately.
+        self.at.emit_sim_state.reset_mock()
+        self.m.imsi_ready.return_value = False
+        self.m.on_ipc(0x05, 0x01, 3, 0, 0, b'\x01')
+        self.assertTrue(self.m.check_sim_change(self.at, now=25.0))
+        self.at.emit_sim_state.assert_called_once_with(True)
+
+        # PIN unlock (pin 0x01 -> 0x00) keeps sim_present=True -> emits nothing.
+        self.at.emit_sim_state.reset_mock()
+        self.m.imsi_ready.return_value = True
+        self.m.on_ipc(0x05, 0x01, 3, 0, 0, b'\x00')
+        self.assertFalse(self.m.check_sim_change(self.at, now=30.0))
+        self.at.emit_sim_state.assert_not_called()
+
+        # Startup force_emit=True with SIM present emits True; with 0x80 emits False.
+        self.at.emit_sim_state.reset_mock()
+        self.m._last_sim_present = None
+        self.assertTrue(self.m.check_sim_change(self.at, force_emit=True, now=35.0))
+        self.at.emit_sim_state.assert_called_once_with(True)
+        self.at.emit_sim_state.reset_mock()
+        self.m.pin = 0x80
+        self.m._last_sim_present = None
+        self.assertTrue(self.m.check_sim_change(self.at, force_emit=True, now=36.0))
+        self.at.emit_sim_state.assert_called_once_with(False)
+
 
 unittest.main()
