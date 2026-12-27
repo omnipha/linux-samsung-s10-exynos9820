@@ -140,17 +140,21 @@ static int ensure_maps(void)
 	return (shm && pmu && mbox && spare) ? 0 : -ENOMEM;
 }
 
-static ssize_t cp_io_write(void __iomem *base, size_t limit,
+static ssize_t cp_io_write(void __iomem **basep, size_t limit,
 			   const char __user *ubuf, size_t len, loff_t *pos)
 {
 	u8 sbuf[128] __aligned(8);
 	u8 *buf = sbuf;
 	size_t chunk_max = sizeof(sbuf);
 	size_t done = 0;
+	void __iomem *base;
 	int ret = ensure_maps();
 
 	if (ret)
 		return ret;
+	base = *basep;
+	if (!base)
+		return -ENODEV;
 	if (*pos < 0)
 		return -EINVAL;
 	if (*pos >= limit)
@@ -181,17 +185,21 @@ static ssize_t cp_io_write(void __iomem *base, size_t limit,
 	return done;
 }
 
-static ssize_t cp_io_read(void __iomem *base, size_t limit,
+static ssize_t cp_io_read(void __iomem **basep, size_t limit,
 			  char __user *ubuf, size_t len, loff_t *pos)
 {
 	u8 sbuf[128] __aligned(8);
 	u8 *buf = sbuf;
 	size_t chunk_max = sizeof(sbuf);
 	size_t done = 0;
+	void __iomem *base;
 	int ret = ensure_maps();
 
 	if (ret)
 		return ret;
+	base = *basep;
+	if (!base)
+		return -ENODEV;
 	if (*pos < 0)
 		return -EINVAL;
 	if (*pos >= limit)
@@ -225,25 +233,25 @@ static ssize_t cp_io_read(void __iomem *base, size_t limit,
 static ssize_t shm_write(struct file *f, const char __user *ubuf, size_t len,
 			 loff_t *pos)
 {
-	return cp_io_write(shm, SHM_SIZE, ubuf, len, pos);
+	return cp_io_write(&shm, SHM_SIZE, ubuf, len, pos);
 }
 
 static ssize_t shm_read(struct file *f, char __user *ubuf, size_t len,
 			loff_t *pos)
 {
-	return cp_io_read(shm, SHM_SIZE, ubuf, len, pos);
+	return cp_io_read(&shm, SHM_SIZE, ubuf, len, pos);
 }
 
 static ssize_t spare_write(struct file *f, const char __user *ubuf, size_t len,
 			 loff_t *pos)
 {
-	return cp_io_write(spare, SPARE_SIZE, ubuf, len, pos);
+	return cp_io_write(&spare, SPARE_SIZE, ubuf, len, pos);
 }
 
 static ssize_t spare_read(struct file *f, char __user *ubuf, size_t len,
 			loff_t *pos)
 {
-	return cp_io_read(spare, SPARE_SIZE, ubuf, len, pos);
+	return cp_io_read(&spare, SPARE_SIZE, ubuf, len, pos);
 }
 
 static ssize_t mbox_read(struct file *f, char __user *ubuf, size_t len, loff_t *pos)
@@ -900,6 +908,9 @@ static void __exit s10cp_exit(void)
 		iounmap(mbox);
 	if (cfg)
 		iounmap(cfg);
+	if (spare)
+		iounmap(spare);
+	shm = pmu = mbox = cfg = spare = NULL;
 }
 
 module_init(s10cp_init);

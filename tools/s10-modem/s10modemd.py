@@ -48,6 +48,7 @@ class Modem:
         self.pdp = {}            # cid -> dict(state=..., ip=..., dns=[...], gw=..., mask=..., mtu=...)
         self.ps_attached = False
         self.trace = []
+        self.trace_seq = 0
         self.cfun = 1
         self.pwr_seq = 0
         self.attach_sent = False
@@ -197,6 +198,7 @@ class Modem:
         if (main, sub) == (4, 1) and typ in (2, 3) and len(pl) >= 3 and pl[0] == 2:
             # Diagnostic enum only, never message reference, PDU or destination.
             log('SMS final type=%d result=%d' % (typ, int.from_bytes(pl[1:3], 'little')))
+        self.trace_seq = getattr(self, 'trace_seq', 0) + 1
         self.trace.append((main, sub, typ, ack, b'' if main in (2, 4, 5, 10) else bytes(pl[:24])))
         del self.trace[:-200]
         if getattr(self, 'sms', None) is not None:
@@ -269,14 +271,42 @@ class Modem:
         elif key != (0x0b, 0x0d) and typ != 2:
             log('IPC noti %02x/%02x t%d %s' % (main, sub, typ, pl[:24].hex(' ')))
 
-    def request(self, main, sub, typ=2, payload=b'', timeout=2.0):
+    def _trace_since(self, seq0):
+        """Return traced frames recorded after monotonic trace_seq seq0."""
+        delta = getattr(self, 'trace_seq', 0) - seq0
+        if delta <= 0:
+            return []
+        return self.trace[-min(delta, len(self.trace)):]
+
+    @staticmethod
+    def _resp_matches(main, sub, m, s, pl):
+        if (m, s) == (main, sub):
+            return True
+        if m == 0x80:
+            return len(pl) < 2 or (pl[0], pl[1]) == (main, sub)
+        return False
+
+    @staticmethod
+    def _gen_res_ok(pl):
+        return len(pl) >= 5 and pl[3] == 0x00 and pl[4] == 0x80
+
+    def request(self, main, sub, typ=2, payload=b'', timeout=2.0, raw=False):
         seq = self.ipc.tx(main, sub, typ, payload)
+        self.resp.pop(seq, None)
         t = time.time()
         while time.time() - t < timeout:
             self.pump()
             if seq in self.resp:
-                m, s, pl = self.resp.pop(seq)
-                return None if m == 0x80 else pl
+                m, s, pl = self.resp[seq]
+                if not self._resp_matches(main, sub, m, s, pl):
+                    self.resp.pop(seq, None)
+                    continue
+                self.resp.pop(seq, None)
+                if raw:
+                    return (m, s, pl)
+                if m == 0x80:
+                    return b'' if self._gen_res_ok(pl) else None
+                return pl
             self.wait_evt(0.02)
         return None
 
@@ -737,10 +767,24 @@ class AT:
                 return self.err()
             if c.startswith('+S10IPC='):   # debug: AT+S10IPC=main,sub,type[,hexpayload] -> raw IPC response
                 a = c[8:].split(',')
-                n0 = len(m.trace)
-                pl = m.request(int(a[0], 16), int(a[1], 16), int(a[2], 16), bytes.fromhex(a[3]) if len(a) > 3 else b'')
-                extra = ['  frame %02x/%02x t%d ack%d %s' % (f[0], f[1], f[2], f[3], f[4].hex(' ')) for f in m.trace[n0:]]
-                return self.lines(['+S10IPC: ' + (pl.hex(' ') if pl is not None else 'error')] + extra)
+                if len(a) < 3:
+                    return self.err(4)
+                n0 = getattr(m, 'trace_seq', len(m.trace))
+                res = m.request(int(a[0], 16), int(a[1], 16), int(a[2], 16),
+                                bytes.fromhex(a[3]) if len(a) > 3 and a[3] else b'',
+                                raw=True)
+                if res is None:
+                    head = '+S10IPC: error'
+                else:
+                    rm, rs, pl = res
+                    if rm == 0x80:
+                        ok = m._gen_res_ok(pl) if hasattr(m, '_gen_res_ok') else (len(pl) >= 5 and pl[3:5] == b'\x00\x80')
+                        head = '+S10IPC: %s (80/%02x %s)' % ('ok' if ok else 'error', rs, pl.hex(' '))
+                    else:
+                        head = '+S10IPC: ' + pl.hex(' ')
+                frames = m._trace_since(n0) if hasattr(m, '_trace_since') else m.trace[n0:]
+                extra = ['  frame %02x/%02x t%d ack%d %s' % (f[0], f[1], f[2], f[3], f[4].hex(' ')) for f in frames]
+                return self.lines([head] + extra)
             if c in ('H', 'H0'): return self.ok()
             if c == '+WS46?': return self.lines(['+WS46: 25'])
             if c.startswith('+CMEE='):
