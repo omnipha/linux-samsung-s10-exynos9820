@@ -1780,6 +1780,7 @@
 
 	hsi2c20: i2c@108e0000 {
 		clock-frequency = <400000>;
+		samsung,reset-before-trans;
 		status = "okay";
 
 		sec_nfc: nfc@27 {

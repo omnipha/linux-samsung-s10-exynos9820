@@ -292,21 +292,23 @@ static int max30102_buffer_postenable(struct iio_dev *indio_dev)
 	int ret;
 	u8 reg;
 
+	mutex_lock(&data->lock);
+
 	if (data->chip_id == max86915) {
 		ret = max86915_program_slots(data, *indio_dev->active_scan_mask);
 		if (ret)
-			return ret;
+			goto out_unlock;
 
 		ret = max86915_clear_fifo(data);
 		if (ret)
-			return ret;
+			goto out_unlock;
 
 		max30102_set_led_boost(data, true);
 		ret = max30102_set_powermode(data, MAX86915_REG_MODE_CONFIG_FLEX,
 					     true);
 		if (ret)
 			max30102_set_led_boost(data, false);
-		return ret;
+		goto out_unlock;
 	}
 
 	switch (*indio_dev->active_scan_mask) {
@@ -320,22 +322,27 @@ static int max30102_buffer_postenable(struct iio_dev *indio_dev)
 					 MAX30102_REG_MODE_CONTROL_SLOT_MASK,
 					 MAX30102_MODE_CONTROL_LED_SLOTS(2, 1));
 		if (ret)
-			return ret;
+			goto out_unlock;
 
 		ret = regmap_update_bits(data->regmap,
 					 MAX30102_REG_MODE_CONTROL_SLOT43,
 					 MAX30102_REG_MODE_CONTROL_SLOT_MASK,
 					 MAX30102_MODE_CONTROL_LED_SLOTS(0, 3));
 		if (ret)
-			return ret;
+			goto out_unlock;
 
 		reg = MAX30102_REG_MODE_CONFIG_MODE_MULTI;
 		break;
 	default:
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 
-	return max30102_set_powermode(data, reg, true);
+	ret = max30102_set_powermode(data, reg, true);
+
+out_unlock:
+	mutex_unlock(&data->lock);
+	return ret;
 }
 
 static int max30102_buffer_predisable(struct iio_dev *indio_dev)
@@ -343,9 +350,14 @@ static int max30102_buffer_predisable(struct iio_dev *indio_dev)
 	struct max30102_data *data = iio_priv(indio_dev);
 	int ret;
 
+	mutex_lock(&data->lock);
 	ret = max30102_set_powermode(data, MAX30102_REG_MODE_CONFIG_MODE_NONE,
 				     false);
 	max30102_set_led_boost(data, false);
+	mutex_unlock(&data->lock);
+
+	/* Ensure any running IRQ finishes before IIO frees active_scan_mask */
+	synchronize_irq(data->client->irq);
 	return ret;
 }
 
@@ -445,11 +457,16 @@ static irqreturn_t max30102_interrupt_handler(int irq, void *private)
 {
 	struct iio_dev *indio_dev = private;
 	struct max30102_data *data = iio_priv(indio_dev);
-	unsigned int measurements = bitmap_weight(indio_dev->active_scan_mask,
-						  iio_get_masklength(indio_dev));
+	const unsigned long *active_scan_mask;
+	unsigned int measurements;
 	int ret, cnt = 0, budget = 64;
 
 	mutex_lock(&data->lock);
+
+	active_scan_mask = READ_ONCE(indio_dev->active_scan_mask);
+	measurements = active_scan_mask ?
+		bitmap_weight(active_scan_mask,
+			      iio_get_masklength(indio_dev)) : 0;
 
 	if (!measurements) {
 		unsigned int val;
