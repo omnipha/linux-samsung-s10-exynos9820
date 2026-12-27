@@ -17,9 +17,9 @@
 
 | | Area | State | Open |
 |---|---|---|---|
-| 🟡 | Cellular registration | Modem boots, detects SIM presence changes & reprobes `ModemManager` without restart (`3.48 s` on `s10modemd` restart; physical tray swap pending), deadline-bounded idle loop ([9ce40dea](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/9ce40dea8ab35), [modemd-idle-518.md](modemd-idle-518.md), [sim-hot-insert-552.md](sim-hot-insert-552.md)) | [SIM hot-insert (#552)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/552), [SIM call & SMS (#419)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/419) |
-| ⚪ | Voice calls & SMS | Dialer stack unit-tested; no SIM inserted on test unit ([status-details.md](status-details.md)) | [SIM call & SMS (#419)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/419) |
-| ⚪ | Mobile data | Data setup unit-tested; stops at missing SIM ([status-details.md](status-details.md)) | [SIM mobile data (#429)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/429) |
+| 🟡 | Cellular registration | Modem boots, recovers from cold-boot `pin=None` race (`+S10SIM: 1` -> `2.97 s` `ModemManager` reprobe) & reprobes on `s10modemd` restart (`3.48 s`; physical tray swap pending), deadline-bounded idle loop ([9ce40dea](https://github.com/omnipha/linux-samsung-s10-exynos9820/commit/9ce40dea8ab35), [modemd-idle-518.md](modemd-idle-518.md), [sim-hot-insert-552.md](sim-hot-insert-552.md), [mobile-data-429.md](mobile-data-429.md)) | [SIM hot-insert (#552)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/552), [SIM call & SMS (#419)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/419) |
+| ⚪ | Voice calls & SMS | Dialer stack unit-tested; inserted SIM rejected on network (`MM #2`) ([status-details.md](status-details.md)) | [SIM call & SMS (#419)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/419) |
+| 🔴 | Mobile data | SIM unlocked & IMSI read; over-the-air attach blocked on network `MM Reject #2` (`IMSI unknown in HLR`) / `GMM #7` (`registration: denied`), needs provisioned SIM ([mobile-data-429.md](mobile-data-429.md), [status-details.md](status-details.md)) | [SIM mobile data (#429)](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/429) |
 
 ## 📷 Camera
 
