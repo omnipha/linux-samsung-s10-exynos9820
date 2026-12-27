@@ -54,6 +54,8 @@ class Modem:
         self.sim_dirty = False
         self.sim_recheck_at = None
         self._sim_recheck_left = 0
+        self._sim_init_deadline = None
+        self._sim_init_done = False
         self._last_sim_present = None
         self.telephony = TelephonyPolicy(self._state_dir(), log)
         self.sms = None
@@ -429,22 +431,43 @@ class Modem:
         if not self.attach_sent and self.sim_present and self.imsi_ready():
             self.attach_sent = self.send_attach_profile()
 
+    SIM_INIT_WINDOW = 24.0
+    SIM_INIT_POLL_INTERVAL = 3.0
+
     def check_sim_change(self, at=None, force_emit=False, now=None):
-        """Refresh SIM state on SEC events and emit +S10SIM URC on presence change."""
+        """Refresh SIM state on SEC events and initial pin=None, emitting +S10SIM on presence change."""
         if now is None:
             now = time.monotonic()
         if getattr(self, 'sim_recheck_at', None) is not None and now >= self.sim_recheck_at:
             self.sim_recheck_at = None
             self.sim_dirty = True
+        if self.pin is None and not getattr(self, '_sim_init_done', False):
+            if getattr(self, '_sim_init_deadline', None) is None:
+                self._sim_init_deadline = now + self.SIM_INIT_WINDOW
+                if self.sim_recheck_at is None:
+                    self.sim_recheck_at = min(now + self.SIM_INIT_POLL_INTERVAL, self._sim_init_deadline)
         if getattr(self, 'sim_dirty', False):
             self.sim_dirty = False
+            prev_pin = self.pin
             pl = self.request(0x05, 0x01)
             if pl:
                 self.pin = pl[0]
                 if self.pin == 0x80:
                     self.attach_sent = False
             left = getattr(self, '_sim_recheck_left', 0)
-            if not self.sim_present and left > 0:
+            if prev_pin is None and self.pin == 0 and not self.imsi_ready():
+                left = max(left, 3)
+            if self.pin is not None:
+                self._sim_init_deadline = None
+                self._sim_init_done = True
+            if self.pin is None and getattr(self, '_sim_init_deadline', None) is not None:
+                if now < self._sim_init_deadline:
+                    self.sim_recheck_at = min(now + self.SIM_INIT_POLL_INTERVAL, self._sim_init_deadline)
+                else:
+                    self._sim_init_deadline = None
+                    self._sim_init_done = True
+                    self.sim_recheck_at = None
+            elif not self.sim_present and left > 0:
                 self._sim_recheck_left = left - 1
                 self.sim_recheck_at = now + 0.5
             elif self.sim_present and self.pin == 0 and not self.imsi_ready() and left > 0:
@@ -453,6 +476,9 @@ class Modem:
             else:
                 self._sim_recheck_left = 0
                 self.sim_recheck_at = None
+        if self.pin is not None:
+            self._sim_init_deadline = None
+            self._sim_init_done = True
         present = self.sim_present
         if present and not self.attach_sent and self.imsi_ready():
             self.attach_sent = self.send_attach_profile()

@@ -453,5 +453,65 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.m.check_sim_change(self.at, force_emit=True, now=36.0))
         self.at.emit_sim_state.assert_called_once_with(False)
 
+    def test_sim_appears_after_initial_pin_none(self):
+        """SIM appears after initial pin None via bounded timer without SEC notifications."""
+        self.m.pin = None
+        self.m.attach_sent = False
+        self.m.sim_dirty = False
+        self.m.sim_recheck_at = None
+        self.m._sim_recheck_left = 0
+        self.m._sim_init_deadline = None
+        self.m._sim_init_done = False
+        self.m._last_sim_present = None
+        self.m.imsi_ready = Mock(return_value=False)
+        self.m.send_attach_profile = Mock(return_value=True)
+        self.m.request = Mock(return_value=None)
+        self.at.emit_sim_state = Mock()
+
+        # Startup with pin=None arms bounded timer poll without emitting.
+        self.assertFalse(self.m.check_sim_change(self.at, force_emit=True, now=10.0))
+        self.assertAlmostEqual(self.m.sim_recheck_at, 13.0)
+        self.assertAlmostEqual(self.m._sim_init_deadline, 34.0)
+        self.at.emit_sim_state.assert_not_called()
+
+        # First bounded timer poll still gets None -> schedules next poll, no tight loop.
+        self.assertFalse(self.m.check_sim_change(self.at, now=13.0))
+        self.m.request.assert_called_once_with(0x05, 0x01)
+        self.assertAlmostEqual(self.m.sim_recheck_at, 16.0)
+        self.at.emit_sim_state.assert_not_called()
+
+        # Second timer poll resolves pin=0 and IMSI ready -> emits +S10SIM: 1 and stops timer.
+        self.m.request.reset_mock()
+        self.m.request.return_value = b'\x00\x00'
+        self.m.imsi_ready.return_value = True
+        self.assertTrue(self.m.check_sim_change(self.at, now=16.0))
+        self.m.request.assert_called_once_with(0x05, 0x01)
+        self.at.emit_sim_state.assert_called_once_with(True)
+        self.assertTrue(self.m.attach_sent)
+        self.assertIsNone(self.m.sim_recheck_at)
+        self.assertIsNone(self.m._sim_init_deadline)
+        self.assertTrue(self.m._sim_init_done)
+
+        # If pin stays None past the bounded deadline, timer stops permanently.
+        self.m.pin = None
+        self.m.sim_dirty = False
+        self.m.sim_recheck_at = None
+        self.m._sim_init_deadline = None
+        self.m._sim_init_done = False
+        self.m._last_sim_present = None
+        self.m.request = Mock(return_value=None)
+        self.at.emit_sim_state.reset_mock()
+        self.assertFalse(self.m.check_sim_change(self.at, force_emit=True, now=100.0))
+        self.assertAlmostEqual(self.m._sim_init_deadline, 124.0)
+        for t in (103.0, 106.0, 109.0, 112.0, 115.0, 118.0, 121.0):
+            self.assertFalse(self.m.check_sim_change(self.at, now=t))
+            self.assertIsNotNone(self.m.sim_recheck_at)
+        self.assertFalse(self.m.check_sim_change(self.at, now=124.0))
+        self.assertIsNone(self.m.sim_recheck_at)
+        self.assertIsNone(self.m._sim_init_deadline)
+        self.assertTrue(self.m._sim_init_done)
+        self.assertEqual(self.m.request.call_count, 8)
+        self.at.emit_sim_state.assert_not_called()
+
 
 unittest.main()
