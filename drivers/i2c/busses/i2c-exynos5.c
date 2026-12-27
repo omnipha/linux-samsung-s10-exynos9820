@@ -874,6 +874,9 @@ static int exynos5_i2c_xfer_msg(struct exynos5_i2c *i2c,
 		ret = exynos5_i2c_wait_bus_idle(i2c);
 
 	if (ret < 0) {
+		if (ret == -ETIMEDOUT &&
+		    (readl(i2c->regs + HSI2C_TRANS_STATUS) & HSI2C_MASTER_BUSY))
+			exynos5_i2c_bus_recover(i2c);
 		exynos5_i2c_reset(i2c);
 		if (ret == -ETIMEDOUT)
 			dev_warn(i2c->dev, "%s timeout\n",
