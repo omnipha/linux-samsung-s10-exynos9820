@@ -281,9 +281,39 @@ modem_cleanup_sim_hot_swap(MMIfaceModem *self)
     mm_broadband_modem_sim_hot_swap_ports_context_reset(MM_BROADBAND_MODEM(self));
 }
 
+static gboolean
+modem_power_cmd_finish(MMIfaceModem *self, GAsyncResult *res, GError **error)
+{
+    return !!mm_base_modem_at_command_finish(MM_BASE_MODEM(self), res, error);
+}
+
+static void
+modem_power_set(MMIfaceModem *self, const gchar *cmd,
+                GAsyncReadyCallback callback, gpointer user_data)
+{
+    mm_base_modem_at_command(MM_BASE_MODEM(self), cmd, 5, FALSE, callback, user_data);
+}
+
+static void
+modem_power_up(MMIfaceModem *self, GAsyncReadyCallback callback, gpointer user_data)
+{
+    modem_power_set(self, "+CFUN=1", callback, user_data);
+}
+
+static void
+modem_power_down(MMIfaceModem *self, GAsyncReadyCallback callback, gpointer user_data)
+{
+    /* +CFUN=4 disables CP RF circuits (IPC 01.07.01 01 00) while keeping SIM access active. */
+    modem_power_set(self, "+CFUN=4", callback, user_data);
+}
+
 static void modem_iface_init(MMIfaceModemInterface *iface) {
     iface->create_bearer = create_bearer;
     iface->create_bearer_finish = create_bearer_finish;
+    iface->modem_power_up = modem_power_up;
+    iface->modem_power_up_finish = modem_power_cmd_finish;
+    iface->modem_power_down = modem_power_down;
+    iface->modem_power_down_finish = modem_power_cmd_finish;
     iface->setup_sim_hot_swap = modem_setup_sim_hot_swap;
     iface->setup_sim_hot_swap_finish = modem_setup_sim_hot_swap_finish;
     iface->cleanup_sim_hot_swap = modem_cleanup_sim_hot_swap;

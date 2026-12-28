@@ -321,9 +321,53 @@ class Tests(unittest.TestCase):
         self.m.wait_evt.assert_not_called()
 
         self.m.pump.reset_mock()
+        self.m.ipc.tx.reset_mock()
         self.assertTrue(self.m.set_radio(1, wait=0.0))
         self.m.pump.assert_not_called()
+        self.m.ipc.tx.assert_not_called()
         self.assertEqual(self.m.cfun, 1)
+
+        # Transitioning to radio-off (4) emits 01.07.01 01 00; repeating 4 skips redundant wait/IPC.
+        def pump_off():
+            self.m.on_ipc(0x01, 0x07, 3, 0, 0, b'\x01')
+        self.m.pump = Mock(side_effect=pump_off)
+        self.assertTrue(self.m.set_radio(4, wait=1.0))
+        self.m.ipc.tx.assert_called_once_with(0x01, 0x07, 1, b'\x01\x00')
+        self.assertEqual(self.m.cfun, 4)
+        self.assertEqual(self.m.pwr_state, 0x01)
+
+        self.m.ipc.tx.reset_mock()
+        self.m.pump.reset_mock()
+        self.assertTrue(self.m.set_radio(4, wait=1.0))
+        self.m.ipc.tx.assert_not_called()
+        self.m.pump.assert_not_called()
+        self.m.wait_evt.assert_not_called()
+
+    def test_cfun_and_crsm_unsupported_at_handlers(self):
+        self.m.telephony = None
+        self.m.pwr_seq = 0
+        self.m.pwr_state = 0x02
+        self.m.cfun = 1
+        self.m.wait_evt = Mock()
+        self.m.pump = Mock(side_effect=lambda: self.m.on_ipc(0x01, 0x07, 3, 0, 0, b'\x01'))
+        self.at.ok = Mock()
+
+        self.at.handle('AT+CFUN=4,0')
+        self.at.ok.assert_called_once()
+        self.assertEqual(self.m.cfun, 4)
+
+        self.at.handle('AT+CFUN?')
+        self.at.lines.assert_called_once_with(['+CFUN: 4'])
+
+        for bad in ('AT+CFUN=9', 'AT+CFUN=bad'):
+            self.at.err.reset_mock()
+            self.at.handle(bad)
+            self.at.err.assert_called_once_with(4)
+
+        for sim_cmd in ('AT+CRSM=176,12258,0,0,10', 'AT+ICCID', 'AT+ICCID?', 'AT+CCID'):
+            self.at.err.reset_mock()
+            self.at.handle(sim_cmd)
+            self.at.err.assert_called_once_with(4)
 
     def test_refresh_static_does_not_block_for_rssi_when_wait_rssi_zero(self):
         self.m.asu = 99
