@@ -142,12 +142,21 @@ unprovisioned SIM inserted, Wi-Fi connected throughout, zero manual
 
 ---
 
-## 6. Not Measured (Blocked on Provisioned SIM)
+## 6. Signal, Operator Selection, EMM Reject & Attach Fixes + Bare-CP Isolation (`#429`, `measured` on `mb007`, `7.3.8-gc24e4da98945`)
 
-- **Bearer activation, IP assignment, cellular download, and `ping` over
-  `rmnet0` are NOT measured** because the inserted physical SIM is not
-  provisioned on the operator network (network-side **3GPP MM Reject `#2`
-  `IMSI unknown in HLR`** and **GMM Reject `#7` `GPRS services not allowed`**;
-  only the owner can provision an active SIM so registration reaches
-  `State >= 8`).
-- Audio output (`@DEFAULT_AUDIO_SINK@` remained `[MUTED]`).
+- **Userspace fixes ([`s10modemd.py`](../../tools/s10-modem/s10modemd.py), [`test-daemon.py`](../../tools/s10-modem/test-daemon.py)):**
+  - Added LTE RSRP/RSRQ/RSSNR and GSM RSSI caching from `07/06` alongside `07/01` bar notifications and implemented `AT+CESQ=?` / `AT+CESQ` / `AT+CSQ`.
+  - Fixed `08/02` PLMN selection to send the 8-byte `S5000AP` layout for `AT+COPS=0/1/?` (`COPS_ACT_TO_IPC` LTE `0x21`) and added startup `sync_plmn_auto()` so stale manual PLMN state is reset to `AUTO (0x02)` when NV state differs.
+  - Wired `08/05` `dom=1` EMM state/cause and `dom=3` `fail_cause` rejects into `+CREG`/`+CGREG`/`+CEREG` status `3` (`denied`), and wired bounded `AT+CGDCONT=1` to `0d/14` LTE attach profile (`make -C tools/s10-modem check`: **`87/87 OK`**).
+  - Live `mmcli -m 0` after cold boot on `7.3.8-gc24e4da98945`: `state: enabled`, `power state: on`, `registration: denied`, `packet service state: detached`, `rmnet0` `DOWN`.
+- **Bare-CP SIPC & SIM isolation (`measured` on `mb007` with `s10modemd`, `ModemManager`, and `s10-modem-autoconnect` stopped):**
+  - SIM/IMEI sanity (`05/0f`, `05/05`, `0a/02`, `0a/03`, `05/09`): active USIM AID present, `EF_IMSI` matches `0a/02` (`15` digits, matching `[REDACTED]` MCC/MNC), valid Luhn `IMEI` + `SV=01`, and `05/09` USIM AKA APDU path responds cleanly.
+  - Over-the-air NAS behavior driven directly over raw `/dev/s10modem-evt` + `rfsd`: domestic non-EHPLMN GSM networks return `MM Reject #11` (`PLMN not allowed`), EHPLMN GSM returns `MM Reject #2` (`IMSI unknown in HLR`) and `GMM Reject #7` (`GPRS services not allowed`), LTE Band 20 returns `EMM Reject #15` (`No suitable cells in tracking area`), and LTE Band 1 toggles `st=7 <-> st=1` (`cause=0`, `0d/19 = 00 0a 00 00`).
+  - Reproduces identically across tested `08/0a` RAT masks (`0x0b`, `0x08`, `0x01`, `0x02`), `08/08` service domains (`CS+PS` and `PS-only`), `0a/2d` `DeviceCapa`, `0d/1d` `MobileDataSetting`, `0d/14` LTE attach profile (`f[0x85]=2`), and `0d/03` `PsAttach`.
+
+---
+
+## 7. Not Measured (Blocked on Over-The-Air NAS Rejection)
+
+- **Registration (`State >= 8`), bearer activation, IP assignment, cellular download, and `ping` over `rmnet0` are NOT measured:** per operator test the physical SIM works in another phone, while on `mb007` bare `S5000AP` over-the-air NAS registration is still rejected (`MM #2` / `GMM #7` on GSM, `EMM #15` on LTE Band 20, `st=7 <-> st=1 cause=0` on LTE Band 1). Untested low-level candidates if deeper CP-firmware tracing is pursued next include `ISSR2` `sys_rev`/`dev_type` in `drivers/misc/s10-cp-boot.c` (currently `0`) and remaining `/efs`/`/cpefs` vs `rfs-root` NV parity.
+- Audio output (`@DEFAULT_AUDIO_SINK@`).
