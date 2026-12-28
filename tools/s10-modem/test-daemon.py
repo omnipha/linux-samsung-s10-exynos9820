@@ -513,5 +513,79 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.m.request.call_count, 8)
         self.at.emit_sim_state.assert_not_called()
 
+    def test_request_matches_main_sub_and_gen_phone_res(self):
+        """request() matches (main, sub) and distinguishes 0x8000 GEN_PHONE_RES OK vs error."""
+        m = Modem.__new__(Modem)
+        m.resp, m.trace, m.trace_seq = {}, [], 0
+        m.reg = {2: None, 3: None}
+        m.sms = None
+        m.telephony = None
+        m.wait_evt = Mock()
+
+        # Stale/mismatched response with same ack=7 is ignored until matching (0x08, 0x05) arrives.
+        m.ipc = Mock()
+        m.ipc.tx.return_value = 7
+        events = [
+            (0x05, 0x01, 2, 0, 7, b'\x00\x00'),
+            (0x08, 0x05, 2, 0, 7, b'\x21\x03\x02'),
+        ]
+        m.pump = Mock(side_effect=lambda: m.on_ipc(*events.pop(0)) if events else None)
+        self.assertEqual(m.request(0x08, 0x05, 2, timeout=1.0), b'\x21\x03\x02')
+
+        # 0x80/0x01 with 0x8000 returns b'' (non-None) on default request and raw tuple when raw=True.
+        m.ipc.tx.return_value = 8
+        m.pump = Mock(side_effect=lambda: m.on_ipc(0x80, 0x01, 2, 0, 8, b'\x08\x0a\x03\x00\x80'))
+        self.assertEqual(m.request(0x08, 0x0a, 3, b'\x0b', timeout=1.0), b'')
+        m.ipc.tx.return_value = 9
+        m.pump = Mock(side_effect=lambda: m.on_ipc(0x80, 0x01, 2, 0, 9, b'\x08\x0a\x03\x00\x80'))
+        self.assertEqual(m.request(0x08, 0x0a, 3, b'\x0b', timeout=1.0, raw=True),
+                         (0x80, 0x01, b'\x08\x0a\x03\x00\x80'))
+
+        # 0x80/0x01 with error 0x8001 returns None by default and raw tuple when raw=True.
+        m.ipc.tx.return_value = 10
+        m.pump = Mock(side_effect=lambda: m.on_ipc(0x80, 0x01, 2, 0, 10, b'\x08\x0a\x03\x01\x80'))
+        self.assertIsNone(m.request(0x08, 0x0a, 3, b'\x04', timeout=1.0))
+        m.ipc.tx.return_value = 11
+        m.pump = Mock(side_effect=lambda: m.on_ipc(0x80, 0x01, 2, 0, 11, b'\x08\x0a\x03\x01\x80'))
+        self.assertEqual(m.request(0x08, 0x0a, 3, b'\x04', timeout=1.0, raw=True),
+                         (0x80, 0x01, b'\x08\x0a\x03\x01\x80'))
+
+    def test_s10ipc_trace_slice_and_gen_phone_res_when_ring_full(self):
+        """AT+S10IPC= reports 0x8000 vs 0x8001 and new trace frames even when len(trace)==200."""
+        m = Modem.__new__(Modem)
+        m.resp, m.trace, m.trace_seq = {}, [], 0
+        m.reg = {2: None, 3: None}
+        m.sms = None
+        m.telephony = None
+        m.wait_evt = Mock()
+        m.ipc = Mock()
+        m.voice = Mock()
+        m.voice.handle.return_value = False
+        for i in range(205):
+            m.on_ipc(0x08, 0x05, 3, 0, i & 0xff, b'\x21\x03\x01')
+        self.assertEqual(len(m.trace), 200)
+        self.assertEqual(m.trace_seq, 205)
+
+        at = AT.__new__(AT)
+        at.m, at.pdp, at.cmee = m, {}, 0
+        at.lines, at.err = Mock(), Mock()
+
+        m.ipc.tx.return_value = 12
+        m.pump = Mock(side_effect=lambda: m.on_ipc(0x80, 0x01, 2, 0, 12, b'\x08\x0a\x03\x00\x80'))
+        at.handle('AT+S10IPC=08,0a,03,0b')
+        at.lines.assert_called_once_with([
+            '+S10IPC: ok (80/01 08 0a 03 00 80)',
+            '  frame 80/01 t2 ack12 08 0a 03 00 80',
+        ])
+
+        at.lines.reset_mock()
+        m.ipc.tx.return_value = 13
+        m.pump = Mock(side_effect=lambda: m.on_ipc(0x80, 0x01, 2, 0, 13, b'\x08\x0a\x03\x01\x80'))
+        at.handle('AT+S10IPC=08,0a,03,04')
+        at.lines.assert_called_once_with([
+            '+S10IPC: error (80/01 08 0a 03 01 80)',
+            '  frame 80/01 t2 ack13 08 0a 03 01 80',
+        ])
+
 
 unittest.main()
