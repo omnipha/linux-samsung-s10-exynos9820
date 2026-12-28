@@ -1031,7 +1031,7 @@ def _sd_notify_ready():
 
 def main():
     m = Modem()
-    log('s10modemd start')
+    log('s10modemd start', 'evt ok' if m.evt is not None else 'evt missing (polling fallback)')
     if m._flag_exists('NO_RADIO_ON'):
         log('NO_RADIO_ON present: not sending radio power on')   # test: leave the CP radio state alone
     else:
