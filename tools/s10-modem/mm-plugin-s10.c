@@ -203,11 +203,31 @@ static MMBaseBearer *create_bearer_finish(MMIfaceModem *self, GAsyncResult *res,
     return g_task_propagate_pointer(G_TASK(res), error);
 }
 static void
+s10_sim_swap_check_ready(MMIfaceModem *iface,
+                         GAsyncResult *res,
+                         gpointer user_data)
+{
+    S10Modem *self = S10_MODEM(iface);
+    g_autoptr(GError) error = NULL;
+
+    if (!mm_iface_modem_check_for_sim_swap_finish(iface, res, &error))
+        mm_obj_warn(self, "SIM swap check failed: %s", error->message);
+    else
+        mm_obj_dbg(self, "SIM swap check completed");
+
+    self->sim_event_pending = FALSE;
+}
+
+static void
 s10_sim_unsolicited_handler(MMPortSerialAt *port,
                             GMatchInfo *match_info,
                             S10Modem *self)
 {
     g_autofree gchar *str = g_match_info_fetch(match_info, 1);
+    g_autoptr(MMBaseSim) sim = NULL;
+    MmGdbusModem *skeleton = NULL;
+    MMModemState state = MM_MODEM_STATE_UNKNOWN;
+    MMModemStateFailedReason reason = MM_MODEM_STATE_FAILED_REASON_NONE;
     gboolean sim_present;
 
     if (!str || (*str != '0' && *str != '1') || str[1] != '\0')
@@ -217,22 +237,39 @@ s10_sim_unsolicited_handler(MMPortSerialAt *port,
     if (self->sim_event_pending)
         return;
 
-    if (!sim_present) {
-        MmGdbusModem *skeleton = NULL;
-        g_object_get(self, MM_IFACE_MODEM_DBUS_SKELETON, &skeleton, NULL);
-        if (skeleton) {
-            MMModemState state = mm_gdbus_modem_get_state(skeleton);
-            MMModemStateFailedReason reason = mm_gdbus_modem_get_state_failed_reason(skeleton);
-            g_object_unref(skeleton);
-            if (state == MM_MODEM_STATE_FAILED &&
-                reason == MM_MODEM_STATE_FAILED_REASON_SIM_MISSING) {
-                mm_obj_dbg(self, "+S10SIM: 0 ignored (already sim-missing)");
-                return;
-            }
-        }
+    g_object_get(self,
+                 MM_IFACE_MODEM_SIM, &sim,
+                 MM_IFACE_MODEM_DBUS_SKELETON, &skeleton,
+                 NULL);
+    if (skeleton) {
+        state = mm_gdbus_modem_get_state(skeleton);
+        reason = mm_gdbus_modem_get_state_failed_reason(skeleton);
+        g_object_unref(skeleton);
     }
 
-    mm_obj_msg(self, "+S10SIM: %d -> reprobing modem for SIM change", sim_present ? 1 : 0);
+    if (!sim_present) {
+        if (!sim &&
+            state == MM_MODEM_STATE_FAILED &&
+            reason == MM_MODEM_STATE_FAILED_REASON_SIM_MISSING) {
+            mm_obj_dbg(self, "+S10SIM: 0 ignored (already sim-missing)");
+            return;
+        }
+        mm_obj_msg(self, "+S10SIM: 0 -> SIM removed, reprobing modem");
+        self->sim_event_pending = TRUE;
+        mm_iface_modem_process_sim_event(MM_IFACE_MODEM(self));
+        return;
+    }
+
+    if (sim) {
+        mm_obj_msg(self, "+S10SIM: 1 -> checking SIM swap without full reprobe");
+        self->sim_event_pending = TRUE;
+        mm_iface_modem_check_for_sim_swap(MM_IFACE_MODEM(self),
+                                          (GAsyncReadyCallback)s10_sim_swap_check_ready,
+                                          NULL);
+        return;
+    }
+
+    mm_obj_msg(self, "+S10SIM: 1 -> SIM inserted, reprobing modem");
     self->sim_event_pending = TRUE;
     mm_iface_modem_process_sim_event(MM_IFACE_MODEM(self));
 }

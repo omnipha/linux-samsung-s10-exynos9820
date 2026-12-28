@@ -506,6 +506,7 @@ class Tests(unittest.TestCase):
         self.m._sim_recheck_left = 0
         self.m._last_sim_present = None
         self.m.imsi_ready = Mock(return_value=False)
+        self.m.sim_ef_ready = Mock(return_value=True)
         self.m.send_attach_profile = Mock(return_value=True)
         self.at.emit_sim_state = Mock()
 
@@ -578,6 +579,7 @@ class Tests(unittest.TestCase):
         self.m._sim_init_done = False
         self.m._last_sim_present = None
         self.m.imsi_ready = Mock(return_value=False)
+        self.m.sim_ef_ready = Mock(return_value=True)
         self.m.send_attach_profile = Mock(return_value=True)
         self.m.request = Mock(return_value=None)
         self.at.emit_sim_state = Mock()
@@ -626,6 +628,141 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.m._sim_init_done)
         self.assertEqual(self.m.request.call_count, 8)
         self.at.emit_sim_state.assert_not_called()
+
+    def test_absent_to_present_transition_rereads_aid_and_ef_before_emit(self):
+        """Absent (0x80) -> present (0x00) drops stale AID, re-reads 05/0f + 05/05 EF_ICCID, then emits +S10SIM: 1."""
+        old_aid = bytes.fromhex('a0000000871002ffffffff01')
+        new_aid = bytes.fromhex('a0000000871002ff49ff0589')
+        apps_pl = bytes([1, 0, len(new_aid)]) + new_aid.ljust(16, b'\x00') + bytes(6)
+        iccid_raw = bytes.fromhex('98001122334455667788')
+        imsi_raw = b'1' * 15 + b'\x00'
+
+        self.m.pin = 0x80
+        self.m.sim_aid = old_aid
+        self.m._sim_efs_ready = False
+        self.m._sim_needs_readiness = False
+        self.m.attach_sent = False
+        self.m.sim_dirty = False
+        self.m.sim_recheck_at = None
+        self.m._sim_recheck_left = 0
+        self.m._sim_init_deadline = None
+        self.m._sim_init_done = True
+        self.m._last_sim_present = False
+        self.m.send_attach_profile = Mock(return_value=False)
+        self.at.emit_sim_state = Mock()
+
+        # SEC 05/0c arrives on SIM insertion; pin=0x00 and IMSI ready, but 05/05 EF_ICCID first returns SW=6981.
+        self.m.on_ipc(0x05, 0x0c, 3, 0, 0, b'\x01')
+        calls = []
+
+        def req_initializing(main, sub, typ=2, payload=b''):
+            calls.append((main, sub, payload))
+            if (main, sub) == (0x05, 0x01):
+                return b'\x00'
+            if (main, sub) == (0x0a, 0x02):
+                return imsi_raw
+            if (main, sub) == (0x05, 0x0f):
+                return apps_pl
+            if (main, sub) == (0x05, 0x05):
+                return bytes([0x69, 0x81, 0])
+            return None
+
+        self.m.request = Mock(side_effect=req_initializing)
+        self.assertFalse(self.m.check_sim_change(self.at, now=10.0))
+        self.at.emit_sim_state.assert_not_called()
+        self.assertIsNotNone(self.m.sim_recheck_at)
+        self.assertEqual(self.m.sim_aid, new_aid)
+        self.assertFalse(self.m._sim_efs_ready)
+        rsim_reqs = [p for m, s, p in calls if (m, s) == (0x05, 0x05)]
+        self.assertEqual(len(rsim_reqs), 1)
+        self.assertEqual(rsim_reqs[0][3:3 + len(new_aid)], new_aid)
+        self.assertEqual(struct.unpack_from('<H', rsim_reqs[0], 19)[0], 0x2FE2)
+
+        # Retry at +0.5 s: AID-aware 05/05 EF_ICCID succeeds with SW=9000 -> +S10SIM: 1 emitted once.
+        calls.clear()
+
+        def req_ready(main, sub, typ=2, payload=b''):
+            calls.append((main, sub, payload))
+            if (main, sub) == (0x05, 0x01):
+                return b'\x00'
+            if (main, sub) == (0x0a, 0x02):
+                return imsi_raw
+            if (main, sub) == (0x05, 0x05):
+                return bytes([0x90, 0x00, len(iccid_raw)]) + iccid_raw
+            return None
+
+        self.m.request = Mock(side_effect=req_ready)
+        self.assertTrue(self.m.check_sim_change(self.at, now=10.5))
+        self.at.emit_sim_state.assert_called_once_with(True)
+        self.assertTrue(self.m._sim_efs_ready)
+        self.assertIsNone(self.m.sim_recheck_at)
+        self.assertEqual(self.m.sim_aid, new_aid)
+
+        # Routine steady-state loop and 05/07 notification emit nothing and do not re-query 05/0f or 05/05.
+        self.at.emit_sim_state.reset_mock()
+        calls.clear()
+        self.assertFalse(self.m.check_sim_change(self.at, now=11.0))
+        self.assertEqual(calls, [])
+        self.m.on_ipc(0x05, 0x07, 3, 0, 0, b'\x00')
+        self.assertFalse(self.m.check_sim_change(self.at, now=12.0))
+        tags = [(m, s) for m, s, _ in calls]
+        self.assertIn((0x05, 0x01), tags)
+        self.assertNotIn((0x05, 0x0f), tags)
+        self.assertNotIn((0x05, 0x05), tags)
+        self.at.emit_sim_state.assert_not_called()
+
+    def test_direct_05_01_absent_to_present_and_05_0f_aid_invalidation(self):
+        """Direct 05/01 0x80->0x00 waits for AID-aware EF read; 05/0f refreshes AID without spurious emit."""
+        old_aid = bytes.fromhex('a0000000871002ffffffff01')
+        new_aid = bytes.fromhex('a0000000871002ff49ff0589')
+        apps_pl = bytes([1, 0, len(new_aid)]) + new_aid.ljust(16, b'\x00') + bytes(6)
+        iccid_raw = bytes.fromhex('98001122334455667788')
+        imsi_raw = b'2' * 15 + b'\x00'
+
+        self.m.pin = 0x80
+        self.m.sim_aid = old_aid
+        self.m._sim_efs_ready = False
+        self.m._sim_needs_readiness = False
+        self.m.attach_sent = False
+        self.m.sim_dirty = False
+        self.m.sim_recheck_at = None
+        self.m._sim_recheck_left = 0
+        self.m._sim_init_deadline = None
+        self.m._sim_init_done = True
+        self.m._last_sim_present = False
+        self.m.send_attach_profile = Mock(return_value=False)
+        self.at.emit_sim_state = Mock()
+
+        def req_direct(main, sub, typ=2, payload=b''):
+            if (main, sub) == (0x05, 0x01):
+                return b'\x00'
+            if (main, sub) == (0x0a, 0x02):
+                return imsi_raw
+            if (main, sub) == (0x05, 0x0f):
+                return apps_pl
+            if (main, sub) == (0x05, 0x05):
+                return bytes([0x90, 0x00, len(iccid_raw)]) + iccid_raw
+            return None
+
+        self.m.request = Mock(side_effect=req_direct)
+        self.m.on_ipc(0x05, 0x01, 3, 0, 0, b'\x00')
+        self.assertIsNone(self.m.sim_aid)
+        self.assertTrue(self.m.check_sim_change(self.at, now=20.0))
+        self.at.emit_sim_state.assert_called_once_with(True)
+        self.assertEqual(self.m.sim_aid, new_aid)
+        self.assertTrue(self.m._sim_efs_ready)
+
+        # Unsolicited 05/0f invalidates cached AID and re-reads EFs without emitting a duplicate +S10SIM: 1.
+        self.at.emit_sim_state.reset_mock()
+        refreshed_aid = bytes.fromhex('a0000000871002ff49ff0599')
+        refreshed_apps = bytes([1, 0, len(refreshed_aid)]) + refreshed_aid.ljust(16, b'\x00') + bytes(6)
+        self.m.request = Mock(side_effect=[b'\x00', imsi_raw, refreshed_apps, bytes([0x90, 0x00, len(iccid_raw)]) + iccid_raw])
+        self.m.on_ipc(0x05, 0x0f, 3, 0, 0, b'\x01')
+        self.assertIsNone(self.m.sim_aid)
+        self.assertFalse(self.m.check_sim_change(self.at, now=25.0))
+        self.at.emit_sim_state.assert_not_called()
+        self.assertEqual(self.m.sim_aid, refreshed_aid)
+        self.assertTrue(self.m._sim_efs_ready)
 
     def test_request_matches_main_sub_and_gen_phone_res(self):
         """request() matches (main, sub) and distinguishes 0x8000 GEN_PHONE_RES OK vs error."""
