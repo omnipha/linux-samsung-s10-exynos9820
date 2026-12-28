@@ -32,6 +32,7 @@ class Modem:
         self.rfs_acc = b''
         self.resp = {}
         self.pin = None          # raw SEC_PIN_STATUS byte
+        self.sim_aid = None      # cached active USIM/SIM AID from IPC 05.0f.02
         self.reg = {2: None, 3: None}
         self.serving = None
         self.asu = 99
@@ -217,6 +218,7 @@ class Modem:
             self.pin = pl[0]
             if self.pin == 0x80:
                 self.attach_sent = False
+                self.sim_aid = None
                 self.sim_recheck_at = None
                 self._sim_recheck_left = 0
         elif main == 0x05 and typ != 2 and sub not in (0x08, 0x09):
@@ -457,6 +459,7 @@ class Modem:
             self.pin = pl[0]
             if self.pin == 0x80:
                 self.attach_sent = False
+                self.sim_aid = None
         for dom in (2, 3):
             pl = self.request(0x08, 0x05, 2, bytes([0xff, dom]))
             if pl: self.reg[dom] = pl
@@ -490,6 +493,7 @@ class Modem:
                 self.pin = pl[0]
                 if self.pin == 0x80:
                     self.attach_sent = False
+                    self.sim_aid = None
             left = getattr(self, '_sim_recheck_left', 0)
             if prev_pin is None and self.pin == 0 and not self.imsi_ready():
                 left = max(left, 3)
@@ -541,6 +545,54 @@ class Modem:
         if pl and len(pl) >= 4 and pl[1] == 3:
             return pl[2], pl[3]
         return None
+
+    SIM_APP_ENTRY_LEN = 24
+    CRSM_READ_CMDS = (0xB0, 0xB2, 0xC0, 0xF2)
+
+    def get_sim_aid(self):
+        """Return active USIM/first SIM AID bytes from IPC 05.0f.02, or b''."""
+        aid = getattr(self, 'sim_aid', None)
+        if aid is not None:
+            return aid
+        pl = self.request(0x05, 0x0f, 2)
+        if not pl:
+            return b''
+        n = pl[0]
+        fallback = b''
+        for i in range(n):
+            off = 1 + i * self.SIM_APP_ENTRY_LEN
+            if off + self.SIM_APP_ENTRY_LEN > len(pl):
+                break
+            typ, aid_len = pl[off], pl[off + 1]
+            if 1 <= aid_len <= 16:
+                cur = bytes(pl[off + 2:off + 2 + aid_len])
+                if typ == 0:
+                    self.sim_aid = cur
+                    return cur
+                if not fallback:
+                    fallback = cur
+        if fallback:
+            self.sim_aid = fallback
+        return fallback
+
+    def rsim_access(self, cmd, fid, p1=0, p2=0, p3=0, path=None):
+        """Execute read-only IPC 05.05.02 (SEC_RSIM_ACCESS) and return (sw1, sw2, data) or None."""
+        if cmd not in self.CRSM_READ_CMDS:
+            return None
+        if not path:
+            path = [0x3F00] if ((fid >> 8) in (0x2F, 0x3F) or fid == 0x3F00) else [0x3F00, 0x7FFF]
+        if len(path) > 5:
+            return None
+        aid = self.get_sim_aid()
+        path_b = b''.join(struct.pack('<H', p) for p in path).ljust(10, b'\x00')
+        pay = struct.pack('<BBB16sHB10sBBBBB',
+                          cmd, 0, len(aid), aid[:16].ljust(16, b'\x00'),
+                          fid, len(path), path_b, 0, 0, p1, p2, p3)
+        pl = self.request(0x05, 0x05, 2, pay)
+        if not pl or len(pl) < 3:
+            return None
+        sw1, sw2, dlen = pl[0], pl[1], pl[2]
+        return sw1, sw2, bytes(pl[3:3 + dlen])
 
     def imsi_ready(self):
         pl = self.request(0x0a, 0x02, 2)
@@ -733,6 +785,53 @@ class AT:
             return self.lines(['+CLCK: 1'])
         return self.err(4)
 
+    def _handle_crsm(self, args):
+        parts = [p.strip() for p in args.split(',')]
+        if not parts or len(parts) > 7:
+            return self.err(4)
+        cmd = self._parse_int(parts[0])
+        if cmd not in self.m.CRSM_READ_CMDS:
+            return self.err(4)
+        if len(parts) >= 2 and parts[1] != '':
+            fid = self._parse_int(parts[1])
+            if fid is None or not (0 <= fid <= 0xFFFF):
+                return self.err(4)
+        elif cmd == 0xF2:
+            fid = 0x3F00
+        else:
+            return self.err(4)
+        p_vals = []
+        for idx in (2, 3, 4):
+            if idx < len(parts) and parts[idx] != '':
+                v = self._parse_int(parts[idx])
+                if v is None or not (0 <= v <= 0xFF):
+                    return self.err(4)
+                p_vals.append(v)
+            else:
+                p_vals.append(0)
+        if len(parts) >= 6 and parts[5].strip('"') != '':
+            return self.err(4)
+        path = None
+        if len(parts) == 7:
+            path_hex = parts[6].strip('"').strip()
+            if path_hex:
+                if len(path_hex) % 4 != 0 or len(path_hex) > 20:
+                    return self.err(4)
+                try:
+                    raw_path = bytes.fromhex(path_hex)
+                except ValueError:
+                    return self.err(4)
+                path = [int.from_bytes(raw_path[i:i + 2], 'big') for i in range(0, len(raw_path), 2)]
+        if not self.m.sim_present:
+            return self.err(10)
+        res = self.m.rsim_access(cmd, fid, p_vals[0], p_vals[1], p_vals[2], path)
+        if res is None:
+            return self.err(4)
+        sw1, sw2, data = res
+        if data:
+            return self.lines(['+CRSM: %d,%d,"%s"' % (sw1, sw2, data.hex().upper())])
+        return self.lines(['+CRSM: %d,%d' % (sw1, sw2)])
+
     def handle(self, line):
         private = line.upper().startswith(('AT+CPIN=', 'ATD', 'AT+CMGS', 'AT+CMGW'))
         log('AT<', '<private command omitted>' if private else line)
@@ -760,7 +859,7 @@ class AT:
             if c in ('+CGMR', '+GMR'): return self.lines([m.version or 'unknown'])
             if c in ('+CGSN', '+GSN'): return self.lines([m.imei or ''])
             if c == '+GCAP': return self.lines(['+GCAP: +CGSM,+DS'])
-            if c.endswith('=?') and c != '+COPS=?':
+            if c.endswith('=?') and c not in ('+COPS=?', '+CRSM=?'):
                 tests = {'+CREG': '+CREG: (0-2)', '+CGREG': '+CGREG: (0-2)', '+CEREG': '+CEREG: (0-2)',
                          '+CMEE': '+CMEE: (0-2)', '+CFUN': '+CFUN: (0,1,4)', '+CSCS': '+CSCS: ("IRA","GSM","UCS2")',
                          '+CGDCONT': '+CGDCONT: (1-1),"IP",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV6",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV4V6",,,(0-2),(0-4)',
@@ -810,7 +909,11 @@ class AT:
             if c == '+CIMI':
                 value = m.get_imsi()
                 return self.lines([value]) if value else self.err(4)
-            if c.split('=', 1)[0].rstrip('?') in ('+CCID', '+ICCID', '+CRSM'):
+            if c == '+CRSM=?':
+                return self.ok()
+            if c.startswith('+CRSM='):
+                return self._handle_crsm(c[6:])
+            if c.split('=', 1)[0].rstrip('?') in ('+CCID', '+ICCID'):
                 return self.err(4)  # unsupported, not proof of an absent SIM
             if c == '+CFUN?': return self.lines(['+CFUN: %d' % m.cfun])
             if c.startswith('+CFUN='):

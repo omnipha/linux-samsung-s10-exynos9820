@@ -364,10 +364,80 @@ class Tests(unittest.TestCase):
             self.at.handle(bad)
             self.at.err.assert_called_once_with(4)
 
-        for sim_cmd in ('AT+CRSM=176,12258,0,0,10', 'AT+ICCID', 'AT+ICCID?', 'AT+CCID'):
+        for sim_cmd in ('AT+ICCID', 'AT+ICCID?', 'AT+CCID'):
             self.at.err.reset_mock()
             self.at.handle(sim_cmd)
             self.at.err.assert_called_once_with(4)
+
+    def test_crsm_reads_sim_ef_via_rsim_access_and_validates_args(self):
+        self.m.pin = 0
+        self.m.sim_aid = None
+        self.at.ok = Mock()
+        usim_aid = bytes.fromhex('a0000000871002ff49ff0589')
+        apps_pl = bytes([2, 0, len(usim_aid)]) + usim_aid.ljust(16, b'\x00') + bytes(6)
+        apps_pl += bytes([6, 4]) + b'\x01\x02\x03\x04'.ljust(16, b'\x00') + bytes(6)
+        iccid_raw = bytes.fromhex('98001122334455667788')
+        ad_raw = bytes.fromhex('00000002')
+
+        self.m.request = Mock(side_effect=[
+            apps_pl,
+            bytes([0x90, 0x00, len(iccid_raw)]) + iccid_raw,
+            bytes([0x90, 0x00, len(ad_raw)]) + ad_raw,
+            bytes([0x69, 0x81, 0]),
+        ])
+
+        # AT+CRSM=? succeeds.
+        self.at.handle('AT+CRSM=?')
+        self.at.ok.assert_called_once()
+
+        # 0x2FE2 (12258): queries 05/0f once, caches AID, uses path [0x3F00].
+        self.at.handle('AT+CRSM=176,12258,0,0,10')
+        self.at.lines.assert_called_once_with(['+CRSM: 144,0,"98001122334455667788"'])
+        req_apps, req_iccid = self.m.request.call_args_list[0].args, self.m.request.call_args_list[1].args
+        self.assertEqual(req_apps, (0x05, 0x0f, 2))
+        self.assertEqual(req_iccid[:3], (0x05, 0x05, 2))
+        self.assertEqual(len(req_iccid[3]), 37)
+        self.assertEqual(req_iccid[3][0:3], bytes([0xB0, 0, len(usim_aid)]))
+        self.assertEqual(req_iccid[3][3:3 + len(usim_aid)], usim_aid)
+        self.assertEqual(struct.unpack_from('<HB', req_iccid[3], 19), (0x2FE2, 1))
+        self.assertEqual(struct.unpack_from('<H', req_iccid[3], 22)[0], 0x3F00)
+        self.assertEqual(req_iccid[3][34:37], bytes([0, 0, 10]))
+
+        # 0x6FAD (28589): reuses cached AID and uses explicit pathid "3F007FFF".
+        self.at.lines.reset_mock()
+        self.at.handle('AT+CRSM=176,28589,0,0,4,,"3F007FFF"')
+        self.at.lines.assert_called_once_with(['+CRSM: 144,0,"00000002"'])
+        req_ad = self.m.request.call_args_list[2].args
+        self.assertEqual(struct.unpack_from('<HBHH', req_ad[3], 19), (0x6FAD, 2, 0x3F00, 0x7FFF))
+        self.assertEqual(req_ad[3][34:37], bytes([0, 0, 4]))
+
+        # Empty response payload (SW=6981) omits trailing hex string.
+        self.at.lines.reset_mock()
+        self.at.handle('AT+CRSM=176,28599,0,0,15')
+        self.at.lines.assert_called_once_with(['+CRSM: 105,129'])
+
+        # Validation, write rejection, and SIM-absent handling.
+        for bad in (
+            'AT+CRSM=214,12258,0,0,1,"AA"',   # write command rejected
+            'AT+CRSM=176',                    # missing fileid
+            'AT+CRSM=176,12258,0,0,256',      # P3 out of range
+            'AT+CRSM=176,12258,0,0,10,"AA"',  # non-empty data on read
+            'AT+CRSM=176,12258,0,0,10,,"3F0"',  # odd pathid
+        ):
+            self.at.err.reset_mock()
+            self.at.handle(bad)
+            self.at.err.assert_called_once_with(4)
+
+        self.m.pin = 0x80
+        self.at.err.reset_mock()
+        self.at.handle('AT+CRSM=176,12258,0,0,10')
+        self.at.err.assert_called_once_with(10)
+
+        # SIM removal clears cached AID.
+        self.m.pin = 0
+        self.m.sim_aid = usim_aid
+        self.m.on_ipc(0x05, 0x01, 3, 0, 0, b'\x80')
+        self.assertIsNone(self.m.sim_aid)
 
     def test_refresh_static_does_not_block_for_rssi_when_wait_rssi_zero(self):
         self.m.asu = 99
