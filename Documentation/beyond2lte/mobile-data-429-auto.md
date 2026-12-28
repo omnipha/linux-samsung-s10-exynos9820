@@ -3,6 +3,8 @@
 Automatic modem enable and registration-gated `NetworkManager` `gsm` profile
 activation without retry loops on unprovisioned SIMs, for
 [omnipha/linux-samsung-s10-exynos9820#429](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/429)
+and repeatability verification
+[omnipha/linux-samsung-s10-exynos9820#567](https://github.com/omnipha/linux-samsung-s10-exynos9820/issues/567)
 on Galaxy S10+ (`beyond2lte`, unit `mb007`, kernel `7.3.8-gc24e4da98945`,
 Debian trixie + `ModemManager` `1.24.0-1+deb13u1` + `NetworkManager`
 `1.52.1-1`).
@@ -116,7 +118,31 @@ observed on `mb007`) or **in-tree** (verified in repository source).
 
 ---
 
-## 5. Not Measured (Blocked on Provisioned SIM)
+## 5. Multi-Boot, `>= 2 h` Idle & Service-Restart Repeatability (`#567`, `measured` on `mb007`, `7.3.8-gc24e4da98945`)
+
+Three consecutive cold boots into `debian-s10.conf` (`7.3.8-gc24e4da98945`,
+unprovisioned SIM inserted, Wi-Fi connected throughout, zero manual
+`mmcli`/`nmcli` calls), a `>= 2 h` idle soak, and live restarts of
+`s10modemd.service` and `ModemManager.service` all met every `#567` invariant:
+
+- **Boot #1 (`boot_id=ec8bcf1b-e72b-4a22-9e0e-6da7130d34cc`, booted `2026-12-28 13:01:11Z`):**
+  - Cold boot + `611.2 s` soak recorded in Section 4 above.
+  - **`>= 2 h` idle window (`13:26:45Z -> 15:28:16Z`, `2 h 01 m 31 s` measured; `2 h 27 m` since boot):** `s10-modem-autoconnect.service` (`PID 6253`) recorded **`0` CPU ticks drift** (`utime 110 -> 110`, `stime 16 -> 16`) and **`0` context switches** (`voluntary 726 -> 726`, `nonvoluntary 172 -> 172`); `ModemManager`, `NetworkManager`, `s10-modem-enable`, and `s10-modem-autoconnect` emitted **`0` journal entries**; `0` `Simple.Connect` / `+CGACT` / `+CGATT=1` entries occurred across the entire boot and `/var/log/s10-modem/s10modemd.log` (`14853 -> 14921`, `68` passive `07/01` signal notifications only); `wlp1s0` kept the default route with external host ping `4/4` (`0%` loss); `rmnet0` stayed `DOWN`; `ttyCP0` stayed `gsm disconnected`; `tainted=0`, `/sys/fs/pstore/` empty, `systemctl is-system-running == running`, `0` failed units, `dmesg -l err..emerg` & `journalctl -b -p err..emerg` empty.
+  - **Live service restarts (`15:28:27Z` & `15:28:40Z`):**
+    - `systemctl restart s10modemd.service`: `ModemManager` logged `[modem1] (s10) +S10SIM: 1 -> checking SIM swap without full reprobe`, `Modem/1` stayed `enabled` (`power state: on`, `SIM/0`, `registration: idle`), `ttyCP0` stayed `disconnected`, `0` attach attempts, `0` errors.
+    - `systemctl restart ModemManager.service`: `ModemManager` probed `ttyCP0` and brought up `Modem/0` (`disabled -> enabling -> enabled`, `power state: on`, `SIM/0`, `registration: idle`, `packet service state: detached`), `ttyCP0` stayed `disconnected` (`s10-mobile` not activated), `s10-modem-enable.service` did not re-run (`NRestarts=0`, `ExecMainStatus=0`), `s10-modem-autoconnect` (`PID 6253`) handled D-Bus transitions cleanly (`utime 110 -> 215`, `stime 16 -> 26`, `voluntary 726 -> 974`, `nonvoluntary 172 -> 216`) and returned to **`0` drift** over a `15 s` settle, `journalctl -b -p err..emerg` remained empty, and `make -C tools/s10-modem check` passed **`83/83 OK`**.
+- **Boot #2 (`boot_id=fdff559f-58a9-4e0c-b201-08d3d7e260fb`, booted `2026-12-28 15:30:53Z`):**
+  - **Cold-boot invariants:** `uname -r == 7.3.8-gc24e4da98945`, `tainted == 0`, `/sys/fs/pstore/` empty, `systemctl is-system-running == running`, `0` failed units (`system`, `debian@1000`, `user@10000`), `dmesg -l err,crit,alert,emerg` & `journalctl -b -p err..emerg` empty (`0` systemd ordering-cycle messages), `graphical.target` reached at `3.647 s` in userspace, `3` loader entries (`safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd`, `debian-s10.conf` `617021b59879ae17ab770f72989d74bc`, `loader.conf` `d99dcde9b70c26e0a7ae28525cf562d7`, `ubootefi.var` `c9e9d904eae5f593dbe5621390ccee12`), `@DEFAULT_AUDIO_SINK@` `Volume: 0.53 [MUTED]`.
+  - **Modem bring-up:** `s10-modem-autoconnect.service` started at `15:31:02Z`, `s10-cp-bringup.service` finished at `15:31:04Z`, `s10modemd.service` started at `15:31:06Z`, `+S10SIM: 1` reprobed `Modem/1` at `15:31:14Z`, and `s10-modem-enable.service` enabled `Modem/1` and exited `0` once at `15:31:18Z` (`NRestarts=0`, `ExecMainStatus=0`); `Modem/1` stayed `state: enabled`, `power state: on`, `SIM/0` `active: yes`, `registration: idle`, `packet service state: detached`, `rmnet0` `DOWN`, `ttyCP0` `gsm disconnected` (`s10-mobile` unactivated), `0` `Simple.Connect` / `+CGACT` / `+CGATT=1` entries across journals and `/var/log/s10-modem/s10modemd.log`, `make -C tools/s10-modem check` **`83/83 OK`**.
+  - **`10 min` soak (`610.1 s`, `15:58:52Z -> 16:09:03Z`):** `wlp1s0` kept the default route (`42/42` checks, `0` flips to `rmnet0`; `42/42` gateway ping, `41/42` external host ping); `s10-modem-autoconnect.service` (`PID 6260`) recorded **`0` CPU ticks drift** (`utime 104 -> 104`, `stime 14 -> 14`) and **`0` context switches** (`voluntary 724 -> 724`, `nonvoluntary 150 -> 150`); `s10modemd.service` (`PID 6503`) recorded `20` CPU ticks (`utime 119 -> 133`, `stime 46 -> 52`, `voluntary 1688 -> 1809`, `nonvoluntary 131 -> 136`) and `1` passive `0e/03` SAT notification line (`15180 -> 15181`); `0` soak journal entries across `ModemManager`, `NetworkManager`, `s10-modem-enable`, and `s10-modem-autoconnect`; post-soak `tainted=0`, `/sys/fs/pstore/` empty, `0` failed units, `0` `err..emerg` logs.
+- **Boot #3 (`boot_id=4189d4df-41c9-456b-86d5-9525983dd223`, booted `2026-12-28 16:12:08Z`):**
+  - **Cold-boot invariants:** `uname -r == 7.3.8-gc24e4da98945`, `tainted == 0`, `/sys/fs/pstore/` empty, `systemctl is-system-running == running`, `0` failed units (`system`, `debian@1000`, `user@10000`), `dmesg -l err,crit,alert,emerg` & `journalctl -b -p err..emerg` empty (`0` systemd ordering-cycle messages), `graphical.target` reached at `3.445 s` in userspace (`46.638 s` total), `3` loader entries (`safemode.conf` md5 `51fb0408a791aa6c96e8a050e6105fbd`, `debian-s10.conf` `617021b59879ae17ab770f72989d74bc`, `pmos-s10-prod-c08cce262.conf` `2a916458013012642660872258d48794`, `loader.conf` `d99dcde9b70c26e0a7ae28525cf562d7`, `ubootefi.var` `c9e9d904eae5f593dbe5621390ccee12`), `@DEFAULT_AUDIO_SINK@` `Volume: 0.53 [MUTED]`.
+  - **Modem bring-up:** `s10-modem-autoconnect.service` started at `16:12:16.849Z`, `s10-modem-enable.service` started at `16:12:16.852Z`, `s10-cp-bringup.service` finished at `16:12:19.416Z`, `s10modemd.service` started at `16:12:20.932Z`, `+S10SIM: 1` reprobed `Modem/1` at `16:12:29.209Z`, and `s10-modem-enable.service` enabled `Modem/1` (`16:12:33.058Z`) and exited `0` once at `16:12:33.128Z` (`NRestarts=0`, `ExecMainStatus=0`); `Modem/1` stayed `state: enabled`, `power state: on`, `SIM/0` `active: yes`, `registration: idle`, `packet service state: detached`, `rmnet0` `DOWN`, `ttyCP0` `gsm disconnected` (`s10-mobile` unactivated), `0` `Simple.Connect` / `+CGACT` / `+CGATT=1` entries across journals and `/var/log/s10-modem/s10modemd.log`, `make -C tools/s10-modem check` **`83/83 OK`**.
+  - **`10 min` soak (`610.1 s`, `16:27:09Z -> 16:37:19Z`):** `wlp1s0` kept the default route (`42/42` checks, `0` flips to `rmnet0`; `38/42` gateway ping, `40/42` external host ping); `s10-modem-autoconnect.service` (`PID 6263`) recorded **`0` CPU ticks drift** (`utime 95 -> 95`, `stime 15 -> 15`) and **`0` context switches** (`voluntary 747 -> 747`, `nonvoluntary 101 -> 101`); `s10modemd.service` (`PID 6515`) recorded `19` CPU ticks (`utime 94 -> 107`, `stime 46 -> 52`, `voluntary 1428 -> 1548`, `nonvoluntary 176 -> 187`) and `1` passive `0e/03` SAT notification line (`15322 -> 15323`, `0` AT commands); `0` soak journal entries across `ModemManager`, `NetworkManager`, `s10-modem-enable`, and `s10-modem-autoconnect`; post-soak `tainted=0`, `/sys/fs/pstore/` empty, `0` failed units, `0` `err..emerg` logs.
+
+---
+
+## 6. Not Measured (Blocked on Provisioned SIM)
 
 - **Bearer activation, IP assignment, cellular download, and `ping` over
   `rmnet0` are NOT measured** because the inserted physical SIM is not
