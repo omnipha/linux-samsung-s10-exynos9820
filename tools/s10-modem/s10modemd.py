@@ -51,6 +51,7 @@ class Modem:
         self.trace_seq = 0
         self.cfun = 1
         self.pwr_seq = 0
+        self.pwr_state = None
         self.attach_sent = False
         self.sim_dirty = False
         self.sim_recheck_at = None
@@ -193,6 +194,8 @@ class Modem:
     def on_ipc(self, main, sub, typ, seq, ack, pl):
         if (main, sub, typ) == (1, 7, 3):
             self.pwr_seq = getattr(self, 'pwr_seq', 0) + 1
+            if pl:
+                self.pwr_state = pl[0]
             if getattr(self, 'telephony', None) is not None:
                 self.telephony.radio_changed()
         if (main, sub) == (4, 1) and typ in (2, 3) and len(pl) >= 3 and pl[0] == 2:
@@ -319,6 +322,9 @@ class Modem:
             return False
         if getattr(self, 'telephony', None) is not None:
             self.telephony.radio_changed()
+        if getattr(self, 'pwr_state', None) == pay[0]:
+            self.cfun = cfun
+            return True
         pwr_before = getattr(self, 'pwr_seq', 0)
         self.ipc.tx(0x01, 0x07, 1, pay)         # answered by a PWR noti, not a type-2 response
         if wait > 0:
@@ -804,12 +810,12 @@ class AT:
             if c == '+CIMI':
                 value = m.get_imsi()
                 return self.lines([value]) if value else self.err(4)
-            if c in ('+CCID', '+ICCID', '+CRSM'):
+            if c.split('=', 1)[0].rstrip('?') in ('+CCID', '+ICCID', '+CRSM'):
                 return self.err(4)  # unsupported, not proof of an absent SIM
             if c == '+CFUN?': return self.lines(['+CFUN: %d' % m.cfun])
             if c.startswith('+CFUN='):
-                v = int(c[6:].split(',')[0])
-                if v == 1 or v in (0, 4):
+                v = self._parse_int(c[6:].split(',')[0])
+                if v in (0, 1, 4):
                     m.set_radio(v)
                     return self.ok()
                 return self.err(4)
