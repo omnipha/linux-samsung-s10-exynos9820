@@ -43,17 +43,20 @@ observed on `mb007`) or **in-tree** (verified in repository source).
 ## 2. Bounded Implementation (`in-tree` in `tools/s10-modem/`)
 
 1. **Idempotent one-shot boot enable ([`s10-modem-enable.py`](../../tools/s10-modem/s10-modem-enable.py), [`s10-modem-enable.service`](../../tools/s10-modem/s10-modem-enable.service)):**
-   - `Type=oneshot`, `RemainAfterExit=yes`, `WantedBy=multi-user.target`
-     (`After=ModemManager.service s10modemd.service NetworkManager.service`),
-     with no `Restart=` and no `.timer`.
+   - `Type=oneshot`, `RemainAfterExit=yes`, `DefaultDependencies=no`,
+     `WantedBy=multi-user.target` (`After=sysinit.target basic.target
+     multi-user.target graphical.target ModemManager.service
+     NetworkManager.service`), with no `Restart=`, no `.timer`, and no
+     `Wants=s10modemd.service` (preserving `s10-cp-bringup.timer` deferral
+     without creating a `multi-user.target` ordering cycle).
    - Subscribes to `org.freedesktop.ModemManager1` D-Bus signals
      (`InterfacesAdded`, `PropertiesChanged`, `StateChanged`) with a single
      bounded `35 s` cold-boot SIM-probe deadline (no periodic polling).
    - Calls `Modem.Enable(True)` **once** when `State == DISABLED (3)` and
-     `Sim != "/"`. Acts as an immediate no-op when already enabled
-     (`State >= ENABLING (5)`), PIN-locked (`State == 2`), or SIM-absent
-     (`Sim == "/"` or timeout). Never activates data or calls
-     `Simple.Connect()` / `+CGACT`.
+     `Sim != "/"`, handling concurrent `NetworkManager` enable races cleanly.
+     Acts as an immediate no-op when already enabled (`State >= ENABLING (5)`),
+     PIN-locked (`State == 2`), or SIM-absent (`Sim == "/"` or timeout). Never
+     activates data or calls `Simple.Connect()` / `+CGACT`.
 2. **Non-autoconnect NM profile ([`s10-mobile.nmconnection`](../../tools/s10-modem/s10-mobile.nmconnection)):**
    - Installed at `/etc/NetworkManager/system-connections/s10-mobile.nmconnection`
      (`0600`) with `type=gsm`, `interface-name=ttyCP0`, `autoconnect=false`,
@@ -73,9 +76,9 @@ observed on `mb007`) or **in-tree** (verified in repository source).
      `0x08/0x05` notifications change `reg_stat()`, deduplicating against
      `_last_reg_stat` and honoring `+CREG`/`+CGREG`/`+CEREG=0` suppression.
 5. **Unit tests & installer ([`test-modem-auto.py`](../../tools/s10-modem/test-modem-auto.py), [`test-daemon.py`](../../tools/s10-modem/test-daemon.py), [`Makefile`](../../tools/s10-modem/Makefile)):**
-   - `make -C tools/s10-modem check`: **`82/82 OK`** (`29` `test-daemon.py` +
+   - `make -C tools/s10-modem check`: **`83/83 OK`** (`29` `test-daemon.py` +
      `20` `test-sms.py` + `20` `test-telephony-policy.py` + `8`
-     `test-cp-boot.py` + `5` `test-modem-auto.py`, plus `py_compile` and
+     `test-cp-boot.py` + `6` `test-modem-auto.py`, plus `py_compile` and
      `sh -n`).
 
 ---

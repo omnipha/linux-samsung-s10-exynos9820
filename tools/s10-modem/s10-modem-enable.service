@@ -1,7 +1,11 @@
 [Unit]
 Description=Enable Samsung Galaxy S10 cellular modem once per boot when SIM is present
-After=ModemManager.service s10modemd.service NetworkManager.service
-Wants=ModemManager.service s10modemd.service
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target basic.target multi-user.target graphical.target ModemManager.service NetworkManager.service
+Wants=ModemManager.service
+Before=shutdown.target
+Conflicts=shutdown.target
 ConditionPathExists=!/var/lib/s10-modem/DISABLE
 
 [Service]

@@ -1,7 +1,11 @@
 [Unit]
 Description=Activate s10-mobile NM profile only while ModemManager reports registered
-After=ModemManager.service NetworkManager.service s10modemd.service
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target basic.target multi-user.target graphical.target ModemManager.service NetworkManager.service
 Wants=ModemManager.service NetworkManager.service
+Before=shutdown.target
+Conflicts=shutdown.target
 ConditionPathExists=!/var/lib/s10-modem/DISABLE
 
 [Service]

@@ -97,6 +97,24 @@ class ModemAutoTests(unittest.TestCase):
         self.assertEqual(cp.get('gsm', 'auto-config'), 'true')
         self.assertFalse(cp.has_option('gsm', 'apn'))
 
+    def test_systemd_units_avoid_multi_user_cp_bringup_cycle(self):
+        # s10-cp-bringup.timer is After=graphical.target multi-user.target, so
+        # modem boot helpers pulled by multi-user.target must disable default
+        # Before=multi-user.target ordering and must not pull s10modemd.service.
+        for unit in ('s10-modem-enable.service', 's10-modem-autoconnect.service'):
+            cp = configparser.ConfigParser(interpolation=None)
+            with open(os.path.join(HERE, unit), 'r', encoding='utf-8') as f:
+                cp.read_file(f)
+            self.assertEqual(cp.get('Unit', 'DefaultDependencies'), 'no', unit)
+            after = cp.get('Unit', 'After').split()
+            self.assertIn('multi-user.target', after, unit)
+            self.assertIn('graphical.target', after, unit)
+            self.assertIn('ModemManager.service', after, unit)
+            self.assertIn('NetworkManager.service', after, unit)
+            wants = cp.get('Unit', 'Wants').split()
+            self.assertNotIn('s10modemd.service', wants, unit)
+            self.assertEqual(cp.get('Install', 'WantedBy'), 'multi-user.target', unit)
+
 
 if __name__ == '__main__':
     unittest.main()

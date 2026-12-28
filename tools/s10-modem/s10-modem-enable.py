@@ -124,7 +124,18 @@ class OneShotEnabler:
                 self._enable_modem(path)
                 self._finish(f's10-modem-enable: enabled {path} (SIM present)')
             except GLib.Error as e:
-                self._finish(f's10-modem-enable: Enable({path}) failed: {e.message}', rc=1)
+                # Re-check in case NetworkManager enabled the modem concurrently.
+                try:
+                    _, cur_props = select_s10_modem(self._get_objects())
+                except GLib.Error:
+                    cur_props = None
+                if decide_enable_action(cur_props) == 'noop_enabled':
+                    self._finish(
+                        f's10-modem-enable: {path} already enabled during race '
+                        f'(state={cur_props.get("State")}); no-op'
+                    )
+                else:
+                    self._finish(f's10-modem-enable: Enable({path}) failed: {e.message}', rc=1)
             return True
         if action == 'noop_enabled':
             self._finish(f's10-modem-enable: {path} already enabled (state={props.get("State")}); no-op')
