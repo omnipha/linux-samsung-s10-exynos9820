@@ -1,0 +1,16 @@
+[Unit]
+Description=Activate s10-mobile NM profile only while ModemManager reports registered
+After=ModemManager.service NetworkManager.service s10modemd.service
+Wants=ModemManager.service NetworkManager.service
+ConditionPathExists=!/var/lib/s10-modem/DISABLE
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/s10-modem/s10-modem-autoconnect.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

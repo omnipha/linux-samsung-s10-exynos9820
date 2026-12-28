@@ -838,5 +838,53 @@ class Tests(unittest.TestCase):
             '  frame 80/01 t2 ack13 08 0a 03 01 80',
         ])
 
+    def test_unsolicited_08_05_emits_creg_cgreg_cereg_urcs_when_enabled(self):
+        """Unsolicited 08/05 registration changes emit +CREG/+CGREG/+CEREG URCs without duplicates."""
+        m = Modem.__new__(Modem)
+        m.resp, m.trace, m.trace_seq = {}, [], 0
+        m.reg = {2: b'\x21\x02\x01', 3: b'\x21\x03\x01'}
+        m.reg_dirty = set()
+        m.sms = None
+        m.telephony = None
+        m.voice = Mock()
+        m.voice.handle.return_value = False
+        m.refresh_dynamic = Mock()
+
+        at = AT.__new__(AT)
+        at.m, at.pdp, at.cmee = m, {}, 0
+        at.creg = {'CREG': 0, 'CGREG': 0, 'CEREG': 0}
+        at._last_reg_stat = {}
+        at.out, at.lines, at.ok, at.err = Mock(), Mock(), Mock(), Mock()
+
+        at.handle('AT+CREG=2')
+        at.handle('AT+CGREG=2')
+        at.handle('AT+CEREG=2')
+        at.handle('AT+CREG?')
+        at.handle('AT+CGREG?')
+        at.handle('AT+CEREG?')
+        at.out.reset_mock()
+
+        # Unsolicited PS registration (home: 2 -> stat 1) and CS denial (4 -> stat 3)
+        m.on_ipc(0x08, 0x05, 3, 0, 1, b'\x21\x03\x02')
+        m.on_ipc(0x08, 0x05, 3, 0, 2, b'\x21\x02\x04')
+        at.flush_reg()
+        self.assertEqual(
+            [c.args[0] for c in at.out.call_args_list],
+            ['\r\n+CREG: 3\r\n', '\r\n+CGREG: 1\r\n', '\r\n+CEREG: 1\r\n'],
+        )
+
+        # Duplicate 08/05 or type-2 query response must not emit duplicate URCs
+        at.out.reset_mock()
+        m.on_ipc(0x08, 0x05, 3, 0, 3, b'\x21\x03\x02')
+        m.on_ipc(0x08, 0x05, 2, 0, 4, b'\x21\x02\x02')
+        at.flush_reg()
+        at.out.assert_not_called()
+
+        # Disabling +CEREG=0 suppresses +CEREG URC on next transition
+        at.handle('AT+CEREG=0')
+        m.on_ipc(0x08, 0x05, 3, 0, 5, b'\x21\x03\x03')
+        at.flush_reg()
+        self.assertEqual([c.args[0] for c in at.out.call_args_list], ['\r\n+CGREG: 2\r\n'])
+
 
 unittest.main()
