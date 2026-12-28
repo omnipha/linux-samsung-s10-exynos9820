@@ -13,6 +13,7 @@ IPC_OFF = 0xb200000
 RB_PTRS_OFF = IPC_OFF + 0x18          # a2c_head, a2c_tail, c2a_head, c2a_tail (4x u32)
 RB_C2A_BASE = IPC_OFF + 0x200000
 BOOT_FRAME_HDR = b'\xfc\xd7\x08\x00'
+SBD_MAGIC = struct.pack('<2I', 0xAA, 1)
 CP_INIT_START = 0x000000c1
 CP_PHONE_START = 0x000000c8
 
@@ -153,11 +154,35 @@ def run_boot2(dbg=DBG, radio_path='/dev/disk/by-partlabel/radio', log=_default_l
         os.close(ctl_fd)
 
 
-def run_sbd(dbg=DBG, settle_s=0.0, observe=False, wait_c8=True, log=_default_log):
+def sbd_initialized(shm_fd):
+    """Return True when SBD magic (0xAA, 1) is already present in shared memory."""
+    return os.pread(shm_fd, 8, IPC_OFF) == SBD_MAGIC
+
+
+def ensure_irq_on(dbg=DBG, evt_path='/dev/s10modem-evt', log=_default_log):
+    """Ensure /dev/s10modem-evt exists by issuing irq_on on s10cp/ctl if absent."""
+    if os.path.exists(evt_path):
+        return False
+    ctl_fd = os.open(os.path.join(dbg, 'ctl'), os.O_WRONLY)
+    try:
+        ctl_cmd(ctl_fd, 'irq_on')
+    finally:
+        os.close(ctl_fd)
+    log(f'sbd: enabled {evt_path} via irq_on')
+    return True
+
+
+def run_sbd(dbg=DBG, settle_s=0.0, observe=False, wait_c8=True,
+            evt_path='/dev/s10modem-evt', log=_default_log):
     """Complete stage-2 SBD descriptor setup, CP handshake, and mailbox IRQ arming."""
     t_start = time.monotonic()
-    ctl_fd = os.open(os.path.join(dbg, 'ctl'), os.O_WRONLY)
     shm_fd = os.open(os.path.join(dbg, 'shm'), os.O_RDWR)
+    if sbd_initialized(shm_fd):
+        os.close(shm_fd)
+        log('sbd: link already active (magic ok), skipping initsbd')
+        ensure_irq_on(dbg=dbg, evt_path=evt_path, log=log)
+        return
+    ctl_fd = os.open(os.path.join(dbg, 'ctl'), os.O_WRONLY)
     mbox_path = os.path.join(dbg, 'mbox')
     try:
         dt_c1, mb = wait_issr1(mbox_path, CP_INIT_START, timeout=10.0)
@@ -196,13 +221,20 @@ def main():
     p_sbd.add_argument('--settle', type=float, default=0.0)
     p_sbd.add_argument('--observe', action='store_true')
     p_sbd.add_argument('--no-wait-c8', action='store_true')
+    p_sbd.add_argument('--evt-path', default='/dev/s10modem-evt')
+
+    p_irq = sub.add_parser('irq-on')
+    p_irq.add_argument('--evt-path', default='/dev/s10modem-evt')
 
     args = p.parse_args()
     if args.cmd == 'boot2':
         run_boot2(dbg=args.dbg, radio_path=args.radio)
     elif args.cmd == 'sbd':
         run_sbd(dbg=args.dbg, settle_s=args.settle,
-                observe=args.observe, wait_c8=not args.no_wait_c8)
+                observe=args.observe, wait_c8=not args.no_wait_c8,
+                evt_path=args.evt_path)
+    elif args.cmd == 'irq-on':
+        ensure_irq_on(dbg=args.dbg, evt_path=args.evt_path)
 
 
 if __name__ == '__main__':

@@ -48,7 +48,9 @@ if [ -e /sys/kernel/debug/s10cp ]; then
 else
     echo "--- modprobe s10-cp-boot"
     modprobe s10-cp-boot
-    echo "    rc=$?"
+    cp_rc=$?
+    echo "    rc=$cp_rc"
+    [ "$cp_rc" -eq 0 ] || exit "$cp_rc"
 fi
 
 cp_mbox=$(cut -d' ' -f3 /sys/kernel/debug/s10cp/mbox 2>/dev/null || echo 00000000)
@@ -57,19 +59,28 @@ if [ "$cp_mbox" != "00000000" ] && [ -n "$cp_mbox" ]; then
 else
     echo "--- full boot2 sequence"
     "${MODEMDIR}/boot2.sh" > "$LOGDIR/boot2.out" 2>&1
-    echo "=== boot2 rc=$? ==="
+    boot2_rc=$?
+    echo "=== boot2 rc=$boot2_rc ==="
     tail -60 "$LOGDIR/boot2.out"
+    [ "$boot2_rc" -eq 0 ] || exit "$boot2_rc"
 fi
 
 if grep -q '^s10_modem_tty' /proc/modules; then
     echo "--- s10-modem-tty already loaded, skipping SBD init"
     tty_was_loaded=1
+    python3 -I "${MODEMDIR}/cp_boot.py" irq-on
+    irq_rc=$?
+    [ "$irq_rc" -eq 0 ] || { echo "    cp_boot.py irq-on rc=$irq_rc"; exit "$irq_rc"; }
 else
     tty_was_loaded=0
     echo "--- complete the link: SBD init + TTY bridge"
     python3 -I "${MODEMDIR}/cp_boot.py" sbd
+    sbd_rc=$?
+    [ "$sbd_rc" -eq 0 ] || { echo "    cp_boot.py sbd rc=$sbd_rc"; exit "$sbd_rc"; }
     grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
-    echo "    load s10-modem-tty rc=$?"
+    tty_rc=$?
+    echo "    load s10-modem-tty rc=$tty_rc"
+    [ "$tty_rc" -eq 0 ] || exit "$tty_rc"
 fi
 
 if [ "${S10_MODEM_NO_DAEMON:-0}" = "1" ]; then

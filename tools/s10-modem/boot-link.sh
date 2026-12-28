@@ -14,19 +14,8 @@ R="${MODEMDIR}/run.sh"
 # s10modemd.
 if grep -q '^s10_cp_boot' /proc/modules && [ "$(cut -d' ' -f3 /sys/kernel/debug/s10cp/mbox 2>/dev/null)" != "00000000" ]; then
   echo 'CP already running, completing link: SBD init + tty + daemon'
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    $R mbrx 3 >/dev/null 2>&1
-    grep -q "ISSR1=000000c1" "$LOGDIR/last.log" && break
-    sleep 1
-  done
-  $R initsbd 4 >/dev/null 2>&1
-  $R "irq 0xcd" 2 > /dev/null 2>&1
-  sleep 3
-  dd if=/dev/zero of=/sys/kernel/debug/s10cp/shm bs=1 seek=$((0xb200008)) count=$((0x3f8)) conv=notrunc 2>/dev/null
-  $R magic 2 >/dev/null 2>&1
-  $R "irq 0xc2" 2 >/dev/null 2>&1
-  echo irq_on > /sys/kernel/debug/s10cp/ctl 2>/dev/null
-  grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko
+  python3 -I "${MODEMDIR}/cp_boot.py" sbd || exit $?
+  grep -q '^s10_modem_tty' /proc/modules || modprobe s10-modem-tty || insmod tty/s10-modem-tty.ko || exit $?
   udevadm trigger --action=add --subsystem-match=tty --sysname-match='ttyCP*' 2>/dev/null
   exec python3 -I "${MODEMDIR}/s10modemd.py"
 fi

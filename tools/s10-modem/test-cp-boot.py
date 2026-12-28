@@ -203,6 +203,44 @@ class Tests(unittest.TestCase):
                 f.seek(cp_boot.IPC_OFF)
                 self.assertEqual(f.read(4), b'TOOB')
 
+    def test_run_sbd_skips_reinit_and_arms_irq_when_magic_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shm_path, ctl_path, mbox_path = self._make_dbg(tmp)
+            with open(mbox_path, 'w', encoding='ascii') as f:
+                f.write('00000083 00010000 00000023\n')
+            sentinel = b'\x5a' * 16
+            with open(shm_path, 'r+b') as f:
+                f.seek(cp_boot.IPC_OFF)
+                f.write(cp_boot.SBD_MAGIC + sentinel)
+
+            logs = []
+            evt_missing = os.path.join(tmp, 'no-s10modem-evt')
+            cp_boot.run_sbd(dbg=tmp, evt_path=evt_missing, log=logs.append)
+
+            with open(ctl_path, 'rb') as f:
+                cmds = f.read().decode('ascii').splitlines()
+            self.assertEqual(cmds, ['irq_on'])
+            with open(shm_path, 'rb') as f:
+                f.seek(cp_boot.IPC_OFF + 8)
+                self.assertEqual(f.read(16), sentinel)
+            self.assertTrue(any('skipping initsbd' in line for line in logs))
+
+    def test_ensure_irq_on_noop_when_evt_exists_and_writes_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, ctl_path, _ = self._make_dbg(tmp)
+            evt_path = os.path.join(tmp, 's10modem-evt')
+            with open(evt_path, 'wb'):
+                pass
+
+            self.assertFalse(cp_boot.ensure_irq_on(dbg=tmp, evt_path=evt_path, log=lambda _m: None))
+            with open(ctl_path, 'rb') as f:
+                self.assertEqual(f.read(), b'')
+
+            os.unlink(evt_path)
+            self.assertTrue(cp_boot.ensure_irq_on(dbg=tmp, evt_path=evt_path, log=lambda _m: None))
+            with open(ctl_path, 'rb') as f:
+                self.assertEqual(f.read().decode('ascii').splitlines(), ['irq_on'])
+
 
 if __name__ == '__main__':
     unittest.main()
