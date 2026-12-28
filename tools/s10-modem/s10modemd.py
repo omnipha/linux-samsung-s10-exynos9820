@@ -34,6 +34,7 @@ class Modem:
         self.pin = None          # raw SEC_PIN_STATUS byte
         self.sim_aid = None      # cached active USIM/SIM AID from IPC 05.0f.02
         self.reg = {2: None, 3: None}
+        self.reg_dirty = set()
         self.serving = None
         self.asu = 99
         self.imei = None
@@ -238,7 +239,12 @@ class Modem:
             self.sim_dirty = True
             self._sim_recheck_left = max(getattr(self, '_sim_recheck_left', 0), 3)
         elif key == (0x08, 0x05) and len(pl) >= 3:
+            prev_stat = self.reg_stat(pl[1])
             self.reg[pl[1]] = pl
+            if typ != 2 and self.reg_stat(pl[1]) != prev_stat:
+                if not hasattr(self, 'reg_dirty'):
+                    self.reg_dirty = set()
+                self.reg_dirty.add(pl[1])
         elif key == (0x08, 0x03) and pl:
             self.serving = pl
         elif key == (0x07, 0x06) and len(pl) >= 2:
@@ -749,6 +755,7 @@ class AT:
         self.cmee = 0
         self.cscs = 'IRA'
         self.creg = {'CREG': 0, 'CGREG': 0, 'CEREG': 0}
+        self._last_reg_stat = {}
         self.cops_fmt = 2
         self.cfun = 1
         self.pdp = {}
@@ -794,6 +801,20 @@ class AT:
             self.out('\r\n+S10SIM: %d\r\n' % val)
         except OSError:
             pass
+
+    def flush_reg(self):
+        dirty = getattr(self.m, 'reg_dirty', None)
+        if not dirty:
+            return
+        last_map = self.__dict__.setdefault('_last_reg_stat', {})
+        for dom in sorted(dirty):
+            stat = self.m.reg_stat(dom)
+            names = ('CREG',) if dom == 2 else ('CGREG', 'CEREG') if dom == 3 else ()
+            for nm in names:
+                if self.creg.get(nm, 0) in (1, 2) and last_map.get(nm) != stat:
+                    self.out('\r\n+%s: %d\r\n' % (nm, stat))
+                    last_map[nm] = stat
+        dirty.clear()
 
     def feed(self, data):
         for ch in data:
@@ -980,9 +1001,16 @@ class AT:
                 if c == '+%s?' % nm:
                     m.refresh_dynamic()
                     stat = m.reg_stat(2 if nm == 'CREG' else 3)
+                    self.__dict__.setdefault('_last_reg_stat', {})[nm] = stat
                     return self.lines(['+%s: %d,%d' % (nm, self.creg[nm], stat)])
                 if c.startswith('+%s=' % nm):
-                    self.creg[nm] = int(c.split('=')[1].split(',')[0]); return self.ok()
+                    val = self._parse_int(c.split('=')[1].split(',')[0])
+                    if val not in (0, 1, 2):
+                        return self.err(4)
+                    self.creg[nm] = val
+                    if val == 0:
+                        self.__dict__.setdefault('_last_reg_stat', {}).pop(nm, None)
+                    return self.ok()
             if c == '+CSQ':
                 return self.lines(['+CSQ: %d,99' % m.asu])
             if c == '+COPS?':
@@ -1211,6 +1239,10 @@ def main():
         m.check_sim_change(at)
         m.telephony.consider(m)
         m.voice.flush(at)
+        try:
+            at.flush_reg()
+        except OSError:
+            pass
         if m.sms is not None:
             try:
                 m.sms.poll_ims()
