@@ -59,6 +59,8 @@ class Modem:
         self._sim_recheck_left = 0
         self._sim_init_deadline = None
         self._sim_init_done = False
+        self._sim_efs_ready = False
+        self._sim_needs_readiness = False
         self._last_sim_present = None
         self.telephony = TelephonyPolicy(self._state_dir(), log)
         self.sms = None
@@ -215,14 +217,24 @@ class Modem:
             self.resp[ack] = (main, sub, pl)
         key = (main, sub)
         if key == (0x05, 0x01) and pl:
+            prev_pin = getattr(self, 'pin', None)
             self.pin = pl[0]
             if self.pin == 0x80:
-                self.attach_sent = False
-                self.sim_aid = None
+                self._reset_sim_ef_cache(clear_attach=True)
                 self.sim_recheck_at = None
                 self._sim_recheck_left = 0
+                self._sim_needs_readiness = False
+            elif prev_pin in (None, 0x80) or prev_pin != self.pin:
+                self._reset_sim_ef_cache(clear_attach=(prev_pin == 0x80))
+                if self.pin == 0:
+                    self._sim_needs_readiness = True
+                    if prev_pin in (None, 0x80):
+                        self._sim_recheck_left = max(getattr(self, '_sim_recheck_left', 0), 3)
         elif main == 0x05 and typ != 2 and sub not in (0x08, 0x09):
-            # Any unsolicited SEC notification (05/07, 05/0c, 05/10, ...) may indicate SIM change.
+            # Any unsolicited SEC notification (05/07, 05/0c, 05/0f, 05/10, ...) may indicate SIM change.
+            if sub == 0x0f:
+                self._reset_sim_ef_cache()
+                self._sim_needs_readiness = True
             self.sim_dirty = True
             self._sim_recheck_left = max(getattr(self, '_sim_recheck_left', 0), 3)
         elif key == (0x08, 0x05) and len(pl) >= 3:
@@ -453,13 +465,31 @@ class Modem:
         log('LTE attach profile sent: apn %s type %d' % (apn, ptype))
         return True
 
+    def _reset_sim_ef_cache(self, clear_attach=False):
+        self.sim_aid = None
+        self._sim_efs_ready = False
+        if clear_attach:
+            self.attach_sent = False
+
+    def sim_ef_ready(self):
+        """Return True once AID-aware EF_ICCID (0x2FE2) read via 05/05 succeeds (SW=9000)."""
+        if getattr(self, '_sim_efs_ready', False):
+            return True
+        res = self.rsim_access(0xB0, 0x2FE2, 0, 0, 10)
+        if res is not None and res[:2] == (0x90, 0x00) and res[2]:
+            self._sim_efs_ready = True
+            return True
+        return False
+
     def refresh_dynamic(self):
         pl = self.request(0x05, 0x01)
         if pl:
+            prev_pin = getattr(self, 'pin', None)
             self.pin = pl[0]
             if self.pin == 0x80:
-                self.attach_sent = False
-                self.sim_aid = None
+                self._reset_sim_ef_cache(clear_attach=True)
+            elif prev_pin in (None, 0x80) or prev_pin != self.pin:
+                self._reset_sim_ef_cache(clear_attach=(prev_pin == 0x80))
         for dom in (2, 3):
             pl = self.request(0x08, 0x05, 2, bytes([0xff, dom]))
             if pl: self.reg[dom] = pl
@@ -485,17 +515,23 @@ class Modem:
                 self._sim_init_deadline = now + self.SIM_INIT_WINDOW
                 if self.sim_recheck_at is None:
                     self.sim_recheck_at = min(now + self.SIM_INIT_POLL_INTERVAL, self._sim_init_deadline)
-        if getattr(self, 'sim_dirty', False):
+        dirty = getattr(self, 'sim_dirty', False)
+        needs_ready = getattr(self, '_sim_needs_readiness', False)
+        imsi_ok = None
+        if dirty or needs_ready:
             self.sim_dirty = False
             prev_pin = self.pin
-            pl = self.request(0x05, 0x01)
-            if pl:
-                self.pin = pl[0]
-                if self.pin == 0x80:
-                    self.attach_sent = False
-                    self.sim_aid = None
+            if dirty:
+                pl = self.request(0x05, 0x01)
+                if pl:
+                    self.pin = pl[0]
+                    if self.pin == 0x80:
+                        self._reset_sim_ef_cache(clear_attach=True)
+                    elif prev_pin in (None, 0x80) or prev_pin != self.pin:
+                        self._reset_sim_ef_cache(clear_attach=(prev_pin == 0x80))
             left = getattr(self, '_sim_recheck_left', 0)
-            if prev_pin is None and self.pin == 0 and not self.imsi_ready():
+            transitioned_to_ready = (self.pin == 0 and (prev_pin in (None, 0x80) or needs_ready or not getattr(self, '_sim_efs_ready', False)))
+            if transitioned_to_ready and prev_pin in (None, 0x80):
                 left = max(left, 3)
             if self.pin is not None:
                 self._sim_init_deadline = None
@@ -510,19 +546,37 @@ class Modem:
             elif not self.sim_present and left > 0:
                 self._sim_recheck_left = left - 1
                 self.sim_recheck_at = now + 0.5
-            elif self.sim_present and self.pin == 0 and not self.imsi_ready() and left > 0:
-                self._sim_recheck_left = left - 1
-                self.sim_recheck_at = now + 0.5
+            elif self.sim_present and self.pin == 0 and transitioned_to_ready:
+                imsi_ok = self.imsi_ready()
+                if not (imsi_ok and self.sim_ef_ready()):
+                    if left > 0:
+                        self._sim_recheck_left = left - 1
+                        self.sim_recheck_at = now + 0.5
+                        self._sim_needs_readiness = True
+                    else:
+                        self._sim_recheck_left = 0
+                        self.sim_recheck_at = None
+                        self._sim_needs_readiness = False
+                else:
+                    self._sim_recheck_left = 0
+                    self.sim_recheck_at = None
+                    self._sim_needs_readiness = False
             else:
                 self._sim_recheck_left = 0
                 self.sim_recheck_at = None
+                self._sim_needs_readiness = False
         if self.pin is not None:
             self._sim_init_deadline = None
             self._sim_init_done = True
         present = self.sim_present
-        if present and not self.attach_sent and self.imsi_ready():
-            self.attach_sent = self.send_attach_profile()
-        # Defer absent->ready emission while unlocked SIM is still populating IMSI within retry budget.
+        if force_emit and present and self.pin == 0 and not getattr(self, '_sim_efs_ready', False):
+            self.sim_ef_ready()
+        if present and (dirty or needs_ready or force_emit) and not self.attach_sent:
+            if imsi_ok is None:
+                imsi_ok = self.imsi_ready()
+            if imsi_ok:
+                self.attach_sent = self.send_attach_profile()
+        # Defer absent->ready emission while unlocked SIM is still populating IMSI/EFs within retry budget.
         if present and self.pin == 0 and getattr(self, 'sim_recheck_at', None) is not None and not force_emit:
             return False
         last = getattr(self, '_last_sim_present', None)
