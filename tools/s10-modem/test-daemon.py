@@ -886,5 +886,154 @@ class Tests(unittest.TestCase):
         at.flush_reg()
         self.assertEqual([c.args[0] for c in at.out.call_args_list], ['\r\n+CGREG: 2\r\n'])
 
+    def test_signal_lte_rsrp_and_gsm_cesq_csq(self):
+        """07/06 and 07/01 LTE RSRP/RSRQ and GSM bars map accurately to +CSQ and +CESQ."""
+        m = Modem.__new__(Modem)
+        m.resp, m.trace, m.trace_seq = {}, [], 0
+        m.reg, m.reg_dirty = {1: None, 2: None, 3: None}, set()
+        m.asu, m.sms, m.telephony = 99, None, None
+        m.voice = Mock()
+        m.voice.handle.return_value = False
+        m._save_state = Mock()
+
+        at = AT.__new__(AT)
+        at.m, at.pdp, at.cmee = m, {}, 0
+        at.lines, at.err, at.ok = Mock(), Mock(), Mock()
+
+        at.handle('AT+CESQ=?')
+        at.lines.assert_called_with(['+CESQ: (0-63,99),(0-7,99),(0-96,255),(0-49,255),(0-34,255),(0-97,255)'])
+
+        # LTE 07/06 sends pl[1]=99, pl[4]=102 (-102 dBm RSRP); 07/01 adds RSRQ pl[6]=10 (-10 dB).
+        m.on_ipc(0x07, 0x06, 3, 0, 1, bytes([0, 99, 0, 0, 102]))
+        at.lines.reset_mock()
+        at.handle('AT+CSQ')
+        at.lines.assert_called_once_with(['+CSQ: 6,99'])
+        at.lines.reset_mock()
+        at.handle('AT+CESQ')
+        at.lines.assert_called_once_with(['+CESQ: 99,99,255,255,255,39'])
+
+        m.on_ipc(0x07, 0x01, 3, 0, 2, bytes.fromhex('01 02 00 00 63 66 0a e6 00 00 02 00'))
+        at.lines.reset_mock()
+        at.handle('AT+CESQ')
+        at.lines.assert_called_once_with(['+CESQ: 99,99,255,255,20,39'])
+
+        # LTE -> GSM 07/01 (bars=4, no RSRP) clears LTE RSRP and provides fallback until 07/06 exact ASU.
+        m.on_ipc(0x07, 0x01, 3, 0, 3, bytes.fromhex('01 04 00 00 00 00 ff ff ff ff 04 00'))
+        at.lines.reset_mock()
+        at.handle('AT+CSQ')
+        at.lines.assert_called_once_with(['+CSQ: 20,99'])
+        m.on_ipc(0x07, 0x06, 3, 0, 4, bytes([0, 19, 0]))
+        at.lines.reset_mock()
+        at.handle('AT+CSQ')
+        at.lines.assert_called_once_with(['+CSQ: 19,99'])
+        at.lines.reset_mock()
+        at.handle('AT+CESQ')
+        at.lines.assert_called_once_with(['+CESQ: 36,99,255,255,255,255'])
+
+        m.on_ipc(0x07, 0x01, 3, 0, 5, bytes.fromhex('01 00 00 00 00 00 ff ff ff ff 00 00'))
+        at.lines.reset_mock()
+        at.handle('AT+CSQ')
+        at.lines.assert_called_once_with(['+CSQ: 99,99'])
+
+    def test_cops_and_08_02_selection_and_act(self):
+        """AT+COPS=0/1 use 8-byte 08/02 frames; AT+COPS? reports AcT and gates on registration."""
+        m = Modem.__new__(Modem)
+        m.pin, m.cops_mode = 0, 0
+        m.reg = {1: None, 2: b'\x03\x02\x04', 3: b'\x03\x03\x01' + b'\x00' * 7 + b'\x07'}
+        m.serving = b'\x00\x00\x03' + b'26203#' + b'\x00\x00'
+        m.refresh_dynamic = Mock()
+        m.request = Mock(return_value=b'')
+        m.voice = Mock()
+        m.voice.handle.return_value = False
+
+        at = AT.__new__(AT)
+        at.m, at.pdp, at.cmee, at.cops_fmt = m, {}, 0, 2
+        at.lines, at.err, at.ok = Mock(), Mock(), Mock()
+
+        # Unregistered/denied must not report serving PLMN as active operator
+        at.handle('AT+COPS?')
+        at.lines.assert_called_once_with(['+COPS: 0'])
+
+        # Registered on GSM vs LTE reports matching AcT
+        m.reg[2] = b'\x03\x02\x02'
+        at.lines.reset_mock()
+        at.handle('AT+COPS?')
+        at.lines.assert_called_once_with(['+COPS: 0,2,"26203",3'])
+
+        m.reg[3] = b'\x21\x03\x02'
+        at.lines.reset_mock()
+        at.handle('AT+COPS?')
+        at.lines.assert_called_once_with(['+COPS: 0,2,"26203",7'])
+
+        # Manual then AUTO 8-byte IPC 08/02 payloads
+        at.handle('AT+COPS=1,2,"26203",7')
+        m.request.assert_called_with(0x08, 0x02, 3, b'\x0326203#\x21', timeout=15.0)
+        at.ok.assert_called_once()
+        self.assertEqual(m.cops_mode, 1)
+
+        at.ok.reset_mock()
+        at.handle('AT+COPS=0')
+        m.request.assert_called_with(0x08, 0x02, 3, b'\x02\x00\x00\x00\x00\x00\x00\xff')
+        at.ok.assert_called_once()
+        self.assertEqual(m.cops_mode, 0)
+
+        # Boot-time stale 08/02 mode 0x05 is synchronized to AUTO (0x02)
+        m.request.reset_mock()
+        m.request.side_effect = [b'\x05', b'']
+        self.assertTrue(m.sync_plmn_auto())
+        self.assertEqual(m.request.call_args_list[0].args, (0x08, 0x02, 2))
+        self.assertEqual(m.request.call_args_list[1].args, (0x08, 0x02, 3, b'\x02\x00\x00\x00\x00\x00\x00\xff'))
+
+    def test_emm_and_gmm_reject_causes_map_to_denied_stat_3(self):
+        """dom=1 EMM rejects and dom=3 fail_cause != 0 map reg_stat(3) to denied (3) until registered."""
+        m = Modem.__new__(Modem)
+        m.resp, m.trace, m.trace_seq = {}, [], 0
+        m.reg = {1: None, 2: None, 3: b'\x21\x03\x07' + b'\x00' * 8}
+        m.reg_dirty = set()
+        m.sms, m.telephony = None, None
+        m.voice = Mock()
+        m.voice.handle.return_value = False
+
+        # LTE limited with fail_cause=0 stays unknown (4)
+        self.assertEqual(m.reg_stat(3), 4)
+
+        # LTE EMM reject #14 on dom=1 upgrades dom=3 to denied (3) and marks dirty
+        m.on_ipc(0x08, 0x05, 3, 0, 1, b'\x21\x01\x01\x00' + b'\xff' * 6 + b'\x0e')
+        self.assertEqual(m.reg_stat(3), 3)
+        self.assertIn(3, m.reg_dirty)
+
+        # Registration clears stale EMM reject
+        m.reg_dirty.clear()
+        m.on_ipc(0x08, 0x05, 3, 0, 2, b'\x21\x03\x02' + b'\x00' * 8)
+        self.assertEqual(m.reg_stat(3), 1)
+        self.assertIsNone(m.reg[1])
+
+        # GSM GMM Reject #7 (dom=3, st=1, fail_cause=7) reports denied (3)
+        m.on_ipc(0x08, 0x05, 3, 0, 3, b'\x03\x03\x01' + b'\x00' * 7 + b'\x07')
+        self.assertEqual(m.reg_stat(3), 3)
+
+    def test_cgdcont_syncs_lte_attach_profile_bounded_without_apn_file(self):
+        """AT+CGDCONT=1 sends 0d/14 once per unique (apn, ptype) when SIM is unlocked."""
+        self.m.pin = 0
+        self.m.attach_sent = False
+        self.m._last_attach_cfg = None
+        self.m._pending_attach_cfg = None
+
+        self.at.handle('AT+CGDCONT=1,"IPV4V6","example.invalid"')
+        self.assertTrue(self.m.attach_sent)
+        self.assertEqual(self.m.ipc.tx.call_count, 1)
+        main, sub, typ, payload = self.m.ipc.tx.call_args.args
+        self.assertEqual((main, sub, typ), (0x0d, 0x14, 3))
+        self.assertEqual(payload[:3], b'\x01\x01\x06')
+        self.assertTrue(payload[3:].startswith(b'example.invalid\x00'))
+
+        # Repeating the same CGDCONT must not re-send 0d/14
+        self.at.handle('AT+CGDCONT=1,"IPV4V6","example.invalid"')
+        self.assertEqual(self.m.ipc.tx.call_count, 1)
+
+        # Changing protocol triggers one bounded update
+        self.at.handle('AT+CGDCONT=1,"IP","example.invalid"')
+        self.assertEqual(self.m.ipc.tx.call_count, 2)
+
 
 unittest.main()

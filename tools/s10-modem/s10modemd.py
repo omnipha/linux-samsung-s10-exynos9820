@@ -33,10 +33,14 @@ class Modem:
         self.resp = {}
         self.pin = None          # raw SEC_PIN_STATUS byte
         self.sim_aid = None      # cached active USIM/SIM AID from IPC 05.0f.02
-        self.reg = {2: None, 3: None}
+        self.reg = {1: None, 2: None, 3: None}
         self.reg_dirty = set()
         self.serving = None
         self.asu = 99
+        self.bars = 0
+        self.lte_rsrp_dbm = None
+        self.lte_rsrq_db = None
+        self.cops_mode = 0
         self.imei = None
         self.version = None
         self.model = self.detect_model()
@@ -55,6 +59,8 @@ class Modem:
         self.pwr_seq = 0
         self.pwr_state = None
         self.attach_sent = False
+        self._last_attach_cfg = None
+        self._pending_attach_cfg = None
         self.sim_dirty = False
         self.sim_recheck_at = None
         self._sim_recheck_left = 0
@@ -109,6 +115,8 @@ class Modem:
             import json
             d = json.load(open(self.STATE))
             self.asu = d.get('asu', 99)
+            self.lte_rsrp_dbm = d.get('lte_rsrp_dbm')
+            self.lte_rsrq_db = d.get('lte_rsrq_db')
         except Exception:
             pass
 
@@ -116,7 +124,11 @@ class Modem:
         try:
             import json
             os.makedirs(RUN, exist_ok=True)
-            json.dump({'asu': self.asu}, open(self.STATE, 'w'))
+            json.dump({
+                'asu': self.asu,
+                'lte_rsrp_dbm': getattr(self, 'lte_rsrp_dbm', None),
+                'lte_rsrq_db': getattr(self, 'lte_rsrq_db', None),
+            }, open(self.STATE, 'w'))
         except Exception:
             pass
 
@@ -239,18 +251,32 @@ class Modem:
             self.sim_dirty = True
             self._sim_recheck_left = max(getattr(self, '_sim_recheck_left', 0), 3)
         elif key == (0x08, 0x05) and len(pl) >= 3:
-            prev_stat = self.reg_stat(pl[1])
-            self.reg[pl[1]] = pl
-            if typ != 2 and self.reg_stat(pl[1]) != prev_stat:
+            dom = pl[1]
+            prev_cs = self.reg_stat(2)
+            prev_ps = self.reg_stat(3)
+            if dom == 3 and pl[2] in (2, 6):
+                emm = self.reg.get(1)
+                if emm and len(emm) >= 3 and emm[2] not in (2, 6):
+                    self.reg[1] = None
+            self.reg[dom] = pl
+            if typ != 2:
                 if not hasattr(self, 'reg_dirty'):
                     self.reg_dirty = set()
-                self.reg_dirty.add(pl[1])
+                if dom == 1:
+                    if len(pl) >= 11 and 0 < pl[10] < 0xff:
+                        log('NET EMM state act=%#x st=%#x cause=%d' % (pl[0], pl[2], pl[10]))
+                    if self.reg_stat(3) != prev_ps:
+                        self.reg_dirty.add(3)
+                else:
+                    prev_stat = prev_cs if dom == 2 else prev_ps
+                    if self.reg_stat(dom) != prev_stat:
+                        self.reg_dirty.add(dom)
         elif key == (0x08, 0x03) and pl:
             self.serving = pl
         elif key == (0x07, 0x06) and len(pl) >= 2:
-            old, self.asu = self.asu, (pl[1] if pl[1] <= 31 else 99)
-            if old != self.asu:
-                self._save_state()
+            self._update_signal_rssi(pl)
+        elif key == (0x07, 0x01) and len(pl) >= 2:
+            self._update_signal_icon(pl)
         elif key == (0x0d, 0x10) and len(pl) >= 3:      # GPRS call status noti: cid, status (1=connected), cause
             cid = pl[0] % 100 or pl[0]
             self.pdp.setdefault(cid, {})['status'] = pl[1]
@@ -457,18 +483,28 @@ class Modem:
             return None
         return apn.strip(), self.PDP_TYPE.get(proto.strip().upper(), 6)
 
-    def send_attach_profile(self):
-        cfg = self.attach_apn()
-        if not cfg or len(cfg[0]) > 100:
+    def send_attach_profile(self, apn=None, ptype=None):
+        """Send LTE attach profile IPC 0d.14.03 once per distinct (apn, ptype)."""
+        if apn is None and ptype is None:
+            cfg = self.attach_apn()
+            if not cfg:
+                return False
+            apn, ptype = cfg
+        elif ptype is None:
+            ptype = 6
+        apn = (apn or '').strip()
+        if len(apn) > 100 or ptype not in (2, 5, 6):
             return False
-        apn, ptype = cfg
+        if getattr(self, '_last_attach_cfg', None) == (apn, ptype):
+            return True
         f = bytearray(0x151)                  # whole frame; the 7-byte header is added by ipc.tx
         f[7], f[8], f[9] = 1, 1, ptype        # type, profile id, PDP type
         f[0x0a:0x0a + len(apn)] = apn.encode()
         f[0x14e] = 0                          # auth: none
         f[0x14f] = ptype                      # roaming PDP type
         self.ipc.tx(0x0d, 0x14, 3, bytes(f[7:]))
-        log('LTE attach profile sent: apn %s type %d' % (apn, ptype))
+        self._last_attach_cfg = (apn, ptype)
+        log('LTE attach profile sent: type %d apn_len %d' % (ptype, len(apn)))
         return True
 
     def _reset_sim_ef_cache(self, clear_attach=False):
@@ -476,6 +512,8 @@ class Modem:
         self._sim_efs_ready = False
         if clear_attach:
             self.attach_sent = False
+            self._last_attach_cfg = None
+            self._pending_attach_cfg = None
 
     def sim_ef_ready(self):
         """Return True once AID-aware EF_ICCID (0x2FE2) read via 05/05 succeeds (SW=9000)."""
@@ -504,7 +542,12 @@ class Modem:
         if getattr(self, 'telephony', None) is not None:
             self.telephony.consider(self)
         if not self.attach_sent and self.sim_present and self.imsi_ready():
-            self.attach_sent = self.send_attach_profile()
+            pending = getattr(self, '_pending_attach_cfg', None)
+            if pending is not None:
+                self.attach_sent = self.send_attach_profile(*pending)
+                self._pending_attach_cfg = None
+            else:
+                self.attach_sent = self.send_attach_profile()
 
     SIM_INIT_WINDOW = 24.0
     SIM_INIT_POLL_INTERVAL = 3.0
@@ -581,7 +624,12 @@ class Modem:
             if imsi_ok is None:
                 imsi_ok = self.imsi_ready()
             if imsi_ok:
-                self.attach_sent = self.send_attach_profile()
+                pending = getattr(self, '_pending_attach_cfg', None)
+                if pending is not None:
+                    self.attach_sent = self.send_attach_profile(*pending)
+                    self._pending_attach_cfg = None
+                else:
+                    self.attach_sent = self.send_attach_profile()
         # Defer absent->ready emission while unlocked SIM is still populating IMSI/EFs within retry budget.
         if present and self.pin == 0 and getattr(self, 'sim_recheck_at', None) is not None and not force_emit:
             return False
@@ -718,12 +766,137 @@ class Modem:
     # Mapping verified only for these two values; the rest (home/roaming/searching) is UNTESTED.
     REG_MAP = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5,
                7: 4, 8: 0, 9: 3, 10: 4, 0x20: 1, 0x22: 1}
+    RAT_ACT = {1: 0, 2: 0, 3: 3, 4: 2, 5: 2, 0x16: 4, 0x17: 4, 0x18: 4, 0x21: 7, 0x22: 2, 0x24: 12}
+    COPS_ACT_TO_IPC = {0: 0x01, 1: 0x01, 2: 0x04, 3: 0x02, 4: 0x04, 5: 0x04, 6: 0x04, 7: 0x21}
+    BARS_ASU = {1: 4, 2: 9, 3: 14, 4: 20, 5: 25}
+
+    @staticmethod
+    def _rsrp_dbm_to_asu(rsrp_dbm):
+        """Map LTE RSRP (-140..-44 dBm) to TS 27.007 +CSQ ASU (0..31)."""
+        if rsrp_dbm >= -51:
+            return 31
+        if rsrp_dbm >= -113:
+            return max(1, min(31, (rsrp_dbm + 114) // 2))
+        return 1 if rsrp_dbm >= -140 else 0
+
+    def _update_signal_rssi(self, pl):
+        old = (getattr(self, 'asu', 99), getattr(self, 'lte_rsrp_dbm', None), getattr(self, 'lte_rsrq_db', None))
+        asu = pl[1] if pl[1] <= 31 else 99
+        rsrp_dbm = -pl[4] if len(pl) >= 5 and 44 <= pl[4] <= 140 else None
+        rsrq_db = getattr(self, 'lte_rsrq_db', None)
+        if asu <= 31 and rsrp_dbm is None:
+            rsrq_db = None
+        elif asu == 99 and rsrp_dbm is not None:
+            asu = self._rsrp_dbm_to_asu(rsrp_dbm)
+            if len(pl) >= 6 and 3 <= pl[5] <= 30:
+                rsrq_db = -pl[5]
+        elif rsrp_dbm is None:
+            rsrq_db = None
+        self.asu = asu
+        self.lte_rsrp_dbm = rsrp_dbm
+        self.lte_rsrq_db = rsrq_db
+        if (self.asu, self.lte_rsrp_dbm, self.lte_rsrq_db) != old:
+            self._save_state()
+
+    def _update_signal_icon(self, pl):
+        if not (pl[0] & 0x01):
+            return
+        old = (getattr(self, 'asu', 99), getattr(self, 'lte_rsrp_dbm', None), getattr(self, 'lte_rsrq_db', None))
+        bars = pl[1]
+        self.bars = bars
+        old_rsrp = getattr(self, 'lte_rsrp_dbm', None)
+        rsrp_dbm = -pl[5] if len(pl) >= 6 and 44 <= pl[5] <= 140 else None
+        if rsrp_dbm is not None:
+            self.lte_rsrp_dbm = rsrp_dbm
+            self.lte_rsrq_db = -pl[6] if len(pl) >= 7 and 3 <= pl[6] <= 30 else None
+            self.asu = self._rsrp_dbm_to_asu(rsrp_dbm)
+        elif bars == 0:
+            self.lte_rsrp_dbm = None
+            self.lte_rsrq_db = None
+            self.asu = 99
+        else:
+            self.lte_rsrp_dbm = None
+            self.lte_rsrq_db = None
+            # On GSM/UMTS, 07/01 has bars (pl[1]) while exact ASU arrives in 07/06.
+            if old_rsrp is not None or getattr(self, 'asu', 99) == 99:
+                self.asu = self.BARS_ASU.get(bars, 99)
+        if (self.asu, self.lte_rsrp_dbm, self.lte_rsrq_db) != old:
+            self._save_state()
+
+    def cesq_values(self):
+        """Return (rxlev, ber, rscp, ecno, rsrq, rsrp) per 3GPP TS 27.007."""
+        rsrp_dbm = getattr(self, 'lte_rsrp_dbm', None)
+        if rsrp_dbm is not None:
+            rsrp = max(0, min(97, 141 + rsrp_dbm))
+            rsrq_db = getattr(self, 'lte_rsrq_db', None)
+            rsrq = max(0, min(34, round((rsrq_db + 20) * 2))) if rsrq_db is not None else 255
+            return (99, 99, 255, 255, rsrq, rsrp)
+        asu = getattr(self, 'asu', 99)
+        if 0 <= asu <= 31:
+            rxlev = max(0, min(63, 111 + (-113 + 2 * asu)))
+            return (rxlev, 99, 255, 255, 255, 255)
+        return (99, 99, 255, 255, 255, 255)
 
     def reg_stat(self, dom):
         pl = self.reg.get(dom)
         if not pl or len(pl) < 3:
             return 0
-        return self.REG_MAP.get(pl[2], 0)
+        stat = self.REG_MAP.get(pl[2], 0)
+        if dom == 3 and pl[2] not in (2, 6):
+            if len(pl) >= 11 and 0 < pl[10] < 0xff:
+                return 3
+            if pl[0] == 0x21:
+                emm = self.reg.get(1)
+                if emm and len(emm) >= 11 and emm[0] == 0x21 and 0 < emm[10] < 0xff and emm[2] not in (2, 6):
+                    return 3
+        return stat
+
+    def is_registered(self):
+        return self.reg_stat(2) in (1, 5) or self.reg_stat(3) in (1, 5)
+
+    def serving_act(self):
+        for dom in (3, 2):
+            pl = self.reg.get(dom)
+            if pl and len(pl) >= 3 and pl[2] in (2, 6):
+                return self.RAT_ACT.get(pl[0], 7)
+        for dom in (3, 2):
+            pl = self.reg.get(dom)
+            if pl and pl[0] in self.RAT_ACT:
+                return self.RAT_ACT[pl[0]]
+        if self.serving and len(self.serving) >= 3 and self.serving[2] in self.RAT_ACT:
+            return self.RAT_ACT[self.serving[2]]
+        return 7
+
+    def set_plmn_auto(self):
+        """Send 8-byte IPC 08.02.03 AUTO selection (libsamsung-ipc ipc_net_plmn_sel_request_data)."""
+        res = self.request(0x08, 0x02, 3, b'\x02\x00\x00\x00\x00\x00\x00\xff')
+        if res is not None:
+            self.cops_mode = 0
+            return True
+        return False
+
+    def set_plmn_manual(self, plmn, act=None):
+        """Send 8-byte IPC 08.02.03 MANUAL selection for numeric MCC/MNC."""
+        if not (5 <= len(plmn) <= 6 and plmn.isdigit()):
+            return False
+        cp_act = self.COPS_ACT_TO_IPC.get(act, 0xff)
+        pay = b'\x03' + plmn.encode('ascii').ljust(6, b'#')[:6] + bytes([cp_act])
+        res = self.request(0x08, 0x02, 3, pay, timeout=15.0)
+        if res is not None:
+            self.cops_mode = 1
+            return True
+        return False
+
+    def sync_plmn_auto(self):
+        """Ensure CP PLMN selection is AUTO (0x02) on startup when NV state is stale."""
+        pl = self.request(0x08, 0x02, 2)
+        if not pl:
+            return False
+        self.cops_mode = 1 if pl[0] == 3 else 0
+        if pl[0] != 2:
+            log('NET PLMN sel %#x -> AUTO (0x02)' % pl[0])
+            return self.set_plmn_auto()
+        return True
 
     def emergency_only(self):
         pl = self.reg.get(2)
@@ -731,7 +904,7 @@ class Modem:
 
 
 # modem RAT code (libsec-ril ConvertIpcToRadioTech @0x33d6c8) -> 3GPP AcT of +COPS (0 GSM, 2 UTRAN, 3 EDGE, 4 HSDPA, 7 E-UTRAN, 12 NR)
-RAT_ACT = {1: 0, 2: 0, 3: 3, 4: 2, 5: 2, 0x16: 4, 0x17: 4, 0x18: 4, 0x21: 7, 0x22: 2, 0x24: 12}
+RAT_ACT = Modem.RAT_ACT
 PLMN_STAT = {2: 1, 3: 2, 4: 3}      # NET_PLMN list status -> +COPS stat (1 available, 2 current, 3 forbidden)
 
 
@@ -937,6 +1110,7 @@ class AT:
             if c.endswith('=?') and c not in ('+COPS=?', '+CRSM=?'):
                 tests = {'+CREG': '+CREG: (0-2)', '+CGREG': '+CGREG: (0-2)', '+CEREG': '+CEREG: (0-2)',
                          '+CMEE': '+CMEE: (0-2)', '+CFUN': '+CFUN: (0,1,4)', '+CSCS': '+CSCS: ("IRA","GSM","UCS2")',
+                         '+CESQ': '+CESQ: (0-63,99),(0-7,99),(0-96,255),(0-49,255),(0-34,255),(0-97,255)',
                          '+CGDCONT': '+CGDCONT: (1-1),"IP",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV6",,,(0-2),(0-4)\r\n+CGDCONT: (1-1),"IPV4V6",,,(0-2),(0-4)',
                          '+WS46': '+WS46: (12,22,25,28,29,30,31)',
                          '+CLCK': '+CLCK: (' + ','.join('"%s"' % f for f in self.CLCK_ALL_FACILITIES) + ')',
@@ -1012,16 +1186,42 @@ class AT:
                         self.__dict__.setdefault('_last_reg_stat', {}).pop(nm, None)
                     return self.ok()
             if c == '+CSQ':
-                return self.lines(['+CSQ: %d,99' % m.asu])
+                return self.lines(['+CSQ: %d,99' % getattr(m, 'asu', 99)])
+            if c == '+CESQ':
+                return self.lines(['+CESQ: %d,%d,%d,%d,%d,%d' % m.cesq_values()])
             if c == '+COPS?':
                 m.refresh_dynamic()
+                mode = getattr(m, 'cops_mode', 0)
+                fmt = getattr(self, 'cops_fmt', 2)
                 p = m.plmn()
-                if p and m.sim_present: return self.lines(['+COPS: 0,%d,"%s",7' % (self.cops_fmt, p)])
-                return self.lines(['+COPS: 0'])
+                if p and m.sim_present and m.is_registered():
+                    return self.lines(['+COPS: %d,%d,"%s",%d' % (mode, fmt, p, m.serving_act())])
+                return self.lines(['+COPS: %d' % mode])
             if c.startswith('+COPS=') and c != '+COPS=?':
-                a = c[6:].split(',')
-                if a[0] == '3' and len(a) > 1: self.cops_fmt = int(a[1])
-                return self.ok()
+                a = [x.strip() for x in line[line.index('=') + 1:].split(',')]
+                mode = self._parse_int(a[0]) if a else None
+                if mode == 0:
+                    if len(a) > 1 and a[1] != '':
+                        fmt = self._parse_int(a[1])
+                        if fmt in (0, 1, 2):
+                            self.cops_fmt = fmt
+                    return self.ok() if m.set_plmn_auto() else self.err(4)
+                if mode == 1:
+                    if len(a) < 3:
+                        return self.err(4)
+                    fmt = self._parse_int(a[1])
+                    oper = a[2].strip('"')
+                    act = self._parse_int(a[3]) if len(a) > 3 and a[3] != '' else None
+                    if fmt != 2 or not (5 <= len(oper) <= 6 and oper.isdigit()):
+                        return self.err(4)
+                    return self.ok() if m.set_plmn_manual(oper, act) else self.err(30)
+                if mode == 3 and len(a) > 1:
+                    fmt = self._parse_int(a[1])
+                    if fmt in (0, 1, 2):
+                        self.cops_fmt = fmt
+                        return self.ok()
+                    return self.err(4)
+                return self.err(4)
             if c == '+COPS=?':
                 if not m.sim_present and False:
                     return self.err(10)
@@ -1032,7 +1232,17 @@ class AT:
                 a = line[line.index('=') + 1:].split(',')
                 cid = self._parse_int(a[0])
                 if cid != 1: return self.err(4)  # one rmnet data channel
-                self.pdp[cid] = a[1:]; return self.ok()
+                self.pdp[cid] = a[1:]
+                if len(a) >= 2:
+                    proto = a[1].strip().strip('"').upper()
+                    ptype = m.PDP_TYPE.get(proto)
+                    apn = a[2].strip().strip('"') if len(a) > 2 else ''
+                    if ptype is not None:
+                        if getattr(m, 'pin', None) == 0:
+                            m.attach_sent = m.send_attach_profile(apn, ptype)
+                        else:
+                            m._pending_attach_cfg = (apn, ptype)
+                return self.ok()
             if c == '+CGDCONT?':
                 return self.lines(['+CGDCONT: %d,%s' % (k, ','.join(v)) for k, v in sorted(self.pdp.items())] or [])
             if c == '+CGATT?': return self.lines(['+CGATT: %d' % (1 if m.ps_attached else 0)])
@@ -1228,6 +1438,8 @@ def main():
     else:
         m.set_radio(1, wait=0.0)    # the CP boots with the radio off; refresh_static() pumps IPC/RFS right behind this
     m.refresh_static(wait_rssi=0.0)
+    if not m._flag_exists('NO_RADIO_ON'):
+        m.sync_plmn_auto()
     log('imei ok' if m.imei else 'imei missing', 'ver', m.version, 'pin', m.pin, 'plmn', m.plmn())
     at = AT(m)
     m.check_sim_change(at, force_emit=True)
